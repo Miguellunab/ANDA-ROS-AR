@@ -1,0 +1,66 @@
+# Progreso de las fases 1A y 1B
+
+Pruebas del 30 de noviembre de 2026 en Fedora Linux 44 KDE, x86_64.
+
+## Fase 1A · Inspección y preparación
+
+**Objetivo.** Crear un workspace Jazzy independiente y comprobar que el hardware y las dependencias son utilizables.
+
+- Fedora tiene Python 3.14.8 y Podman rootless 5.8.9 con crun. El comando host `ros2` es un lanzador local y el contenedor `ros-jazzy` usa `osrf/ros:jazzy-desktop`. El experimento usa su propia imagen Noble con Python 3.12 y una base oficial de ROS Jazzy.
+- La webcam Azurewave USB 2.0 HD UVC usa `uvcvideo`. `/dev/video0` captura imagen y `/dev/video1` expone metadatos. La sesión de Fedora ya contaba con ACL de lectura y escritura. La inspección inicial no detectó otra aplicación ocupando la cámara.
+- Fedora capturó 90 imágenes MJPEG en aproximadamente 3 segundos con `ffmpeg`. YUYV también se probó directamente. En ambos formatos V4L2 negoció 30 FPS al solicitar 15 FPS a 640 × 480.
+- `./scripts/anda inspect` confirmó 30 FPS a 640 × 480 en YUYV y MJPEG. En 1280 × 720 informó 10 FPS para YUYV y 30 FPS para MJPEG. También ofreció 160 × 120, 176 × 144, 320 × 240 y 352 × 288 a 30 FPS en ambos formatos.
+- El acceso dentro de Podman funcionó con `--device` y `--security-opt label=disable` para ese contenedor. La imagen contiene `v4l2_camera` 0.7.3, `rqt_image_view` 1.3.0, `cv_bridge` 4.1.0, `v4l-utils` 1.26.1, OpenCV 4.6.0 y NumPy 1.26.4. Se verificaron las importaciones de `cv_bridge` y `cv2.aruco`, junto con la disponibilidad de `getPredefinedDictionary`.
+
+**Archivos de preparación.** `Containerfile`, `.containerignore`, `.gitignore`, `scripts/anda` y documentación. Se inicializó Git en el nuevo directorio.
+
+**Comandos de inspección.**
+
+```bash
+cat /etc/os-release
+python3 --version
+podman ps -a
+ls -l /dev/v4l/by-id/
+getfacl -p /dev/video0 /dev/video1
+fuser -v /dev/video0 /dev/video1
+ffmpeg -nostdin -f v4l2 -input_format mjpeg -video_size 640x480 -framerate 15 -i /dev/video0 -t 3 -f null -
+./scripts/anda image
+./scripts/anda inspect
+```
+
+## Fase 1B · Cámara física en ROS
+
+**Objetivo.** Publicar vídeo y metadatos, visualizar la imagen en KDE y medir la entrega y el consumo.
+
+- Se compiló `src/anda_ar_camera` con `colcon build --symlink-install --packages-select anda_ar_camera` dentro de Jazzy. El paquete contiene el launch y el diagnóstico `check_stream`. `bash -n scripts/anda` y la compilación de sintaxis Python también pasaron.
+- La sesión ROS usó el dominio 43. `ros2 topic info -v` confirmó la publicación de ambos tópicos. `ros2 param get` confirmó profundidad 1 para imagen. El controlador emite avisos por controles UVC auxiliares y por el YAML de calibración que todavía falta.
+- El visor rqt se abrió por XWayland, se suscribió a `/camera/image_raw` y mostró vídeo. Se comprobaron cambios entre muestras de la región de imagen de la ventana. Las pruebas de rendimiento no conservaron imágenes de la cámara.
+
+| Medición en Fedora | Resultado |
+| --- | --- |
+| Captura nominal | 640 × 480, YUYV, 30 FPS |
+| Sesión de 60 s con visor activo | 1.652 imágenes `rgb8` recibidas, 29,00 FPS entre la primera y la última |
+| Correspondencia en esa sesión | 1.652/1.652 imágenes con `CameraInfo` de mismo sello, frame y resolución |
+| Estabilidad | Sellos no nulos y estrictamente crecientes. Mayor intervalo de recepción 101,42 ms |
+| Edad del sello al recibir la imagen | Mediana 5,24 ms, máximo 15,16 ms |
+| Sesión de 20 s sin visor | 587 imágenes, 29,42 FPS, 587/587 pares, edad mediana 4,70 ms |
+| CPU/RAM sin visor | Controlador 15,80 % y 71,54 MiB RSS |
+| CPU/RAM con visor abierto | Controlador 18,60 % y 72,99 MiB RSS. Visor 3,70 % y 191,81 MiB RSS |
+
+El FPS de recepción es el número de intervalos entre imágenes dividido por el tiempo transcurrido entre la primera y la última recepción, medido con `time.monotonic()`. Las 1.652 imágenes forman 1.651 intervalos. El resultado redondeado de 29,00 FPS implica un intervalo total de aproximadamente 56,93 s. La ventana de escucha de 60 s incluye el descubrimiento DDS y el tiempo anterior a la primera imagen y posterior a la última.
+
+La edad del sello es la diferencia entre el reloj del suscriptor y el sello del controlador. No mide la latencia óptica completa. CPU por proceso calculada con la diferencia de tiempo de ejecución en `/proc/<pid>/stat` durante 10 s, como porcentaje de un núcleo. RSS al final de la ventana en `/proc/<pid>/status`. Las cifras son específicas de este PC.
+
+```bash
+./scripts/anda build
+./scripts/anda camera --gui fps:=30
+# Segunda terminal
+./scripts/anda viewer
+# Tercera terminal
+./scripts/anda exec ros2 run anda_ar_camera check_stream --seconds 60
+./scripts/anda exec ros2 param get /camera/v4l2_camera qos_overrides./camera/image_raw.publisher.depth
+podman top anda-ros-ar pid pcpu rss args
+podman stats --no-stream anda-ros-ar
+```
+
+**Siguiente paso.** Fase 1C con patrón impreso y dimensiones medidas en esta webcam. Se requiere calibrar el modo de captura que se usará en las pruebas métricas. El seguimiento y el anclaje quedan para las siguientes fases, con revisión de las recomendaciones de Antigravity antes de implementar la solución definitiva.

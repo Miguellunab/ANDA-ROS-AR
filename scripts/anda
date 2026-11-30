@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+image=localhost/anda-ros-ar:jazzy
+container=anda-ros-ar
+setup='source /opt/ros/jazzy/setup.bash
+if [[ -f /workspace/install/local_setup.bash ]]; then
+    source /workspace/install/local_setup.bash
+fi
+exec "$@"'
+
+case "${1:-}" in
+    image)
+        podman build -t "$image" "$root"
+        ;;
+    build)
+        podman run --rm --network=none -v "$root:/workspace:Z" "$image" \
+            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera
+        ;;
+    camera|inspect)
+        action=$1
+        shift
+        requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
+        if ! device=$(readlink -e -- "$requested_device") ||
+            [[ ! -c "$device" || ! -r "$device" || ! -w "$device" ]]; then
+            echo "No se puede acceder al dispositivo de video $requested_device." >&2
+            exit 1
+        fi
+        options=(--rm --network=none --security-opt label=disable --device "$device:/dev/video0")
+        if [[ "$action" == inspect ]]; then
+            exec podman run "${options[@]}" "$image" v4l2-ctl -d /dev/video0 --all --list-formats-ext
+        fi
+        if [[ ! -f "$root/install/local_setup.bash" ]]; then
+            echo 'Ejecuta ./scripts/anda build antes de abrir la cámara.' >&2
+            exit 1
+        fi
+        if [[ "${1:-}" == --gui ]]; then
+            shift
+            : "${DISPLAY:?Se requiere DISPLAY para abrir el visor X11/XWayland}"
+            auth_file=$(mktemp)
+            trap 'unlink "$auth_file"' EXIT
+            cookie=$(xauth nlist "$DISPLAY")
+            if [[ -z "$cookie" ]]; then
+                echo 'No hay una cookie X11 para DISPLAY en la sesión actual.' >&2
+                exit 1
+            fi
+            # FamilyWild lets the cookie match the container's local hostname.
+            printf '%s\n' "$cookie" | sed 's/^..../ffff/' | xauth -f "$auth_file" nmerge -
+            options+=(-e DISPLAY -e XAUTHORITY=/tmp/anda.Xauthority
+                -e QT_X11_NO_MITSHM=1 -v /tmp/.X11-unix:/tmp/.X11-unix:ro
+                -v "$auth_file:/tmp/anda.Xauthority:ro")
+        fi
+        podman run "${options[@]}" --name "$container" -v "$root:/workspace:ro" "$image" \
+            bash -ec "$setup" -- ros2 launch anda_ar_camera camera.launch.py "$@"
+        ;;
+    viewer)
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 run rqt_image_view rqt_image_view /camera/image_raw
+        ;;
+    exec)
+        shift
+        exec podman exec "$container" bash -ec "$setup" -- "$@"
+        ;;
+    *)
+        echo 'Uso: scripts/anda {image|build|inspect|camera [--gui] [argumentos ROS]|viewer|exec COMANDO}' >&2
+        exit 2
+        ;;
+esac

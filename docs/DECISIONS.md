@@ -1,0 +1,7 @@
+# Decisiones
+
+- **Workspace hermano.** ANDA-ROS-AR vive en su propio repositorio Git, junto al workspace de Simulacion-ANDA. La imagen experimental deriva de ROS Jazzy sobre Ubuntu Noble. La base oficial publica variantes amd64 y ARM64. Se verificó amd64 en Fedora, con ARM64 pendiente de validación en hardware. [Imagen oficial de ROS](https://hub.docker.com/_/ros)
+- **Controlador existente.** `v4l2_camera` publica imagen y CameraInfo a partir del mismo fotograma y permite configurar modo de video y QoS. La cámara probada se opera a 30 FPS debido a sus modos V4L2. [Paquete v4l2_camera](https://index.ros.org/p/v4l2_camera/)
+- **Aislamiento en Fedora.** Podman rootless pasa solo el dispositivo seleccionado. La política SELinux predeterminada denegó acceso dentro del contenedor. `label=disable` se aplica solo a las ejecuciones que abren el dispositivo. La captura usa red privada sin conexión externa y monta el workspace en solo lectura. El visor usa XWayland mediante una cookie temporal cuando se solicita. [Opciones de Podman](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
+- **Configuración reproducible.** Las dependencias se instalan en la imagen con APT. El repositorio declara las dependencias del paquete ROS en `package.xml`. Los resultados de resolución y rendimiento se vuelven a medir en cada hardware.
+- **Pendientes.** Patrón y procedimiento de calibración, convención de ejes del mundo, selección de solución PnP, manejo de pérdida del marcador y parámetros de proyección. Se revisarán con los resultados de Antigravity.

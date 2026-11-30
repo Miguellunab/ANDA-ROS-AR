@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>anda_ar_camera</name>
+  <version>0.1.0</version>
+  <description>Captura y diagnóstico de webcam para ANDA-ROS-AR.</description>
+  <maintainer email="anda@example.invalid">Equipo ANDA</maintainer>
+  <license>UNLICENSED</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>v4l2_camera</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
