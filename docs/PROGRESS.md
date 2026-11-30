@@ -76,3 +76,16 @@ podman stats --no-stream anda-ros-ar
 - Se verificó el ciclo completo de persistencia usando un archivo temporal de prueba (`_verify_test.yaml`, eliminado tras la comprobación): llamada a `/camera/v4l2_camera/set_camera_info` (`success=True`), escritura en host (`miguel:miguel`), publicación inmediata con `calibrated_camera_info` > 0 y recarga automática tras reiniciar el contenedor.
 
 **Siguiente paso.** Ejecutar `./scripts/anda camera --gui fps:=30` y `./scripts/anda calibrate` con el tablero físico impreso para generar `calibration/webcam.yaml` antes de pasar a la Fase 2.
+
+- **Calibración completada:** se generó [calibration/webcam.yaml](../calibration/webcam.yaml) (`640 × 480`, `fx=649.48`, `fy=650.74`, `cx=319.67`, `cy=246.77`, `plumb_bob`) y se verificó su publicación continua a ~30 FPS.
+
+## Fase 1D · Posicionamiento espacial mediante ArUco
+
+**Objetivo.** Detectar en tiempo real el marcador `DICT_4X4_50` ID `0` (`0,150 m`), dibujar ejes 3D sobre la imagen y publicar posición, orientación y estado de validez en ROS 2.
+
+- Se creó el paquete `src/anda_ar_pose` (`aruco_math.py`, `aruco_pose_node.py`, `pose_monitor.py`, `launch/aruco_pose.launch.py`) sin necesidad de reconstruir la imagen del contenedor.
+- Se actualizaron `scripts/anda` (`build`, `viewer [topico]`, `pose`, `monitor`) y la documentación.
+- Se ejecutaron 4 pruebas unitarias en `localhost/anda-ros-ar:jazzy` (`test_aruco_pose.py`: precisión sintética con distorsión real de `webcam.yaml`, pérdida de referencia/sin calibración, desambiguación IPPE y suavizado/reinicio 1-Euro SE(3)) — todas pasaron en `0.104 s`.
+- Se realizó una prueba en vivo con la webcam física calibrada (`640 × 480`, ~30 FPS): `/anda/tracking_valid`, `/anda/tracking_metrics` (`~3.7 ms` de proceso por frame), `/anda/image_debug` (`640 × 480 rgb8`) y `./scripts/anda monitor` (~10 Hz) operaron correctamente sin alterar `calibration/webcam.yaml`.
+
+**Siguiente paso.** Pruebas físicas con el marcador `DICT_4X4_50` ID `0` impreso (`150 × 150 mm`) para validar estabilidad de ejes y lectura métrica antes de pasar a la Fase 2 (anclaje de líneas).

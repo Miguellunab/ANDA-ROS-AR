@@ -60,6 +60,38 @@ Para verificar que `CameraInfo` publica la calibración de forma persistente (in
 
 El campo `calibrated_camera_info` debe coincidir con `camera_info_count` (> 0).
 
+## Posicionamiento espacial ArUco (Fase 1D)
+
+El paquete `anda_ar_pose` detecta en tiempo real el marcador `DICT_4X4_50` ID `0` (`0,150 m`), estima la pose de la cámara respecto al marcador mediante `SOLVEPNP_IPPE_SQUARE` con desambiguación temporal y filtro 1-Euro en `SE(3)`, dibuja los ejes tridimensionales sobre la imagen (`X` rojo, `Y` verde, `Z` azul) e informa explícitamente cuando se pierde la referencia.
+
+En cuatro terminales (en Fedora KDE, desde la raíz del repositorio):
+
+1. **Terminal 1 — Cámara física calibrada (con soporte gráfico):**
+   ```bash
+   ./scripts/anda camera --gui fps:=30
+   ```
+2. **Terminal 2 — Nodo de posicionamiento ArUco:**
+   ```bash
+   ./scripts/anda pose
+   ```
+3. **Terminal 3 — Visor con ejes 3D y estado en pantalla:**
+   ```bash
+   ./scripts/anda viewer /anda/image_debug
+   ```
+4. **Terminal 4 — Monitor en tiempo real de posición, orientación y validez:**
+   ```bash
+   ./scripts/anda monitor
+   ```
+
+También puedes inspeccionar los tópicos ROS 2 directamente mientras el sistema está activo:
+
+```bash
+./scripts/anda exec ros2 topic echo /anda/tracking_valid
+./scripts/anda exec ros2 topic echo /anda/camera_pose
+./scripts/anda exec ros2 topic echo /anda/tracking_metrics
+./scripts/anda exec ros2 run tf2_ros tf2_echo marker_0 camera_optical_frame
+```
+
 ## Configuración
 
 - `ANDA_VIDEO_DEVICE` selecciona el dispositivo en Fedora. Acepta `/dev/video0` o un enlace persistente de `/dev/v4l/by-id/` terminado en `video-index0`.

@@ -1,0 +1,28 @@
+image_width: 640
+image_height: 480
+camera_name: usb2.0_hd_uvc_webcam:_usb2.0_hd
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [649.47902707111496, 0, 319.66793240740418, 0, 650.73599899956719, 246.77029866086949, 0, 0, 1]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.1263738554144882, -0.34167752194380235, 0.010008510642595995, -0.0036285810373309526, 0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [656.75689697265625, 0, 317.37633647449911, 0, 0, 657.96734619140625, 249.37364937594793, 0, 0, 0, 1, 0]
+binning_x: 0
+binning_y: 0
+roi:
+  x_offset: 0
+  y_offset: 0
+  height: 0
+  width: 0
+  do_rectify: false
