@@ -3,6 +3,7 @@ FROM docker.io/library/ros:jazzy-ros-base
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         python3-opencv \
+        ros-jazzy-camera-calibration \
         ros-jazzy-cv-bridge \
         ros-jazzy-rqt-image-view \
         ros-jazzy-v4l2-camera \

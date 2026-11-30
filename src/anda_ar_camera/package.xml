@@ -6,6 +6,7 @@
   <maintainer email="anda@example.invalid">Equipo ANDA</maintainer>
   <license>UNLICENSED</license>
   <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>camera_calibration</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>rclpy</exec_depend>

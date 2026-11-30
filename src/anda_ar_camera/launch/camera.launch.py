@@ -16,7 +16,7 @@ def generate_launch_description():
         "pixel_format": "YUYV",
         "output_encoding": "rgb8",
         "frame_id": "camera_optical_frame",
-        "camera_info_url": "",
+        "camera_info_url": "file:///workspace/calibration/webcam.yaml",
     }
     args = {name: LaunchConfiguration(name) for name in defaults}
     driver = Node(

@@ -1,0 +1,10 @@
+# Patrones físicos medidos para calibración (Fase 1C) y seguimiento (Fase 2)
+chessboard:
+  columns: 9
+  rows: 6
+  square_size_m: 0.025
+
+aruco:
+  dictionary: DICT_4X4_50
+  marker_id: 0
+  marker_size_m: 0.150

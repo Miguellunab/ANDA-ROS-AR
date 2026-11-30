@@ -51,19 +51,56 @@ case "${1:-}" in
                 -e QT_X11_NO_MITSHM=1 -v /tmp/.X11-unix:/tmp/.X11-unix:ro
                 -v "$auth_file:/tmp/anda.Xauthority:ro")
         fi
-        podman run "${options[@]}" --name "$container" -v "$root:/workspace:ro" "$image" \
-            bash -ec "$setup" -- ros2 launch anda_ar_camera camera.launch.py "$@"
+        mkdir -p "$root/calibration"
+        podman run "${options[@]}" --name "$container" \
+            -v "$root:/workspace:ro" \
+            -v "$root/calibration:/workspace/calibration:rw" \
+            "$image" bash -ec "$setup" -- ros2 launch anda_ar_camera camera.launch.py "$@"
         ;;
     viewer)
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 run rqt_image_view rqt_image_view /camera/image_raw
+        ;;
+    calibrate)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        if ! podman exec "$container" printenv DISPLAY >/dev/null 2>&1; then
+            echo 'La cámara se inició sin soporte gráfico; reiníciala con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        has_size=false
+        has_square=false
+        has_ros_args=false
+        for arg in "$@"; do
+            case "$arg" in
+                --size|--size=*|-s|-s=*) has_size=true ;;
+                --square|--square=*|-q|-q=*) has_square=true ;;
+                --ros-args) has_ros_args=true ;;
+            esac
+        done
+        args=()
+        if [[ "$has_size" == false ]]; then
+            args+=(--size 9x6)
+        fi
+        if [[ "$has_square" == false ]]; then
+            args+=(--square 0.025)
+        fi
+        args+=("$@")
+        if [[ "$has_ros_args" == false ]]; then
+            args+=(--ros-args -r image:=/camera/image_raw -r camera/set_camera_info:=/camera/v4l2_camera/set_camera_info)
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 run camera_calibration cameracalibrator "${args[@]}"
         ;;
     exec)
         shift
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|inspect|camera [--gui] [argumentos ROS]|viewer|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|inspect|camera [--gui] [argumentos ROS]|viewer|calibrate [argumentos]|exec COMANDO}' >&2
         exit 2
         ;;
 esac

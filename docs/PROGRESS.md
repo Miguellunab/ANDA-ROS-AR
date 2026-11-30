@@ -64,3 +64,15 @@ podman stats --no-stream anda-ros-ar
 ```
 
 **Siguiente paso.** Fase 1C con patrón impreso y dimensiones medidas en esta webcam. Se requiere calibrar el modo de captura que se usará en las pruebas métricas. El seguimiento y el anclaje quedan para las siguientes fases, con revisión de las recomendaciones de Antigravity antes de implementar la solución definitiva.
+
+## Fase 1C · Preparación de calibración de webcam
+
+**Objetivo.** Dejar instalado y verificado el flujo de calibración ROS 2 (`camera_calibration`) y la persistencia de `CameraInfo` en `calibration/webcam.yaml`.
+
+- Se añadió `ros-jazzy-camera-calibration` (`5.0.13`) a `Containerfile` y `package.xml`, y se reconstruyó la imagen `localhost/anda-ros-ar:jazzy` y el paquete `anda_ar_camera`.
+- Se registraron las dimensiones físicas medidas en `calibration/patterns.yaml` (ajedrez `9x6` esquinas internas de `0.025 m`, ArUco `DICT_4X4_50` ID `0` de `0.150 m`).
+- `camera.launch.py` carga por defecto `file:///workspace/calibration/webcam.yaml`, y `scripts/anda` monta `calibration/` en modo lectura-escritura (`/workspace/calibration:rw`) e incorpora `./scripts/anda calibrate` con remapeo a `/camera/image_raw` y `/camera/v4l2_camera/set_camera_info`.
+- Se verificó con la cámara física que `cameracalibrator` conecta con `/camera/v4l2_camera/set_camera_info` (`OK`) y se suscribe a `/camera/image_raw` con QoS `BEST_EFFORT` compatible con `v4l2_camera`.
+- Se verificó el ciclo completo de persistencia usando un archivo temporal de prueba (`_verify_test.yaml`, eliminado tras la comprobación): llamada a `/camera/v4l2_camera/set_camera_info` (`success=True`), escritura en host (`miguel:miguel`), publicación inmediata con `calibrated_camera_info` > 0 y recarga automática tras reiniciar el contenedor.
+
+**Siguiente paso.** Ejecutar `./scripts/anda camera --gui fps:=30` y `./scripts/anda calibrate` con el tablero físico impreso para generar `calibration/webcam.yaml` antes de pasar a la Fase 2.
