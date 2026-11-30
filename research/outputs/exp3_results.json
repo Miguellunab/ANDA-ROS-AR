@@ -1,0 +1,124 @@
+{
+  "ground_truth": {
+    "width": 640,
+    "height": 480,
+    "K": [
+      [
+        615.0,
+        0.0,
+        318.0
+      ],
+      [
+        0.0,
+        617.0,
+        242.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "D": [
+      -0.28,
+      0.09,
+      0.001,
+      -0.001,
+      -0.02
+    ]
+  },
+  "patterns_and_diversity": {
+    "chessboard_8_central": {
+      "out_of_sample_rmse_px": 29.038,
+      "periphery_rmse_px": 36.311,
+      "fx_err_px": -85.89,
+      "fy_err_px": -85.81,
+      "cx_err_px": 3.42,
+      "cy_err_px": -3.97,
+      "k1_est": -0.1889,
+      "k2_est": -0.2183,
+      "aruco_periph_rot_err_deg": 1.641,
+      "aruco_periph_trans_err_mm": 160.07,
+      "views_used": 8,
+      "rms_in_sample_px": 0.339
+    },
+    "chessboard_24_same_aggressive_poses": {
+      "out_of_sample_rmse_px": 158.51,
+      "periphery_rmse_px": 326.946,
+      "fx_err_px": -1.03,
+      "fy_err_px": -1.45,
+      "cx_err_px": -4.89,
+      "cy_err_px": -3.81,
+      "k1_est": -0.4023,
+      "k2_est": 4.0885,
+      "aruco_periph_rot_err_deg": 9.609,
+      "aruco_periph_trans_err_mm": 138.37,
+      "views_used": 8,
+      "rms_in_sample_px": 0.3486
+    },
+    "chessboard_24_valid_diverse": {
+      "out_of_sample_rmse_px": 1.948,
+      "periphery_rmse_px": 2.082,
+      "fx_err_px": 1.83,
+      "fy_err_px": 1.86,
+      "cx_err_px": 1.58,
+      "cy_err_px": -0.83,
+      "k1_est": -0.2792,
+      "k2_est": 0.0941,
+      "aruco_periph_rot_err_deg": 0.277,
+      "aruco_periph_trans_err_mm": 5.99,
+      "views_used": 20,
+      "rms_in_sample_px": 0.3404
+    },
+    "charuco_24_diverse_partial": {
+      "out_of_sample_rmse_px": 7.18,
+      "periphery_rmse_px": 7.623,
+      "fx_err_px": 6.1,
+      "fy_err_px": 6.53,
+      "cx_err_px": 2.85,
+      "cy_err_px": 5.99,
+      "k1_est": -0.266,
+      "k2_est": 0.0528,
+      "aruco_periph_rot_err_deg": 0.738,
+      "aruco_periph_trans_err_mm": 20.35,
+      "views_used": 20,
+      "rms_in_sample_px": 0.3249
+    }
+  },
+  "real_charuco_image_pipeline": {
+    "charuco_views_calibrated": 6,
+    "charuco_rms_px": 0.335,
+    "fx_err_px": 19.78,
+    "fy_err_px": 34.49
+  },
+  "resolution_scale_and_autofocus": {
+    "resolution_1280x960_unscaled_K": {
+      "trans_err_mm": 801.1,
+      "rot_err_deg": 43.05
+    },
+    "resolution_1280x960_scaled_2x_K": {
+      "trans_err_mm": 0.0,
+      "rot_err_deg": 0.0
+    },
+    "resolution_1280x720_wrong_fy_1_5x": {
+      "trans_err_mm": 210.7,
+      "rot_err_deg": 36.21
+    },
+    "print_scale_94pct_on_calib_board": {
+      "max_K_diff_px": 0.00017,
+      "max_D_diff": 2e-06,
+      "calib_tvec_z_ratio": 1.0638
+    },
+    "print_scale_94pct_on_aruco_marker": {
+      "trans_err_mm": 76.6,
+      "depth_ratio_est_over_true": 1.0638,
+      "rot_err_deg": 0.0
+    },
+    "autofocus_plus5pct_focal": {
+      "trans_err_mm": 57.32,
+      "depth_ratio_est_over_true": 0.9522,
+      "rot_err_deg": 0.002
+    }
+  },
+  "sample_ros_yaml_path": "/home/miguel/Documentos/anda-aruco-research/outputs/sample_camera_info.yaml"
+}

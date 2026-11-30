@@ -1,0 +1,79 @@
+{
+  "coordinate_conventions": {
+    "p_cv": [
+      0.3,
+      -0.15,
+      2.0
+    ],
+    "p_ros_rep103": [
+      2.0,
+      -0.3,
+      0.15
+    ],
+    "p_opengl": [
+      0.3,
+      0.15,
+      -2.0
+    ],
+    "se3_similarity_roundtrip_max_err": 0.0
+  },
+  "stereoscopic_ost_demo": {
+    "eye_resolution_preview": [
+      640,
+      400
+    ],
+    "fx_fy_px": 773.7,
+    "ipd_m": 0.064,
+    "stereo_parallax_line1_to_line5_px": [
+      24.92,
+      20.52,
+      17.44,
+      15.16,
+      13.42
+    ],
+    "sbs_preview_path": "/home/miguel/Documentos/anda-aruco-research/outputs/exp5_ost_stereo_sbs.png"
+  },
+  "aruco_provider_lifecycle": {
+    "initial": {
+      "state": "tracking",
+      "epoch": 0,
+      "pos": [
+        -0.0003,
+        -0.8294,
+        1.2182
+      ]
+    },
+    "after_reset_origin": {
+      "state": "tracking",
+      "epoch": 1,
+      "pos_rel": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "after_loss_267ms": {
+      "state": "lost",
+      "confidence": 0.0
+    },
+    "after_recovery": {
+      "state": "relocalized",
+      "confidence": 0.928
+    }
+  },
+  "viture_stub_sample": {
+    "state": "tracking",
+    "frame_sensor": "glasses_link",
+    "pos_ros_rep103": [
+      0.5,
+      -0.1,
+      1.55
+    ],
+    "quat_ros_rep103": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  }
+}

@@ -1,0 +1,216 @@
+{
+  "environment": {
+    "platform": "Linux-7.2.11-200.fc44.x86_64-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python_version": "3.12.3",
+    "opencv_version": "4.6.0",
+    "note": "Mediciones propias sobre im\u00e1genes sint\u00e9ticas en PC Fedora (contenedor ros-jazzy); NO equivalentes a ARM Cortex-A72 en Raspberry Pi 4."
+  },
+  "threads_640x480_subpix": {
+    "1": {
+      "median_ms": 27.497,
+      "mean_ms": 28.393,
+      "p95_ms": 32.794,
+      "p99_ms": 34.051,
+      "max_theoretical_fps": 36.4,
+      "cpu_over_wall_ratio": 0.99
+    },
+    "2": {
+      "median_ms": 19.759,
+      "mean_ms": 20.087,
+      "p95_ms": 21.822,
+      "p99_ms": 25.595,
+      "max_theoretical_fps": 50.6,
+      "cpu_over_wall_ratio": 1.64
+    },
+    "4": {
+      "median_ms": 14.169,
+      "mean_ms": 14.545,
+      "p95_ms": 17.603,
+      "p99_ms": 18.676,
+      "max_theoretical_fps": 70.6,
+      "cpu_over_wall_ratio": 2.57
+    },
+    "8": {
+      "median_ms": 15.576,
+      "mean_ms": 15.927,
+      "p95_ms": 19.279,
+      "p99_ms": 20.563,
+      "max_theoretical_fps": 64.2,
+      "cpu_over_wall_ratio": 2.75
+    }
+  },
+  "bgr_vs_gray_640x480": {
+    "bgr_direct_detectMarkers": {
+      "median_ms": 14.381,
+      "mean_ms": 14.519,
+      "p95_ms": 16.704,
+      "p99_ms": 19.486,
+      "max_theoretical_fps": 69.5,
+      "cpu_over_wall_ratio": 2.6
+    },
+    "cvtColor_plus_detectMarkers": {
+      "median_ms": 13.981,
+      "mean_ms": 14.249,
+      "p95_ms": 16.943,
+      "p99_ms": 17.937,
+      "max_theoretical_fps": 71.5,
+      "cpu_over_wall_ratio": 2.6
+    },
+    "gray_mono8_direct": {
+      "median_ms": 14.389,
+      "mean_ms": 15.295,
+      "p95_ms": 25.051,
+      "p99_ms": 27.924,
+      "max_theoretical_fps": 69.5,
+      "cpu_over_wall_ratio": 2.56
+    }
+  },
+  "corner_refinement_640x480": {
+    "NONE": {
+      "median_ms": 14.25,
+      "mean_ms": 14.384,
+      "p95_ms": 15.934,
+      "p99_ms": 17.783,
+      "max_theoretical_fps": 70.2,
+      "cpu_over_wall_ratio": 2.64,
+      "detection_rate_pct": 100.0,
+      "rot_median_deg": 1.165,
+      "trans_median_mm": 6.28
+    },
+    "SUBPIX": {
+      "median_ms": 13.785,
+      "mean_ms": 13.989,
+      "p95_ms": 16.07,
+      "p99_ms": 17.062,
+      "max_theoretical_fps": 72.5,
+      "cpu_over_wall_ratio": 2.65,
+      "detection_rate_pct": 100.0,
+      "rot_median_deg": 0.894,
+      "trans_median_mm": 1.96
+    },
+    "CONTOUR": {
+      "median_ms": 14.192,
+      "mean_ms": 14.372,
+      "p95_ms": 16.661,
+      "p99_ms": 17.543,
+      "max_theoretical_fps": 70.5,
+      "cpu_over_wall_ratio": 2.63,
+      "detection_rate_pct": 100.0,
+      "rot_median_deg": 0.714,
+      "trans_median_mm": 6.89
+    },
+    "APRILTAG": {
+      "median_ms": 84.625,
+      "mean_ms": 84.938,
+      "p95_ms": 93.816,
+      "p99_ms": 102.251,
+      "max_theoretical_fps": 11.8,
+      "cpu_over_wall_ratio": 1.01,
+      "detection_rate_pct": 100.0,
+      "rot_median_deg": 0.711,
+      "trans_median_mm": 3.32
+    }
+  },
+  "resolution_and_tuning": {
+    "320x240_gray_subpix": {
+      "median_ms": 4.637,
+      "mean_ms": 4.644,
+      "p95_ms": 5.208,
+      "p99_ms": 5.36,
+      "max_theoretical_fps": 215.7,
+      "cpu_over_wall_ratio": 2.64
+    },
+    "640x480_gray_subpix_default": {
+      "median_ms": 13.785,
+      "mean_ms": 13.989,
+      "p95_ms": 16.07,
+      "p99_ms": 17.062,
+      "max_theoretical_fps": 72.5,
+      "cpu_over_wall_ratio": 2.65,
+      "detection_rate_pct": 100.0,
+      "rot_median_deg": 0.894,
+      "trans_median_mm": 1.96
+    },
+    "640x480_gray_subpix_tuned": {
+      "median_ms": 14.712,
+      "mean_ms": 14.587,
+      "p95_ms": 16.667,
+      "p99_ms": 17.575,
+      "max_theoretical_fps": 68.0,
+      "cpu_over_wall_ratio": 2.55
+    },
+    "640x480_hybrid_320detect_640subpix": {
+      "median_ms": 2.901,
+      "mean_ms": 3.001,
+      "p95_ms": 3.827,
+      "p99_ms": 4.042,
+      "max_theoretical_fps": 344.8,
+      "cpu_over_wall_ratio": 2.68,
+      "detection_rate_pct": 100.0,
+      "rot_median_deg": 0.897
+    },
+    "1280x720_gray_subpix": {
+      "median_ms": 35.433,
+      "mean_ms": 35.871,
+      "p95_ms": 39.627,
+      "p99_ms": 42.327,
+      "max_theoretical_fps": 28.2,
+      "cpu_over_wall_ratio": 2.7
+    }
+  },
+  "stage_breakdown_640x480": {
+    "cvtColor_bgr2gray": {
+      "median_ms": 0.091,
+      "mean_ms": 0.096,
+      "p95_ms": 0.116,
+      "p99_ms": 0.13,
+      "max_theoretical_fps": 11017.9,
+      "cpu_over_wall_ratio": 3.95
+    },
+    "detectMarkers_tuned_subpix": {
+      "median_ms": 15.093,
+      "mean_ms": 15.602,
+      "p95_ms": 19.185,
+      "p99_ms": 25.34,
+      "max_theoretical_fps": 66.3,
+      "cpu_over_wall_ratio": 2.49
+    },
+    "solvePnPGeneric_IPPE_SQUARE": {
+      "median_ms": 0.027,
+      "mean_ms": 0.027,
+      "p95_ms": 0.031,
+      "p99_ms": 0.035,
+      "max_theoretical_fps": 36748.5,
+      "cpu_over_wall_ratio": 0.99
+    },
+    "clip_project_draw_5lines": {
+      "median_ms": 1.215,
+      "mean_ms": 1.24,
+      "p95_ms": 1.84,
+      "p99_ms": 2.41,
+      "max_theoretical_fps": 823.0,
+      "cpu_over_wall_ratio": 0.98
+    },
+    "cv_bridge_roundtrip_bgr8": {
+      "median_ms": 0.334,
+      "mean_ms": 0.402,
+      "p95_ms": 0.785,
+      "p99_ms": 0.882,
+      "max_theoretical_fps": 2996.5,
+      "cpu_over_wall_ratio": 0.98
+    },
+    "cv_bridge_roundtrip_mono8": {
+      "median_ms": 0.098,
+      "mean_ms": 0.109,
+      "p95_ms": 0.149,
+      "p99_ms": 0.199,
+      "max_theoretical_fps": 10186.4,
+      "cpu_over_wall_ratio": 0.99
+    },
+    "pipeline_in_process_median_ms": 16.426,
+    "pipeline_with_cv_bridge_bgr8_median_ms": 16.76,
+    "fits_30fps_33_3ms_budget": true,
+    "fits_15fps_66_7ms_budget": true
+  }
+}
