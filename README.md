@@ -208,3 +208,7 @@ También puedes comprobar manualmente desde Fedora que la webcam quedó libre co
 Si la cámara está ocupada, usa `fuser -v /dev/video0` y cierra la aplicación que la está usando. Si el visor falla, ejecuta el modo gráfico desde una terminal de la sesión KDE con `DISPLAY` y `xauth` disponibles. El script pasa al contenedor una cookie temporal y el socket de XWayland.
 
 Consulta [Arquitectura](docs/ARCHITECTURE.md), [Coordinación](docs/COORDINATION.md), [Progreso](docs/PROGRESS.md) y [Decisiones](docs/DECISIONS.md).
+
+## Algoritmo de marcas ancladas (Fase 2E)
+
+El paquete `anda_ar_algorithm` reutiliza el corredor observado y el anclaje de Simulacion-ANDA. Recibe pose, ocupación y altura mediante interfaces Python y devuelve extremos 3D, IDs y opacidad. Para trabajar con el módulo aislado, consulta el [contrato y las pruebas de fase 2E](docs/PHASE_2E_ALGORITHM.md).
