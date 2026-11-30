@@ -162,11 +162,41 @@ Ajustes en caliente sin reiniciar el nodo:
 ./scripts/anda exec ros2 param set /anda_ar_perception target_fps 6.0
 ```
 
-Para detener todo el sistema limpiamente y verificar la liberación de `/dev/video0`:
+## Reconstrucción métrica del suelo y mapa superior (Fase 2C)
+
+El paquete independiente `anda_ar_floor` fusiona la cámara calibrada (`CameraInfo`), el posicionamiento 6DoF (`/anda/camera_pose`, `/anda/tracking_valid`) y la máscara semántica (`/anda/semantic_mask`, SegFormer-B0 INT8 por defecto) mediante intersección rayo-plano (`Z = ground_plane_z`) y sincronización temporal estricta. Publica un mapa métrico local en vista superior (`/anda/floor_map_image`), una rejilla de ocupación (`/anda/floor_map`, `-1` desconocido y `0` suelo observado), una nube de puntos 3D (`/anda/floor_points`) y métricas JSON (`/anda/floor_metrics`).
+
+1. **Compilar (si es la primera vez tras actualizar):**
+   ```bash
+   ./scripts/anda build
+   ```
+2. **Terminal 1 — Cámara física calibrada:**
+   ```bash
+   ./scripts/anda camera --gui fps:=30
+   ```
+3. **Terminal 2 — Pipeline completo (ArUco + SegFormer INT8 + reconstrucción de suelo):**
+   ```bash
+   ./scripts/anda floor-pipeline
+   ```
+   *(También puedes iniciar únicamente el nodo de mapa si ya ejecutas `pose` y `perception` por separado: `./scripts/anda floor`.)*
+4. **Terminal 3 — Visor del mapa métrico en vista superior:**
+   ```bash
+   ./scripts/anda viewer /anda/floor_map_image
+   ```
+   *(Opcionalmente, abre otro visor para `/anda/image_segmentation` o `/anda/image_debug`.)*
+5. **Terminal 4 — Monitor en vivo o reinicio del mapa acumulado:**
+   ```bash
+   ./scripts/anda floor-monitor
+   ./scripts/anda floor-reset
+   ```
+
+Para detener completamente todo el sistema y verificar la liberación de `/dev/video0`:
 
 ```bash
 ./scripts/anda stop
 ```
+
+También puedes comprobar manualmente desde Fedora que la webcam quedó libre con `fuser -v /dev/video0` y `podman ps -a`.
 
 ## Configuración
 

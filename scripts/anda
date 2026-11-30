@@ -16,7 +16,7 @@ case "${1:-}" in
         ;;
     build)
         podman run --rm --network=none -v "$root:/workspace:Z" "$image" \
-            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose anda_ar_lines anda_ar_perception
+            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose anda_ar_lines anda_ar_perception anda_ar_floor
         ;;
     download-model)
         shift
@@ -130,6 +130,51 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 run anda_ar_perception perception_monitor "$@"
         ;;
+    floor)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 launch anda_ar_floor floor_map.launch.py "$@"
+        ;;
+    floor-pipeline)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        has_model_arg=false
+        for arg in "$@"; do
+            if [[ "$arg" == model_path:=* ]]; then
+                has_model_arg=true
+            fi
+        done
+        if [[ "$has_model_arg" == false && ! -f "$root/models/segformer-b0-ade20k-int8.onnx" ]]; then
+            echo 'No se encontró el modelo por defecto. Ejecuta ./scripts/anda download-model antes de iniciar floor-pipeline.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 launch anda_ar_floor floor_pipeline.launch.py "$@"
+        ;;
+    floor-monitor)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 run anda_ar_floor floor_monitor "$@"
+        ;;
+    floor-reset)
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'El contenedor anda-ros-ar no está activo.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 service call /anda/reset_floor_map std_srvs/srv/Trigger "{}"
+        ;;
     stop)
         requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
         if podman container exists "$container" >/dev/null 2>&1; then
@@ -187,7 +232,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|download-model [fp32|int8|all]|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|monitor [argumentos]|perception-monitor|stop|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|download-model [fp32|int8|all]|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|stop|exec COMANDO}' >&2
         exit 2
         ;;
 esac

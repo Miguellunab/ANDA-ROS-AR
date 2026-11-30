@@ -124,3 +124,28 @@ podman stats --no-stream anda-ros-ar
 | Offline `INT8` `512 × 512` (`intra_op=4`) | Mediana `338,0 ms` (`3,0 FPS` máx.) |
 | En vivo con webcam (`640 × 480`, `INT8` `320 × 256`, `target_fps=8.0`) | `6,48 FPS` promedio (`57` muestras en `10 s`), inferencia media `111,53 ms`, ciclo total `145,70 ms`, CPU nodo `376,4 %` (multihilo, ~`3,8` núcleos), RSS máx. nodo `335,04 MiB` (`podman stats`: `340 MB` totales con `v4l2_camera`) |
 | Contratos verificados en vivo | `/anda/image_segmentation` (`640 × 480 rgb8`), `/anda/semantic_mask` (`640 × 480 mono8`, IDs `0..4`), `calibrated=true`, cambio en caliente `mirror=true/false`, `./scripts/anda stop` libera `/dev/video0` |
+
+## Fase 2C · Reconstrucción métrica del suelo
+
+**Objetivo.** Convertir las regiones clasificadas como suelo por SegFormer-B0 (INT8) en coordenadas físicas 3D sobre el plano del suelo usando la calibración de cámara y la pose 6DoF sincronizada temporalmente, publicando un mapa métrico local en vista superior y un `OccupancyGrid` que preserve su referencia espacial.
+
+- Se creó el paquete independiente `src/anda_ar_floor` (`pose_sync.py`, `floor_geometry.py`, `floor_grid.py`, `map_renderer.py`, `floor_map_node.py`, `floor_monitor.py`, `launch/floor_map.launch.py`, `launch/floor_pipeline.launch.py`) sin dependencias de `anda_ar_pose` ni reconstrucción del `Containerfile`.
+- Se actualizaron `scripts/anda` (`build`, `floor`, `floor-pipeline`, `floor-monitor`, `floor-reset`) y la documentación (`README.md`, `ARCHITECTURE.md`, `DECISIONS.md`).
+- Se ejecutaron 21 pruebas unitarias en `localhost/anda-ros-ar:jazzy` (`6` nuevas en `test_floor_map.py`, más las `15` existentes de `anda_ar_pose`, `anda_ar_lines` y `anda_ar_perception`); todas pasaron en `1,76 s`.
+  - Precisión rayo-plano con `calibration/webcam.yaml`: error `< 0,015 m` en puntos conocidos del suelo.
+  - Invarianza espacial multivista: un rectángulo de suelo observado desde 3 poses móviles distintas coincidió en el mapa mundial con `IoU > 0,85` y error de centroide `< 0,05 m`.
+  - Sincronización temporal: emparejamiento exacto con retraso de `133 ms`, rechazo de fotograma ArUco perdido y de máscaras obsoletas, e interpolación `SE(3)` para flujos asíncronos de alta frecuencia (tipo VITURE).
+- Se ejecutó una prueba ROS 2 sintética de extremo a extremo con cámara en movimiento (30 Hz pose, 7 Hz máscara retrasada 4 frames, pérdida simulada de seguimiento y reinicio por servicio `/anda/reset_floor_map`):
+  - Rejilla `120 × 120` (`0,05 m/celda`, `6,0 × 6,0 m`), `400` celdas de suelo (`1,00 m²` exactos para el parche `1,0 × 1,0 m`), `14.000` celdas desconocidas (`-1`), nube `/anda/floor_points` de `18.137` puntos, imagen `/anda/floor_map_image` (`600 × 728 rgb8`), rechazo correcto de máscaras sin pose sincronizada y reinicio a `0` celdas confirmadas tras llamar a `/anda/reset_floor_map`.
+- Se ejecutó la prueba en vivo del pipeline completo (`camera` + `floor-pipeline`: `v4l2_camera` + `aruco_pose_node` + `perception_node` INT8 + `floor_map_node`) con la webcam física durante `14 s` (sin marcador ArUco físico en escena):
+  - `perception_node`: `6,19 FPS`, inferencia `121,62 ms`, ciclo total `158,58 ms`, CPU `378,4 %`, RSS `332,7 MiB`.
+  - `floor_map_node`: `~15 Hz` de render (`/anda/floor_map_image` `600 × 728 rgb8`, `/anda/floor_map` `120 × 120` en `marker_0`), CPU `42,1 %`, RSS `179,04 MiB`, `63/63` máscaras recibidas y rechazadas de forma segura (`no_pose_history`) manteniendo `unknown_ratio=1,0`.
+  - Contenedor completo (`podman stats`): `382,31 %` CPU total y `458,6 MB` RAM (`7,48 %`), con detención limpia mediante `./scripts/anda stop` y liberación verificada de `/dev/video0`.
+
+### Limitaciones conocidas de la Fase 2C
+
+1. **Suposición de suelo plano (`Z = ground_plane_z`)**: cualquier superficie horizontal elevada (por ejemplo, una mesa o asiento) que SegFormer clasifique erróneamente como `floor` se proyectaría al plano `Z = 0` si no se filtra por contexto o profundidad 3D futura.
+2. **Sin profundidad ni borrado dinámico de obstáculos**: los obstáculos, paredes y personas no se proyectan sobre el suelo ni limpian dinámicamente suelo previamente confirmado si un objeto entra posteriormente en escena; solo las zonas observadas como suelo pasan a `0` y el resto queda en `-1` (desconocido).
+3. **Incertidumbre cerca del horizonte**: a ángulos rasantes (`< 6°`) un error pequeño de inclinación o segmentación amplifica mucho el error de distancia; por ello se aplica corte angular y `max_range_m = 3,5 m`.
+4. **Dependencia temporal de ArUco**: mientras no se integre el 6DoF de VITURE, mover la cámara fuera del campo visual del marcador detiene nuevas actualizaciones del mapa (conservando las ya confirmadas en `marker_0`) y a `> 2 m` la varianza angular de ArUco introduce ruido métrico en bordes lejanos.
+5. **Pendiente de prueba visual moviendo la webcam con el marcador ArUco físico impreso**: la invarianza multivista quedó verificada en pruebas unitarias y en el nodo ROS 2 sintético; falta validar visualmente con desplazamiento manual en entorno real usando `./scripts/anda viewer /anda/floor_map_image`.

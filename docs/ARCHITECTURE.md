@@ -56,3 +56,22 @@ El paquete `anda_ar_perception` es independiente de `anda_ar_pose` y `anda_ar_li
 | `/anda/image_segmentation` | `sensor_msgs/msg/Image` | Imagen `rgb8` (`BEST_EFFORT`, profundidad 1) con superposición de color, leyenda y HUD. `mirror` voltea únicamente la imagen visual antes de dibujar leyenda y HUD. |
 | `/anda/semantic_mask` | `sensor_msgs/msg/Image` | Máscara `mono8` (`BEST_EFFORT`, profundidad 1) en marco óptico sin espejo con IDs `0` (`unknown`/gris), `1` (`floor`/verde), `2` (`wall`/azul), `3` (`obstacle`/rojo) y `4` (`person`/amarillo). |
 | `/anda/perception_metrics` | `std_msgs/msg/String` | JSON (`RELIABLE`, profundidad 1) con `model_path`, `input_width`, `input_height`, `inference_ms`, `preprocess_ms`, `postprocess_ms`, `total_ms`, `fps`, `dropped_frames`, `cpu_pct`, `rss_mb`, `confidence_threshold`, `mean_confidence`, `class_ratios`, `calibrated`, `undistort`, `mirror` y `stamp_sec`. |
+
+## Interfaces implementadas en Fase 2C (`anda_ar_floor`)
+
+`CameraInfo + /anda/camera_pose + /anda/tracking_valid + /anda/semantic_mask → FloorMapNode (PoseSyncBuffer + RayTable + MetricFloorGrid) → /anda/floor_map_image + /anda/floor_map + /anda/floor_points + /anda/floor_metrics`.
+
+`anda_ar_floor` no depende de `anda_ar_pose` ni de OpenCV ArUco: consume `pose_topic`, `tracking_valid_topic`, `mask_topic`, `camera_info_topic`, `world_frame` y `ground_plane_z` parametrizables. Para migrar a VITURE Luma Ultra 6DoF basta remapear esos tópicos hacia la pose en mundo de las gafas y ajustar `ground_plane_z` (o el marco mundial con origen en el suelo).
+
+| Interfaz | Tipo | Contrato en Fase 2C |
+| --- | --- | --- |
+| `/anda/floor_map_image` | `sensor_msgs/msg/Image` | Mapa local en vista superior (`rgb8`, `BEST_EFFORT`, profundidad 1) con cuadrícula métrica (`0,5 m` / `1,0 m`), barra de `1,0 m`, origen `world_frame`, trayectoria, posición/orientación de cámara, huella FOV, suelo confirmado, suelo del fotograma actual y zonas desconocidas. |
+| `/anda/floor_map` | `nav_msgs/msg/OccupancyGrid` | Rejilla métrica anclada en `world_frame` (`RELIABLE`, `TRANSIENT_LOCAL`, `6,0 × 6,0 m`, resolución `0,05 m`, origen `(-3,0, -2,0)`): `-1` = desconocido (nunca suelo libre), `0` = suelo observado confirmado. |
+| `/anda/floor_points` | `sensor_msgs/msg/PointCloud2` | Nube de puntos 3D `(x, y, z)` en `world_frame` del último fotograma sincronizado; se serializa solo si hay suscriptores. |
+| `/anda/floor_metrics` | `std_msgs/msg/String` | JSON (`RELIABLE`, profundidad 1) con estado 6DoF, modo de sincronización (`exact`/`interpolated`/`nearest`/`rejected`), error y desfase temporal de la máscara, pose de cámara, área confirmada/actual, contadores y CPU/RAM. |
+| `/anda/reset_floor_map` | `std_srvs/srv/Trigger` | Servicio para reiniciar la rejilla y trayectoria acumuladas sin reiniciar los nodos. |
+
+### Contrato de sincronización y filtrado geométrico
+
+- **Buffer temporal de poses (`PoseSyncBuffer`)**: almacena las últimas 120 poses válidas indexadas por `stamp_ns`. Cada máscara semántica (que conserva el sello exacto de la imagen capturada pese a ~120–160 ms de inferencia) se empareja prioritariamente por sello exacto (`exact`), por interpolación `SE(3)` (lineal + SLERP) solo si el hueco entre poses vecinas es `<= 50 ms` y la distancia al vecino `<= 20 ms`, o por vecino más cercano `<= 20 ms`. Si ArUco perdió ese fotograma o la máscara supera `max_mask_lag_ms` (`600 ms`), se descarta sin proyectar con pose obsoleta.
+- **Protección frente a objetos elevados**: solo se proyecta la clase `floor` (`id=1`), tras erosión morfológica de borde (`floor_erode_px=4`) y recorte por altura mínima (`0,08 m`), ángulo mínimo bajo el horizonte (`6°`) y rango `0,15–3,5 m`. Las clases `wall`, `obstacle`, `person` y `unknown` nunca se proyectan sobre el plano del suelo.
