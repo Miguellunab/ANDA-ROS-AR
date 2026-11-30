@@ -16,7 +16,11 @@ case "${1:-}" in
         ;;
     build)
         podman run --rm --network=none -v "$root:/workspace:Z" "$image" \
-            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose anda_ar_lines
+            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose anda_ar_lines anda_ar_perception
+        ;;
+    download-model)
+        shift
+        exec python3 "$root/scripts/download_model.py" "$@"
         ;;
     camera|inspect)
         action=$1
@@ -98,6 +102,52 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 run anda_ar_pose pose_monitor "$@"
         ;;
+    perception)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        has_model_arg=false
+        for arg in "$@"; do
+            if [[ "$arg" == model_path:=* ]]; then
+                has_model_arg=true
+            fi
+        done
+        if [[ "$has_model_arg" == false && ! -f "$root/models/segformer-b0-ade20k-int8.onnx" ]]; then
+            echo 'No se encontró el modelo por defecto. Ejecuta ./scripts/anda download-model antes de iniciar perception.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 launch anda_ar_perception perception.launch.py "$@"
+        ;;
+    perception-monitor)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 run anda_ar_perception perception_monitor "$@"
+        ;;
+    stop)
+        requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
+        if podman container exists "$container" >/dev/null 2>&1; then
+            podman stop -t 5 "$container" >/dev/null 2>&1 || true
+            podman rm -f "$container" >/dev/null 2>&1 || true
+            echo "Contenedor $container detenido."
+        else
+            echo "El contenedor $container ya estaba detenido."
+        fi
+        if device=$(readlink -e -- "$requested_device" 2>/dev/null) && command -v fuser >/dev/null 2>&1; then
+            if fuser -s "$device" 2>/dev/null; then
+                echo "Aviso: $device sigue ocupado por otro proceso:" >&2
+                fuser -v "$device" >&2 || true
+                exit 1
+            fi
+            echo "Dispositivo $device liberado."
+        fi
+        ;;
     calibrate)
         shift
         if ! podman exec "$container" true >/dev/null 2>&1; then
@@ -137,7 +187,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|monitor [argumentos]|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|download-model [fp32|int8|all]|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|monitor [argumentos]|perception-monitor|stop|exec COMANDO}' >&2
         exit 2
         ;;
 esac

@@ -106,3 +106,21 @@ podman stats --no-stream anda-ros-ar
 - Se conservaron por defecto los parámetros geométricos del simulador (`8` líneas, `3,20 m` de ancho, `0,64 m` de separación, `6,7 cm` de grosor, inicio a `0,56 m`, caducidad `350 ms`) y se habilitaron cambios en caliente vía `ros2 param set`.
 - Se implementó recorte 3D por frustum de 5 planos (`Z >= z_near` y límites laterales dentro de la zona monótona de distorsión) + subdivisión de bordes, desaparición inmediata al perder seguimiento (`/anda/image_augmented` y `Marker.DELETE` en `/anda/lineas`) y modo espejo estrictamente visual (`mirror`).
 - Se actualizó `scripts/anda` con `build` completo y los subcomandos `lines` y `ar`.
+
+## Fase 2A · Percepción visual del entorno (segmentación semántica)
+
+**Objetivo.** Implementar segmentación semántica local en tiempo real con la webcam en 5 clases (`Suelo` verde, `Pared` azul, `Mueble/Obstáculo` rojo, `Persona` amarillo, `Desconocido/baja confianza` gris) como módulo independiente y medir su consumo real.
+
+- Se añadió `onnxruntime==1.32.0` y `python3-psutil` a `Containerfile` conservando `numpy 1.26.4` y `cv_bridge`.
+- Se creó el descargador reproducible `scripts/download_model.py` + `models/manifest.json` (con verificación SHA-256) y se excluyeron los `.onnx` de Git y del contexto del contenedor.
+- Se implementó `src/anda_ar_perception` (`taxonomy.py`, `segmenter.py`, `perception_node.py`, `perception_monitor.py`, `launch/perception.launch.py`) y los subcomandos `download-model`, `perception`, `perception-monitor` y `stop` en `scripts/anda`.
+- Se ejecutaron 15 pruebas unitarias en el contenedor sin red (`4` en `anda_ar_perception`, `4` en `anda_ar_pose`, `7` en `anda_ar_lines`); todas pasaron.
+
+| Prueba en Fedora (Ryzen 5 3500U, CPU) | Resultado observado |
+| --- | --- |
+| Offline `INT8` `320 × 256` (`intra_op=4`) | Mediana `102,7 ms` (`9,7 FPS` máx.), RSS aislada `127,1 MiB` |
+| Offline `FP32` `320 × 256` (`intra_op=4`) | Mediana `71,2 ms` (`14,0 FPS` máx.), RSS aislada `169,4 MiB` |
+| Offline `INT8` `256 × 256` (`intra_op=4`) | Mediana `68,9 ms` (`14,5 FPS` máx.) |
+| Offline `INT8` `512 × 512` (`intra_op=4`) | Mediana `338,0 ms` (`3,0 FPS` máx.) |
+| En vivo con webcam (`640 × 480`, `INT8` `320 × 256`, `target_fps=8.0`) | `6,48 FPS` promedio (`57` muestras en `10 s`), inferencia media `111,53 ms`, ciclo total `145,70 ms`, CPU nodo `376,4 %` (multihilo, ~`3,8` núcleos), RSS máx. nodo `335,04 MiB` (`podman stats`: `340 MB` totales con `v4l2_camera`) |
+| Contratos verificados en vivo | `/anda/image_segmentation` (`640 × 480 rgb8`), `/anda/semantic_mask` (`640 × 480 mono8`, IDs `0..4`), `calibrated=true`, cambio en caliente `mirror=true/false`, `./scripts/anda stop` libera `/dev/video0` |

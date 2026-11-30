@@ -121,6 +121,53 @@ Si ya tienes `./scripts/anda pose` corriendo, puedes lanzar únicamente el nodo 
 ./scripts/anda exec ros2 param set /anda_ar_lines grosor_cm 5.0
 ```
 
+## Percepción visual: segmentación semántica en tiempo real (Fase 2A)
+
+El paquete independiente `anda_ar_perception` ejecuta **SegFormer-B0 (ADE20K, cuantizado INT8)** en local mediante `onnxruntime` (CPU) sin APIs externas ni modificación de la calibración ni de las fases anteriores. Clasifica el entorno en 5 clases visuales:
+
+- **Suelo** (verde), **Paredes** (azul), **Muebles/Obstáculos** (rojo, incluyendo escaleras/peldaños), **Personas** (amarillo) y **Regiones desconocidas o poco confiables** (gris, incluyendo píxeles con confianza menor que `confidence_threshold`).
+
+1. **Descargar pesos locales (una sola vez, fuera de Git):**
+   ```bash
+   ./scripts/anda download-model
+   # Opcional para descargar también la variante FP32:
+   ./scripts/anda download-model all
+   ```
+2. **Terminal 1 — Cámara física calibrada:**
+   ```bash
+   ./scripts/anda camera --gui fps:=30
+   ```
+3. **Terminal 2 — Nodo de segmentación semántica:**
+   ```bash
+   ./scripts/anda perception
+   ```
+   *(Admite modo espejo visual `mirror:=true`, umbral `confidence_threshold:=0.55`, variante FP32 `model_path:=/workspace/models/segformer-b0-ade20k-fp32.onnx` o cambiar tópico para futuras cámaras como VITURE con `image_topic:=/viture/rgb/image_raw`.)*
+4. **Terminal 3 — Visor de segmentación:**
+   ```bash
+   ./scripts/anda viewer /anda/image_segmentation
+   ```
+5. **Terminal 4 — Monitor de rendimiento (FPS, latencia, CPU, RAM y proporciones):**
+   ```bash
+   ./scripts/anda perception-monitor
+   ```
+
+Ajustes en caliente sin reiniciar el nodo:
+
+```bash
+./scripts/anda exec ros2 param set /anda_ar_perception mirror true
+./scripts/anda exec ros2 param set /anda_ar_perception mirror false
+./scripts/anda exec ros2 param set /anda_ar_perception overlay_alpha 0.65
+./scripts/anda exec ros2 param set /anda_ar_perception confidence_threshold 0.55
+./scripts/anda exec ros2 param set /anda_ar_perception temporal_alpha 0.25
+./scripts/anda exec ros2 param set /anda_ar_perception target_fps 6.0
+```
+
+Para detener todo el sistema limpiamente y verificar la liberación de `/dev/video0`:
+
+```bash
+./scripts/anda stop
+```
+
 ## Configuración
 
 - `ANDA_VIDEO_DEVICE` selecciona el dispositivo en Fedora. Acepta `/dev/video0` o un enlace persistente de `/dev/v4l/by-id/` terminado en `video-index0`.

@@ -44,3 +44,15 @@ En el marco del mundo (`marker_0` sobre suelo), `+X` es el eje lateral, `+Y` la 
 ## Contrato para futura integración VITURE
 
 El anclaje consumirá una pose `T_world_cam` y su estado de validez. Esto permitirá sustituir ArUco por un proveedor VITURE con una transformación de referencia al mundo equivalente. La composición sobre vídeo de webcam (VST) y el renderizado óptico estéreo de las gafas (OST) compartirán `corredor_plano.py` y diferirán únicamente en la etapa final de proyección.
+
+## Interfaces implementadas en Fase 2A (`anda_ar_perception`)
+
+`Image (+ CameraInfo opcional) → SegFormerSegmenter (ONNX Runtime CPU + agregación 5 clases) → /anda/image_segmentation + /anda/semantic_mask + /anda/perception_metrics`.
+
+El paquete `anda_ar_perception` es independiente de `anda_ar_pose` y `anda_ar_lines`. Consume `image_topic` (por defecto `/camera/image_raw`) y `camera_info_topic` (por defecto `/camera/camera_info`), manteniendo solo el último fotograma pendiente para evitar colas frente a cámaras de 30 FPS. Es reutilizable directamente con otro flujo RGB (como la cámara RGB de VITURE) cambiando únicamente `image_topic` y `camera_info_topic`.
+
+| Interfaz | Tipo | Contrato en Fase 2A |
+| --- | --- | --- |
+| `/anda/image_segmentation` | `sensor_msgs/msg/Image` | Imagen `rgb8` (`BEST_EFFORT`, profundidad 1) con superposición de color, leyenda y HUD. `mirror` voltea únicamente la imagen visual antes de dibujar leyenda y HUD. |
+| `/anda/semantic_mask` | `sensor_msgs/msg/Image` | Máscara `mono8` (`BEST_EFFORT`, profundidad 1) en marco óptico sin espejo con IDs `0` (`unknown`/gris), `1` (`floor`/verde), `2` (`wall`/azul), `3` (`obstacle`/rojo) y `4` (`person`/amarillo). |
+| `/anda/perception_metrics` | `std_msgs/msg/String` | JSON (`RELIABLE`, profundidad 1) con `model_path`, `input_width`, `input_height`, `inference_ms`, `preprocess_ms`, `postprocess_ms`, `total_ms`, `fps`, `dropped_frames`, `cpu_pct`, `rss_mb`, `confidence_threshold`, `mean_confidence`, `class_ratios`, `calibrated`, `undistort`, `mirror` y `stamp_sec`. |
