@@ -75,3 +75,23 @@ El paquete `anda_ar_perception` es independiente de `anda_ar_pose` y `anda_ar_li
 
 - **Buffer temporal de poses (`PoseSyncBuffer`)**: almacena las últimas 120 poses válidas indexadas por `stamp_ns`. Cada máscara semántica (que conserva el sello exacto de la imagen capturada pese a ~120–160 ms de inferencia) se empareja prioritariamente por sello exacto (`exact`), por interpolación `SE(3)` (lineal + SLERP) solo si el hueco entre poses vecinas es `<= 50 ms` y la distancia al vecino `<= 20 ms`, o por vecino más cercano `<= 20 ms`. Si ArUco perdió ese fotograma o la máscara supera `max_mask_lag_ms` (`600 ms`), se descarta sin proyectar con pose obsoleta.
 - **Protección frente a objetos elevados**: solo se proyecta la clase `floor` (`id=1`), tras erosión morfológica de borde (`floor_erode_px=4`) y recorte por altura mínima (`0,08 m`), ángulo mínimo bajo el horizonte (`6°`) y rango `0,15–3,5 m`. Las clases `wall`, `obstacle`, `person` y `unknown` nunca se proyectan sobre el plano del suelo.
+
+## Interfaces implementadas en Fase 2D (`anda_ar_occupancy`)
+
+`CameraInfo + /anda/camera_pose + /anda/tracking_valid + /anda/semantic_mask → OccupancyMapNode (PoseSyncBuffer + MonocularContact/Visibility + DynamicOccupancyGrid) → /anda/occupancy_map_image + /anda/occupancy_map + /anda/obstacle_points + /anda/occupancy_metrics`.
+
+`anda_ar_occupancy` reutiliza `PoseSyncBuffer` y la tabla de rayos de `anda_ar_floor` sin depender de `anda_ar_pose`, `anda_ar_lines` ni del runtime ONNX de `anda_ar_perception`. Todos los tópicos de entrada (`pose_topic`, `tracking_valid_topic`, `mask_topic`, `camera_info_topic`), el marco `world_frame` y `ground_plane_z` son parametrizables para sustituir ArUco por VITURE Luma Ultra 6DoF, y `OccupancyObservation` incluye campos opcionales `depth_occupied_xyz` y `depth_free_xyz` para incorporar profundidad real sin rediseñar `DynamicOccupancyGrid`.
+
+| Interfaz | Tipo | Contrato en Fase 2D |
+| --- | --- | --- |
+| `/anda/occupancy_map_image` | `sensor_msgs/msg/Image` | Vista superior (`rgb8`, `BEST_EFFORT`, `600 × 766`) con estados diferenciados (libre confirmado, libre frame actual, ocluido/incierto, contacto obstáculo/persona/pared, desconocido), HUD dinámico y leyenda en dos filas. |
+| `/anda/occupancy_map` | `nav_msgs/msg/OccupancyGrid` | Rejilla métrica en `world_frame` (`RELIABLE`, `TRANSIENT_LOCAL`, `6,0 × 6,0 m`, `0,05 m/celda`): `-1` desconocido, `0` suelo libre, `50` ocluido/incierto, `90` contacto obstáculo, `95` contacto pared, `100` contacto persona. |
+| `/anda/obstacle_points` | `sensor_msgs/msg/PointCloud2` | Nube 3D `(x, y, z, intensity)` en `world_frame` solo con los puntos de contacto en suelo (`intensity` = `2` pared, `3` obstáculo, `4` persona); serializada únicamente si hay suscriptores. |
+| `/anda/occupancy_metrics` | `std_msgs/msg/String` | JSON (`RELIABLE`) con estado 6DoF, sincronización, conteo y área por estado, transiciones dinámicas (`floor_invalidated_total`, `floor_recovered_total`, `person_expired_total`), estadísticas de observación y CPU/RAM. |
+| `/anda/reset_occupancy_map` | `std_srvs/srv/Trigger` | Servicio para reiniciar evidencia, contadores y trayectoria de la rejilla. |
+
+### Tres mecanismos geométricos sin profundidad real
+
+1. **Suelo libre observado**: proyección rayo-plano únicamente de clase `floor` (`erode_px=4`, `>= 6°` bajo el horizonte, `0,15–3,5 m`).
+2. **Contactos en el suelo sin proyección de cuerpos elevados**: detección vectorizada del borde inferior de `wall`, `obstacle` y `person` cuando descansa sobre `floor` (puenteando hasta `contact_unknown_gap_px=10` de transición bilineal `unknown`, descartando objetos cortados en los bordes de imagen y desactivándose si el alabeo de cámara supera el umbral seguro), proyectando únicamente esa frontera de contacto con ángulo mínimo `8°` y rango `<= 3,0 m`.
+3. **Invalidación y recuperación por visibilidad/oclusión**: reproyección inversa de celdas activas sobre la máscara actual (acotada al frustum normalizado para evitar plegamiento radial bajo distorsión). Si una celda antes libre cae bajo `person`/`obstacle`/`wall` o `unknown` persistente, pierde evidencia libre y pasa a `50` (ocluido) o contacto (`90/95/100`) tras confirmación temporal (`min_occlude_hits=2`); solo vuelve a `0` al observarse nuevamente suelo despejado (desde el mismo ángulo o desde otra vista). La caducidad temporal de personas (`person_ttl_s=6,0 s`) degrada a `50` o `-1`, nunca libera ciegamente a `0`.

@@ -149,3 +149,34 @@ podman stats --no-stream anda-ros-ar
 3. **Incertidumbre cerca del horizonte**: a ángulos rasantes (`< 6°`) un error pequeño de inclinación o segmentación amplifica mucho el error de distancia; por ello se aplica corte angular y `max_range_m = 3,5 m`.
 4. **Dependencia temporal de ArUco**: mientras no se integre el 6DoF de VITURE, mover la cámara fuera del campo visual del marcador detiene nuevas actualizaciones del mapa (conservando las ya confirmadas en `marker_0`) y a `> 2 m` la varianza angular de ArUco introduce ruido métrico en bordes lejanos.
 5. **Pendiente de prueba visual moviendo la webcam con el marcador ArUco físico impreso**: la invarianza multivista quedó verificada en pruebas unitarias y en el nodo ROS 2 sintético; falta validar visualmente con desplazamiento manual en entorno real usando `./scripts/anda viewer /anda/floor_map_image`.
+
+## Fase 2D · Mapa dinámico de ocupación y obstáculos
+
+**Objetivo.** Aprovechar la segmentación semántica, la pose 6DoF y la reconstrucción métrica del suelo para mantener un mapa dinámico de ocupación con suelo libre, contactos de obstáculos/paredes/personas, oclusiones y regiones desconocidas, sin asumir profundidad inexistente.
+
+- Se creó el paquete independiente `src/anda_ar_occupancy` en la rama `phase-2d-occupancy` (`observations.py`, `occupancy_geometry.py`, `occupancy_grid.py`, `occupancy_renderer.py`, `occupancy_node.py`, `occupancy_monitor.py`, `launch/occupancy_map.launch.py`, `launch/occupancy_pipeline.launch.py`, `test/test_occupancy_map.py`) sin modificar `anda_ar_lines`, `anda_ar_floor`, `anda_ar_pose`, `anda_ar_perception`, `calibration/webcam.yaml` ni `Containerfile`.
+- Se añadieron a `scripts/anda` la compilación de `anda_ar_occupancy` y los subcomandos `occupancy`, `occupancy-pipeline`, `occupancy-monitor` y `occupancy-reset`.
+- Se ejecutaron **28 pruebas unitarias** en `localhost/anda-ros-ar:jazzy` sin red (`7` nuevas en `test_occupancy_map.py` + `21` existentes de `anda_ar_pose`, `anda_ar_lines`, `anda_ar_perception` y `anda_ar_floor`); todas pasaron en `6,18 s`:
+  - Precisión métrica de contactos en suelo (`wall`, `obstacle`, `person`) `< 0,06 m` frente a la geometría real con banda `unknown` de borde, sin proyectar objetos colgados en pared ni objetos cortados por el borde inferior de imagen y con bloqueo ante alabeo excesivo de cámara.
+  - Invalidación y recuperación dinámica al entrar/salir una persona: transición `0` → `100`/`50` al entrar, preservación de suelo lateral (`0`) y zona nunca vista (`-1`), y retorno a `0` al despejarse.
+  - Desambiguación multivista: celdas ocluidas detrás de una silla desde una vista vuelven a `0` al observarse desde una vista lateral manteniendo el contacto `90`.
+  - Inmunidad frente a ruido aislado de 1 fotograma, degradación controlada por `unknown` persistente hacia `50` y caducidad TTL de personas hacia `50`/`-1` (nunca `0` automático).
+  - Contrato de valores `OccupancyGrid` (`{-1, 0, 50, 90, 95, 100}`), gancho futuro de profundidad (`depth_occupied_xyz` / `depth_free_xyz`) y renderizado `rgb8`.
+- Se ejecutó una prueba de integración sintética ROS 2 de extremo a extremo con `OccupancyMapNode` y cámara calibrada en movimiento (pose a 30 Hz, máscara retrasada ~100 ms a ~7 Hz):
+  - Etapa suelo despejado: `1.410` celdas libres (`3,525 m²`) y `12.990` desconocidas (`-1`).
+  - Etapa con persona, silla y pared: `859` libres (`0`), `506` ocluidas (`50`), `15` obstáculo (`90`), `20` pared (`95`), `11` persona (`100`), `floor_invalidated_total = 552`, `/anda/obstacle_points` con hasta `216` puntos y `/anda/occupancy_map_image` `600 × 766 rgb8`.
+  - Etapa retirada de persona: recuperación dinámica (`floor_recovered_total = 207`, `0` celdas de persona).
+  - Etapa pérdida de seguimiento: `masks_rejected_sync = 3` preservando el mapa acumulado (`1.039` celdas libres).
+  - Reinicio por `/anda/reset_occupancy_map`: `unknown_ratio = 1,0` (`100 %` en `-1`).
+- Se ejecutó una prueba en vivo del pipeline completo (`camera` + `occupancy-pipeline`: `v4l2_camera` + `aruco_pose` + `perception_node` INT8 + `occupancy_map_node`) con la webcam física (sin marcador ArUco impreso en escena):
+  - Publicación verificada de `/anda/occupancy_map_image` (`600 × 766 rgb8`), `/anda/occupancy_map` (`120 × 120` en `marker_0`) y `/anda/occupancy_metrics` (~15 Hz, `91` muestras en `6 s`).
+  - Rechazo seguro de `27/27` máscaras sin pose (`no_pose_history`, `unknown_ratio = 1,0`), `occupancy_map_node` RSS `180,98 MiB`, contenedor completo (`podman stats`) `396,24 %` CPU y `572,8 MB` RAM (`9,35 %`).
+  - Detención completa verificada con `./scripts/anda stop` y liberación comprobada de `/dev/video0`.
+
+### Limitaciones conocidas de la Fase 2D
+
+1. **Sin profundidad detrás del punto de contacto**: sin sensor RGB-D o estéreo no puede determinarse el espesor métrico de una silla, mesa o persona; solo se registra su frontera visible de contacto con el suelo (`90/95/100`) y las celdas previamente conocidas que quedan ocultas pasan a `50` (ocluido/incierto).
+2. **Objetos elevados o voladizos sobre suelo**: una mesa alta, brazo extendido o saliente cuyo borde en imagen proyecta sobre `floor` puede producir puntos de contacto desplazados hacia detrás al intersectar `Z = 0`.
+3. **Incertidumbre cuadrática cerca del horizonte**: por encima de ~`2,5–3,0 m` o ángulos rasantes (`< 8°`), pequeños errores de inclinación o de contorno de SegFormer amplifican el error de posición del contacto; por ello se limita `contact_max_range_m = 3,0 m`.
+4. **Dependencia temporal de ArUco**: mientras no se sustituya por el seguimiento 6DoF de VITURE Luma Ultra, perder el marcador congela nuevas proyecciones (conservando el mapa acumulado y su caducidad temporal) y la varianza angular a `> 2 m` añade ruido en los bordes lejanos.
+5. **Validación física pendiente con escena dinámica real**: el comportamiento dinámico de invalidación y recuperación quedó verificado en pruebas unitarias y en el nodo ROS 2 sintético calibrado; queda pendiente probarlo visualmente con marcador ArUco físico impreso, silla y persona real desplazándose frente a la webcam.

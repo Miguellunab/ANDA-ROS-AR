@@ -198,6 +198,48 @@ Para detener completamente todo el sistema y verificar la liberación de `/dev/v
 
 También puedes comprobar manualmente desde Fedora que la webcam quedó libre con `fuser -v /dev/video0` y `podman ps -a`.
 
+## Mapa dinámico de ocupación y obstáculos (Fase 2D)
+
+El paquete independiente `anda_ar_occupancy` amplía la reconstrucción métrica de suelo incorporando **contactos en el suelo** de paredes, muebles/obstáculos y personas, **invalidación y recuperación dinámica** de celdas cuando un objeto o persona ocupa o libera una región previamente observada, y gestión explícita de la **incertidumbre** (sin proyectar indiscriminadamente cuerpos elevados ni atribuir profundidad detrás de los objetos mientras no exista sensor de profundidad).
+
+Estados en `/anda/occupancy_map` (`nav_msgs/msg/OccupancyGrid`, `6,0 × 6,0 m`, `0,05 m/celda`):
+- `-1` (**Desconocido**): región nunca observada con certeza (nunca libre).
+- `0` (**Libre**): suelo libre confirmado y vigente.
+- `50` (**Ocluido / Incierto**): antiguo suelo ahora tapado por un objeto/persona o degradado por baja confianza; **no disponible**.
+- `90` (**Contacto obstáculo**): base en el suelo de mueble, silla o escalera/peldaño.
+- `95` (**Contacto pared**): línea de contacto con el suelo de una pared.
+- `100` (**Contacto persona**): base en el suelo de una persona (obstáculo dinámico con caducidad temporal sin liberación ciega).
+
+1. **Compilar (si es la primera vez tras actualizar la rama):**
+   ```bash
+   ./scripts/anda build
+   ```
+2. **Terminal 1 — Cámara física calibrada:**
+   ```bash
+   ./scripts/anda camera --gui fps:=30
+   ```
+3. **Terminal 2 — Pipeline completo (ArUco + SegFormer INT8 + mapa dinámico de ocupación):**
+   ```bash
+   ./scripts/anda occupancy-pipeline
+   ```
+   *(También puedes iniciar únicamente el nodo de ocupación si ya ejecutas `pose` y `perception` por separado: `./scripts/anda occupancy`.)*
+4. **Terminal 3 — Visor del mapa dinámico de ocupación en vista superior:**
+   ```bash
+   ./scripts/anda viewer /anda/occupancy_map_image
+   ```
+   *(Opcionalmente, abre otro visor para `/anda/image_segmentation` o `/anda/image_debug`.)*
+5. **Terminal 4 — Monitor en vivo o reinicio del mapa acumulado:**
+   ```bash
+   ./scripts/anda occupancy-monitor
+   ./scripts/anda occupancy-reset
+   ```
+6. **Detener completamente todo el sistema y comprobar la liberación de la cámara:**
+   ```bash
+   ./scripts/anda stop
+   fuser -v /dev/video0
+   podman ps -a
+   ```
+
 ## Configuración
 
 - `ANDA_VIDEO_DEVICE` selecciona el dispositivo en Fedora. Acepta `/dev/video0` o un enlace persistente de `/dev/v4l/by-id/` terminado en `video-index0`.
