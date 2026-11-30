@@ -27,14 +27,20 @@ El visor rqt y la herramienta de diagnóstico son suscriptores independientes. E
 
 En el marco local del marcador (`marker_0`), `+X` apunta a la derecha del marcador, `+Y` hacia arriba en su plano (`Z = 0`) y `+Z` sale perpendicularmente del marcador hacia el lado frontal.
 
-## Interfaces propuestas para las fases siguientes
+## Interfaces implementadas en Fase 1E (`anda_ar_lines`)
 
-| Interfaz | Responsabilidad prevista |
-| --- | --- |
-| `/anda/camera_pose` y `/tf` | Pose de la cámara óptica en el frame del mundo. |
-| `/anda/tracking_valid` y `/anda/tracking_metrics` | Validez del seguimiento y métricas, incluido el error de reproyección. |
-| `/anda/image_augmented` | Composición a partir de imagen, intrínsecos y pose correspondientes al mismo sello. |
+`Image + CameraInfo + /anda/camera_pose + /anda/tracking_valid → ArLinesNode (frustum clip + cv2.projectPoints) → /anda/image_augmented + /anda/lineas + /anda/lines_metrics`.
 
-La geometría del mundo se expresará en metros. Los cuaterniones ROS se publicarán en orden `x, y, z, w`. La pose publicada debería representar `T_mundo_cámara`. PnP devuelve `T_cámara_marcador`, por lo que, si el mundo coincide con el marcador, se debe invertir la transformación antes de publicar la pose. La proyección usa la transformación del mundo a la cámara. El diseño de ejes del frame del mundo y los umbrales quedan sujetos a revisión conjunta.
+El paquete `anda_ar_lines` no depende de `anda_ar_pose` ni de OpenCV ArUco: consume únicamente pose 6DoF en mundo (`T_world_cam`), validez e intrínsecos, lo que permite sustituir ArUco por el SDK 6DoF de VITURE manteniendo el anclaje geométrico.
 
-El anclaje consumirá una pose y su estado de validez. Esto permitirá sustituir ArUco por un proveedor VITURE con una transformación de referencia al mundo equivalente. La composición sobre vídeo de webcam y el renderizado óptico estéreo de las gafas requerirán salidas diferentes.
+| Interfaz | Tipo | Contrato en Fase 1E |
+| --- | --- | --- |
+| `/anda/image_augmented` | `sensor_msgs/msg/Image` | Imagen `rgb8` (`BEST_EFFORT`) con líneas verdes proyectadas sobre el suelo (`Z = elevacion_m`) al sincronizarse con la pose del mismo sello. Desaparecen de inmediato cuando `tracking_valid` es `false` o expira `pose_timeout_ms`. Soporta modo espejo estrictamente visual (`mirror`). |
+| `/anda/lineas` | `visualization_msgs/msg/MarkerArray` | Marcadores `LINE_LIST` (`TRANSIENT_LOCAL`, `ns="anda"`) en `world_frame` compatibles con `Simulacion-ANDA`; emite `Marker.DELETE` al perder seguimiento. |
+| `/anda/lines_metrics` | `std_msgs/msg/String` | JSON por fotograma con `valid`, `reason`, `visible_lines`, `total_lines`, `mirror`, `estilo` activo y `process_ms`. |
+
+En el marco del mundo (`marker_0` sobre suelo), `+X` es el eje lateral, `+Y` la dirección de avance nominal (`rumbo_deg = 0`) y `+Z` la normal hacia arriba.
+
+## Contrato para futura integración VITURE
+
+El anclaje consumirá una pose `T_world_cam` y su estado de validez. Esto permitirá sustituir ArUco por un proveedor VITURE con una transformación de referencia al mundo equivalente. La composición sobre vídeo de webcam (VST) y el renderizado óptico estéreo de las gafas (OST) compartirán `corredor_plano.py` y diferirán únicamente en la etapa final de proyección.

@@ -92,6 +92,35 @@ También puedes inspeccionar los tópicos ROS 2 directamente mientras el sistema
 ./scripts/anda exec ros2 run tf2_ros tf2_echo marker_0 camera_optical_frame
 ```
 
+## Anclaje de líneas virtuales sobre imágenes reales (Fase 1E)
+
+El paquete `anda_ar_lines` proyecta las líneas verdes de ANDA sobre el flujo real de cámara usando la pose espacial publicada (`T_world_cam`) y los parámetros intrínsecos de `CameraInfo`, conservando por defecto las dimensiones del simulador (`8` líneas, `3,20 m` de ancho, `0,64 m` de separación, `6,7 cm` de grosor, inicio a `0,56 m`). Si se pierde el seguimiento, las líneas desaparecen de inmediato.
+
+1. **Terminal 1 — Cámara física calibrada:**
+   ```bash
+   ./scripts/anda camera --gui fps:=30
+   ```
+2. **Terminal 2 — Seguimiento ArUco + anclaje de líneas (pipeline completo):**
+   ```bash
+   ./scripts/anda ar
+   ```
+   *(También puedes activarlo con modo espejo visual: `./scripts/anda ar mirror:=true`, o ajustar parámetros como `longitud_m:=1.20 separacion_m:=0.55 cantidad:=5`.)*
+3. **Terminal 3 — Visor con líneas ancladas:**
+   ```bash
+   ./scripts/anda viewer /anda/image_augmented
+   ```
+
+Si ya tienes `./scripts/anda pose` corriendo, puedes lanzar únicamente el nodo de líneas en otra terminal con `./scripts/anda lines`. Todos los parámetros geométricos y el modo espejo pueden ajustarse en caliente sin reiniciar:
+
+```bash
+./scripts/anda exec ros2 param set /anda_ar_lines mirror true
+./scripts/anda exec ros2 param set /anda_ar_lines mirror false
+./scripts/anda exec ros2 param set /anda_ar_lines longitud_m 1.2
+./scripts/anda exec ros2 param set /anda_ar_lines cantidad 5
+./scripts/anda exec ros2 param set /anda_ar_lines separacion_m 0.55
+./scripts/anda exec ros2 param set /anda_ar_lines grosor_cm 5.0
+```
+
 ## Configuración
 
 - `ANDA_VIDEO_DEVICE` selecciona el dispositivo en Fedora. Acepta `/dev/video0` o un enlace persistente de `/dev/v4l/by-id/` terminado en `video-index0`.

@@ -16,7 +16,7 @@ case "${1:-}" in
         ;;
     build)
         podman run --rm --network=none -v "$root:/workspace:Z" "$image" \
-            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose
+            bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose anda_ar_lines
         ;;
     camera|inspect)
         action=$1
@@ -71,6 +71,24 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 launch anda_ar_pose aruco_pose.launch.py "$@"
         ;;
+    lines)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 launch anda_ar_lines ar_lines.launch.py "$@"
+        ;;
+    ar)
+        shift
+        if ! podman exec "$container" true >/dev/null 2>&1; then
+            echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        exec podman exec "$container" bash -ec "$setup" -- \
+            ros2 launch anda_ar_lines ar_pipeline.launch.py "$@"
+        ;;
     monitor)
         shift
         if ! podman exec "$container" true >/dev/null 2>&1; then
@@ -119,7 +137,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|monitor [argumentos]|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|monitor [argumentos]|exec COMANDO}' >&2
         exit 2
         ;;
 esac

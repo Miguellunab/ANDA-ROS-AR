@@ -89,3 +89,20 @@ podman stats --no-stream anda-ros-ar
 - Se realizó una prueba en vivo con la webcam física calibrada (`640 × 480`, ~30 FPS): `/anda/tracking_valid`, `/anda/tracking_metrics` (`~3.7 ms` de proceso por frame), `/anda/image_debug` (`640 × 480 rgb8`) y `./scripts/anda monitor` (~10 Hz) operaron correctamente sin alterar `calibration/webcam.yaml`.
 
 **Siguiente paso.** Pruebas físicas con el marcador `DICT_4X4_50` ID `0` impreso (`150 × 150 mm`) para validar estabilidad de ejes y lectura métrica antes de pasar a la Fase 2 (anclaje de líneas).
+
+### Resultados de pruebas físicas de Fase 1D
+
+- `0,50 m` reales → `0,494 m` estimados.
+- `1,00 m` real → `0,980 m` estimados.
+- `1,50 m` reales → `1,500 m` estimados.
+- `2,40 m` reales → `2,460 m` estimados.
+- Pérdida y recuperación del marcador verificadas correctamente. A `2,40 m` se observó inestabilidad angular pese a mantener buena detección de contorno y esquinas (aceptable para esta etapa dado que VITURE incorporará seguimiento 6DoF multisensor).
+
+## Fase 1E · Anclaje de líneas virtuales sobre imágenes reales
+
+**Objetivo.** Proyectar y anclar las líneas verdes de ANDA sobre vídeo real usando el marcador ArUco como referencia espacial, manteniendo dimensiones y posición física, ocultándolas ante pérdida de seguimiento y ofreciendo modo espejo visual configurable.
+
+- Se creó el paquete independiente `src/anda_ar_lines` (`corredor_plano.py`, `proyeccion_ar.py`, `ar_lines_node.py`, `launch/ar_lines.launch.py`, `launch/ar_pipeline.launch.py`) sin acoplamiento con `anda_ar_pose` para facilitar el reemplazo futuro por VITURE.
+- Se conservaron por defecto los parámetros geométricos del simulador (`8` líneas, `3,20 m` de ancho, `0,64 m` de separación, `6,7 cm` de grosor, inicio a `0,56 m`, caducidad `350 ms`) y se habilitaron cambios en caliente vía `ros2 param set`.
+- Se implementó recorte 3D por frustum de 5 planos (`Z >= z_near` y límites laterales dentro de la zona monótona de distorsión) + subdivisión de bordes, desaparición inmediata al perder seguimiento (`/anda/image_augmented` y `Marker.DELETE` en `/anda/lineas`) y modo espejo estrictamente visual (`mirror`).
+- Se actualizó `scripts/anda` con `build` completo y los subcomandos `lines` y `ar`.
