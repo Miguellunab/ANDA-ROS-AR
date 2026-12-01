@@ -69,6 +69,16 @@ def _stamp_to_ns(stamp) -> int:
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
 
+def _mask_ages_ms(
+    now_s: float, frame_stamp_ns: int, rx_mono: Optional[float], mask_stamp_ns: int,
+) -> Tuple[Optional[float], Optional[float]]:
+    rx_age = (now_s - rx_mono) * 1000.0 if rx_mono is not None else None
+    capture_age = None
+    if frame_stamp_ns >= mask_stamp_ns > 0:
+        capture_age = (frame_stamp_ns - mask_stamp_ns) * 1e-6
+    return rx_age, capture_age
+
+
 def _angle_diff_deg(a: float, b: float) -> float:
     return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
 
@@ -400,7 +410,7 @@ class AndaV02Node(Node):
                 snap = self._last_snap
                 median_flow = self._last_median_flow_px
 
-                if K is None:
+                if K is None or self._calib_key is None or mask.shape != (self._calib_key[1], self._calib_key[0]):
                     continue
 
                 synced = self.homography_history.lookup(stamp_ns, max_diff_ms=120.0)
@@ -488,6 +498,12 @@ class AndaV02Node(Node):
             self._ai_sync_hits = 0
             self._ai_sync_misses = 0
 
+    def _mask_is_fresh(self, rx_age_ms: Optional[float], capture_age_ms: Optional[float]) -> bool:
+        return (
+            rx_age_ms is not None and rx_age_ms <= self.mask_timeout_ms
+            and (capture_age_ms is None or capture_age_ms <= self.mask_timeout_ms + 300.0)
+        )
+
     def _on_image(self, msg: Image) -> None:
         t0 = time.perf_counter()
         now_s = time.monotonic()
@@ -529,28 +545,21 @@ class AndaV02Node(Node):
             with self._state_lock:
                 self._frustum_bounds = frustum
 
-        mask_age_ms = (
-            (now_s - raw_mask_rx_mono) * 1000.0
-            if raw_mask_rx_mono is not None
-            else None
-        )
-        capture_age_ms: Optional[float] = None
-        if stamp_ns > 0 and raw_mask_stamp_ns > 0 and stamp_ns >= raw_mask_stamp_ns:
-            capture_age_ms = float(stamp_ns - raw_mask_stamp_ns) * 1e-6
-
+        mask_age_ms, capture_age_ms = _mask_ages_ms(now_s, stamp_ns, raw_mask_rx_mono, raw_mask_stamp_ns)
         self._last_mask_age_ms = mask_age_ms
         self._last_mask_capture_age_ms = capture_age_ms
 
-        perception_ok = (
-            raw_mask is not None
-            and mask_age_ms is not None
-            and mask_age_ms <= self.mask_timeout_ms
-            and (capture_age_ms is None or capture_age_ms <= self.mask_timeout_ms + 300.0)
-        )
-        if not perception_ok:
-            reason = "esperando_segformer" if raw_mask is None else "percepcion_caducada"
-            self._last_status_code = "waiting_perception" if raw_mask is None else "perception_timeout"
-            self._last_status_detail = reason
+        if raw_mask is None or raw_mask.shape != (h, w) or not self._mask_is_fresh(mask_age_ms, capture_age_ms):
+            if raw_mask is None:
+                self._last_status_code = "waiting_perception"
+                self._last_status_detail = "esperando_segformer"
+            elif raw_mask.shape != (h, w):
+                self._last_status_code = "waiting_perception"
+                self._last_status_detail = "dimensiones_mascara_invalidas"
+            else:
+                self._last_status_code = "perception_timeout"
+                self._last_status_detail = "percepcion_caducada"
+            self._last_safe_render_mask = None
             self._last_lines = []
             self._last_snap = None
             self._last_tracker_ms = 0.0
@@ -558,10 +567,16 @@ class AndaV02Node(Node):
             self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
             return
 
+        filter_bundle = bundle
+        if filter_bundle is not None and (
+            filter_bundle.raw_mask.shape != (h, w)
+            or not self._mask_is_fresh(*_mask_ages_ms(now_s, stamp_ns, filter_bundle.rx_mono, filter_bundle.stamp_ns))
+        ):
+            filter_bundle = None
         H_prev_to_seg_px = None
-        if bundle is not None and prev_H_g2n is not None:
+        if filter_bundle is not None and prev_H_g2n is not None:
             H_prev_to_seg_px = compute_frame_homography_px(
-                bundle.H_g2n_seg,
+                filter_bundle.H_g2n_seg,
                 self._last_valid_H_n2g if self._last_valid_H_n2g is not None else np.linalg.inv(prev_H_g2n),
                 K,
                 K_inv=K_inv,
@@ -571,7 +586,10 @@ class AndaV02Node(Node):
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         aligned_seed_mask = (
             self._last_safe_render_mask
-            if (prev_H_g2n is not None and self._last_safe_render_mask is not None)
+            if (
+                filter_bundle is not None and prev_H_g2n is not None
+                and self._last_safe_render_mask is not None and self._last_safe_render_mask.shape == (h, w)
+            )
             else None
         )
         snap = self.tracker.process_frame(
@@ -580,7 +598,7 @@ class AndaV02Node(Node):
             D,
             now_s,
             semantic_mask_for_seed=raw_mask,
-            seg_mask_for_filter=bundle.raw_mask if bundle is not None else None,
+            seg_mask_for_filter=filter_bundle.raw_mask if filter_bundle is not None else None,
             H_now_to_seg_px=H_prev_to_seg_px,
             precomputed_seed_mask=aligned_seed_mask,
         )
@@ -606,6 +624,7 @@ class AndaV02Node(Node):
                 self._last_snap = snap
                 self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
 
+                bundle = self._synced_bundle
                 if snap.reset_world:
                     self.memory.reset()
                     self.planner.reset()
@@ -673,6 +692,23 @@ class AndaV02Node(Node):
                 )
 
             if bundle is not None:
+                self._last_mask_age_ms, self._last_mask_capture_age_ms = _mask_ages_ms(
+                    now_s, stamp_ns, bundle.rx_mono, bundle.stamp_ns,
+                )
+
+            if bundle is None:
+                lines = []
+                status_code = "waiting_perception"
+                status_detail = "esperando_mascara_sincronizada"
+            elif bundle.raw_mask.shape != (h, w) or bundle.safe_seg_u8.shape != (h, w):
+                lines = []
+                status_code = "waiting_perception"
+                status_detail = "dimensiones_mascara_invalidas"
+            elif not self._mask_is_fresh(self._last_mask_age_ms, self._last_mask_capture_age_ms):
+                lines = []
+                status_code = "perception_timeout"
+                status_detail = "mascara_sincronizada_caducada"
+            else:
                 safe_render_u8 = warp_binary_mask_between_frames(
                     bundle.safe_seg_u8,
                     snap.H_g2n,
@@ -698,12 +734,12 @@ class AndaV02Node(Node):
                 if int(cv2.countNonZero(safe_render_u8)) < int(0.01 * w * h):
                     lines = []
 
-            if lines:
-                status_code = "active"
-                status_detail = "relocalizado" if snap.state == "RELOCALIZED" else "ok"
-            else:
-                status_code = "no_safe_floor"
-                status_detail = "sin_corredor_libre"
+                if lines:
+                    status_code = "active"
+                    status_detail = "relocalizado" if snap.state == "RELOCALIZED" else "ok"
+                else:
+                    status_code = "no_safe_floor"
+                    status_detail = "sin_corredor_libre"
 
         self._last_lines = lines
         self._last_safe_render_mask = safe_render_mask
