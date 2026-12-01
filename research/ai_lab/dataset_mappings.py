@@ -113,75 +113,75 @@ def build_sunrgbd37_to_anda_lut() -> np.ndarray:
 SUNRGBD37_TO_ANDA_LUT = build_sunrgbd37_to_anda_lut()
 
 # ---------------------------------------------------------------------------
-# COCO-Stuff 164K (labels 0..182, 0 o 255 = unlabeled/ignore)
-# Basado en nightrome/cocostuff labels.txt (0: unlabeled, 1: person, ..., 182: wood)
+# COCO-Stuff 164K (GATE-engine/COCOStuff164K usa IDs 0-indexados: 0..181, 255=ignore)
+# Corresponde a nightrome/cocostuff labels.txt desplazado -1: 0=person .. 181=wood.
 # ---------------------------------------------------------------------------
 COCOSTUFF_FLOOR_IDS = frozenset({
-    101,  # carpet
-    111,  # dirt
-    114,  # floor-marble
-    115,  # floor-other
-    116,  # floor-stone
-    117,  # floor-tile
-    118,  # floor-wood
-    124,  # grass
-    125,  # gravel
-    126,  # ground-other
-    131,  # mat (equivalent to rug/floor_mat)
-    134,  # moss
-    136,  # mud
-    140,  # pavement
-    144,  # platform
-    145,  # playingfield
-    149,  # road
-    152,  # rug
-    154,  # sand
-    159,  # snow
+    100,  # carpet
+    110,  # dirt
+    113,  # floor-marble
+    114,  # floor-other
+    115,  # floor-stone
+    116,  # floor-tile
+    117,  # floor-wood
+    123,  # grass
+    124,  # gravel
+    125,  # ground-other
+    130,  # mat
+    133,  # moss
+    135,  # mud
+    139,  # pavement
+    143,  # platform
+    144,  # playingfield
+    148,  # road
+    151,  # rug
+    153,  # sand
+    158,  # snow
 })
 
 COCOSTUFF_WALL_IDS = frozenset({
-    66,   # mirror
-    68,   # window
-    71,   # door
-    85,   # clock
-    96,   # building-other
-    109,  # curtain
-    112,  # door-stuff
-    128,  # house
-    133,  # mirror-stuff
-    158,  # skyscraper
-    171,  # wall-brick
-    172,  # wall-concrete
-    173,  # wall-other
-    174,  # wall-panel
-    175,  # wall-stone
-    176,  # wall-tile
-    177,  # wall-wood
-    180,  # window-blind
-    181,  # window-other
+    65,   # mirror
+    67,   # window
+    70,   # door
+    84,   # clock
+    95,   # building-other
+    108,  # curtain
+    111,  # door-stuff
+    127,  # house
+    132,  # mirror-stuff
+    157,  # skyscraper
+    170,  # wall-brick
+    171,  # wall-concrete
+    172,  # wall-other
+    173,  # wall-panel
+    174,  # wall-stone
+    175,  # wall-tile
+    176,  # wall-wood
+    179,  # window-blind
+    180,  # window-other
 })
 
-COCOSTUFF_PERSON_IDS = frozenset({1})
+COCOSTUFF_PERSON_IDS = frozenset({0})
 
 COCOSTUFF_UNKNOWN_IDS = frozenset({
-    102,  # ceiling-other
-    103,  # ceiling-tile
-    106,  # clouds
-    120,  # fog
-    127,  # hill
-    130,  # light
-    135,  # mountain
-    148,  # river
-    151,  # roof
-    155,  # sea
-    157,  # sky-other
-    178,  # water-other
-    179,  # waterdrops
+    101,  # ceiling-other
+    102,  # ceiling-tile
+    105,  # clouds
+    119,  # fog
+    126,  # hill
+    129,  # light
+    134,  # mountain
+    147,  # river
+    150,  # roof
+    154,  # sea
+    156,  # sky-other
+    177,  # water-other
+    178,  # waterdrops
 })
 
 
 def build_cocostuff_to_anda_lut() -> np.ndarray:
-    """LUT (256,) uint8: 0 y 255 -> 255 (ignore), 1..182 -> 0..4."""
+    """LUT (256,) uint8: 0..181 -> 0..4, >=182 y 255 -> 255 (ignore)."""
     overlaps = (
         (COCOSTUFF_FLOOR_IDS & COCOSTUFF_WALL_IDS)
         | (COCOSTUFF_FLOOR_IDS & COCOSTUFF_PERSON_IDS)
@@ -194,7 +194,7 @@ def build_cocostuff_to_anda_lut() -> np.ndarray:
         raise ValueError(f"Solapamiento en COCO-Stuff LUT: {sorted(overlaps)}")
 
     lut = np.full(256, IGNORE_LABEL, dtype=np.uint8)
-    for idx in range(1, 183):
+    for idx in range(0, 182):
         lut[idx] = CLASS_OBSTACLE
     for idx in COCOSTUFF_FLOOR_IDS:
         lut[idx] = CLASS_FLOOR
