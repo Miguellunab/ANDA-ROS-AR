@@ -9,3 +9,7 @@ __pycache__/
 /models/*.tmp
 
 /calibration/local/
+/research/ai_lab/data/
+/research/ai_lab/weights/
+/research/ai_lab/onnx/
+/research/ai_lab/cache/
