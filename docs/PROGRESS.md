@@ -180,3 +180,22 @@ podman stats --no-stream anda-ros-ar
 3. **Incertidumbre cuadrática cerca del horizonte**: por encima de ~`2,5–3,0 m` o ángulos rasantes (`< 8°`), pequeños errores de inclinación o de contorno de SegFormer amplifican el error de posición del contacto; por ello se limita `contact_max_range_m = 3,0 m`.
 4. **Dependencia temporal de ArUco**: mientras no se sustituya por el seguimiento 6DoF de VITURE Luma Ultra, perder el marcador congela nuevas proyecciones (conservando el mapa acumulado y su caducidad temporal) y la varianza angular a `> 2 m` añade ruido en los bordes lejanos.
 5. **Validación física pendiente con escena dinámica real**: el comportamiento dinámico de invalidación y recuperación quedó verificado en pruebas unitarias y en el nodo ROS 2 sintético calibrado; queda pendiente probarlo visualmente con marcador ArUco físico impreso, silla y persona real desplazándose frente a la webcam.
+
+## ANDA V0.1 · Integración completa (Fases 2D + 2E)
+
+**Objetivo.** Integrar el mapa dinámico de ocupación (`phase-2d-occupancy`) con el planificador de líneas ancladas (`phase-2e-algorithm`) para generar líneas verdes transversales sobre el suelo real evitando paredes, muebles, personas, zonas ocluidas y desconocidas, con comando único de inicio, modo espejo y vistas de depuración.
+
+- Se fusionó `phase-2e-algorithm` (`f62fc40`) sobre `phase-2d-occupancy` (`1e0a011`) en la rama `anda-v0.1` y se creó el paquete `src/anda_ar_system` (`environment_adapter.py`, `v01_renderer.py`, `v01_node.py`, `v01_monitor.py`, `launch/anda_v01.launch.py`, `launch/anda_v01_node.launch.py`, `test/test_v01_integration.py`), conservando intactos todos los paquetes previos.
+- Se actualizó `scripts/anda` con `build` de los 8 paquetes y los subcomandos `v0.1 [--mirror] [--debug] [--no-gui]`, `v0.1-node`, `v0.1-monitor` y `v0.1-reset`.
+- **Compilación y pruebas unitarias (`localhost/anda-ros-ar:jazzy`, sin red):** `colcon build` completó los 8 paquetes en `9,28 s`; **45/45** pruebas `pytest` de los 7 paquetes (`anda_ar_pose`, `anda_ar_lines`, `anda_ar_perception`, `anda_ar_floor`, `anda_ar_occupancy`, `anda_ar_algorithm`, `anda_ar_system`) pasaron en `2,56 s`.
+- **Prueba sintética ROS 2 de extremo a extremo (`OccupancyMapNode` + `AndaV01Node` con calibración real):**
+  - Suelo despejado con pared lateral y obstáculo: `status=active`, `3` líneas planificadas/visibles (`15.150` píxeles verdes), todas estrictamente sobre celdas `0`.
+  - Entrada dinámica de persona en el corredor: `16` celdas de persona (`100`) y `332` ocluidas (`50`), manteniendo todas las líneas fuera de celdas no libres.
+  - Pérdida de seguimiento (`tracking_valid=false`): paso inmediato a `no_tracking`, `0` líneas visibles y `0` marcadores en `/anda/lineas`.
+  - Reinicio por `/anda/reset_occupancy_map` y `/anda/reset_v01`: retorno a `0` líneas planificadas.
+- **Prueba en vivo del sistema completo con webcam física (`./scripts/anda v0.1 --no-gui`):**
+  - Arranque verificado de los 5 nodos (`v4l2_camera_node`, `aruco_pose`, `perception_node` INT8 `320×256` `3` hilos, `occupancy_map_node`, `anda_v01_node`) y publicación de los 18 tópicos esperados (`/anda/image_augmented`, `/anda/v01_metrics`, `/anda/occupancy_map`, `/anda/lineas`, `/anda/debug_view`, etc.).
+  - Consumo total del contenedor (`podman stats --no-stream`): `425,04 %` CPU y `596,2 MB` RAM (`9,73 %`).
+  - Detención limpia con `./scripts/anda stop` y liberación confirmada de `/dev/video0` (`fuser -v /dev/video0`).
+
+Consulta [ANDA_V01.md](ANDA_V01.md) para los comandos de ejecución y las limitaciones conocidas de esta versión experimental.

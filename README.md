@@ -1,8 +1,43 @@
 # ANDA-ROS-AR
 
-Laboratorio de realidad aumentada para ANDA. Las fases 1A y 1B preparan un workspace independiente y publican la webcam física mediante ROS 2 Jazzy. La calibración, el seguimiento ArUco y la proyección se incorporarán en fases posteriores.
+Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
-## Iniciar en Fedora KDE con Podman
+## ANDA V0.1 · Sistema integrado sobre imágenes reales
+
+Primera versión funcional integrada que combina captura calibrada, posicionamiento 6DoF (ArUco), segmentación semántica (SegFormer-B0 INT8), mapa dinámico de ocupación (`anda_ar_occupancy`), planificador mundial de líneas (`anda_ar_algorithm`) y proyección AR (`anda_ar_system`).
+
+```bash
+# 1. Compilar todo el workspace (si aún no está compilado)
+./scripts/anda build
+
+# 2. Iniciar ANDA V0.1 completo con visor AR
+./scripts/anda v0.1
+
+# Opciones rápidas de visualización y depuración:
+./scripts/anda v0.1 --mirror
+./scripts/anda v0.1 --debug
+./scripts/anda v0.1 --mirror --debug
+./scripts/anda v0.1 --no-gui
+```
+
+En otra terminal (mientras `v0.1` está activo):
+
+```bash
+./scripts/anda v0.1-monitor   # telemetría en vivo
+./scripts/anda v0.1-reset     # reiniciar mapa de ocupación y planificador
+```
+
+Para detener completamente todo el sistema y verificar la liberación de `/dev/video0`:
+
+```bash
+./scripts/anda stop
+fuser -v /dev/video0
+podman ps -a
+```
+
+Consulta la guía técnica, parámetros en caliente y limitaciones conocidas en [docs/ANDA_V01.md](docs/ANDA_V01.md).
+
+## Iniciar en Fedora KDE con Podman (Fases 1A–1B)
 
 Desde la raíz de este repositorio, en una terminal de la sesión gráfica, ejecuta estos comandos.
 
