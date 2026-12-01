@@ -1,5 +1,6 @@
 """Regresiones de sincronización de percepción en el nodo V0.2."""
 
+from threading import Event
 from types import SimpleNamespace
 import time
 from unittest.mock import Mock
@@ -9,6 +10,7 @@ import pytest
 import rclpy
 from sensor_msgs.msg import CameraInfo
 
+from anda_ar_v02 import v02_node
 from anda_ar_v02.ground_geometry import build_initial_homography
 from anda_ar_v02.v02_node import AndaV02Node, _SyncedPerceptionBundle
 
@@ -67,3 +69,36 @@ def test_new_raw_mask_cannot_extend_synced_mask_validity(node, receive_age_s, ca
 
     assert node._last_status_code == "active"
     assert node._last_lines
+
+
+def test_reset_discards_mask_already_in_worker(node, monkeypatch):
+    entered = Event()
+    resume = Event()
+    build_masks = v02_node.build_perception_masks
+
+    def pause_mask_build(*args, **kwargs):
+        entered.set()
+        if not resume.wait(3):
+            return None, None, None
+        return build_masks(*args, **kwargs)
+
+    monkeypatch.setattr(v02_node, "build_perception_masks", pause_mask_build)
+    update_memory = Mock(wraps=node.memory.update_from_semantic_mask)
+    monkeypatch.setattr(node.memory, "update_from_semantic_mask", update_memory)
+    H_g2n, H_n2g = build_initial_homography(1.2, 30.)
+    node.homography_history.add(1_000_000_000, time.monotonic(), H_g2n, H_n2g)
+    mask = node.bridge.cv2_to_imgmsg(np.zeros((48, 64), dtype=np.uint8), "mono8")
+    mask.header.stamp.sec = 1
+    node._on_semantic_mask(mask)
+    try:
+        assert entered.wait(3)
+        node._reset_all()
+        assert node._latest_raw_mask is None
+    finally:
+        node._stop_event.set()
+        resume.set()
+        node._perception_worker.join(timeout=3)
+
+    assert not node._perception_worker.is_alive()
+    assert node._synced_bundle is None
+    update_memory.assert_not_called()

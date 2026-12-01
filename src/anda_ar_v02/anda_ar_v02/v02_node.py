@@ -174,7 +174,7 @@ class AndaV02Node(Node):
         self.cell_ttl_s = 8.0
 
         self._state_lock = threading.Lock()
-        self._mask_lock = threading.Lock()
+        self._memory_generation = 0
         self._mask_event = threading.Event()
         self._stop_event = threading.Event()
         self._pending_mask_item: Optional[Tuple[np.ndarray, int, float]] = None
@@ -380,8 +380,6 @@ class AndaV02Node(Node):
             self._latest_raw_mask_stamp_ns = stamp_ns
             self._latest_raw_mask_rx_mono = now_s
             self._latest_raw_mask_floor_ratio = floor_ratio
-
-        with self._mask_lock:
             self._pending_mask_item = (mask, stamp_ns, now_s)
             self._mask_event.set()
 
@@ -390,16 +388,16 @@ class AndaV02Node(Node):
             if not self._mask_event.wait(timeout=0.2):
                 continue
 
-            with self._mask_lock:
+            with self._state_lock:
                 item = self._pending_mask_item
                 self._pending_mask_item = None
                 self._mask_event.clear()
 
-            if item is None:
-                continue
+                if item is None:
+                    continue
 
-            mask, stamp_ns, rx_mono = item
-            with self._state_lock:
+                mask, stamp_ns, rx_mono = item
+                generation = self._memory_generation
                 K = self.K
                 D = self.D
                 frustum = self._frustum_bounds
@@ -440,8 +438,7 @@ class AndaV02Node(Node):
             floor_seed_u8 = np.where(safe_floor_bool, np.uint8(255), np.uint8(0))
 
             with self._state_lock:
-                # Validar que no hubo reset mientras procesábamos máscaras
-                if self.K is None:
+                if generation != self._memory_generation:
                     continue
                 self.memory.update_from_semantic_mask(
                     mask,
@@ -477,21 +474,29 @@ class AndaV02Node(Node):
         self.get_logger().info("ANDA V0.2.1 reiniciado por servicio.")
         return resp
 
+    def _reset_memory_locked(self) -> None:
+        self._memory_generation += 1
+        self._pending_mask_item = None
+        self._mask_event.clear()
+        self.memory.reset()
+        self.planner.reset()
+        self.homography_history.clear()
+        self._synced_bundle = None
+        self._last_plan_cam_xy = None
+        self._last_plan_yaw_deg = None
+        self._needs_plan_update = True
+
     def _reset_all(self) -> None:
-        with self._mask_lock:
-            self._pending_mask_item = None
         with self._state_lock:
             self.tracker.reset()
-            self.memory.reset()
-            self.planner.reset()
-            self.homography_history.clear()
-            self._synced_bundle = None
+            self._reset_memory_locked()
+            self._latest_raw_mask = None
+            self._latest_raw_mask_stamp_ns = 0
+            self._latest_raw_mask_rx_mono = None
+            self._latest_raw_mask_floor_ratio = 0.0
             self._last_valid_H_g2n = None
             self._last_valid_H_n2g = None
             self._last_median_flow_px = 0.0
-            self._last_plan_cam_xy = None
-            self._last_plan_yaw_deg = None
-            self._needs_plan_update = False
             self._last_lines = []
             self._last_safe_render_mask = None
             self._last_snap = None
@@ -622,17 +627,10 @@ class AndaV02Node(Node):
                 self._last_valid_H_n2g = snap.H_n2g.copy()
                 self._last_median_flow_px = snap.median_flow_px
                 self._last_snap = snap
-                self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
-
-                bundle = self._synced_bundle
                 if snap.reset_world:
-                    self.memory.reset()
-                    self.planner.reset()
-                    self._synced_bundle = None
-                    bundle = None
-                    self._last_plan_cam_xy = None
-                    self._last_plan_yaw_deg = None
-                    self._needs_plan_update = True
+                    self._reset_memory_locked()
+                self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
+                bundle = self._synced_bundle
 
                 if (snap.reset_world or snap.state == "RELOCALIZED" or bundle is None) and raw_mask is not None:
                     if mask_age_ms is not None and mask_age_ms <= 500.0:
