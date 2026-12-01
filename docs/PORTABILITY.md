@@ -28,6 +28,12 @@ Las etiquetas anotadas identifican las referencias históricas. La rama de porta
 - Las líneas requieren una máscara sincronizada válida para el tamaño del fotograma. Su vigencia se comprueba por edad desde la recepción y desde la captura cuando hay marcas comparables. La telemetría recoge la edad de la máscara sincronizada evaluada para el render.
 - El reinicio invalida el trabajo de percepción que empezó antes de borrar la memoria. Se conserva la calibración de cámara.
 
+## Verificación de V0.2.2
+
+En Fedora x86-64 con Podman y ROS 2 Jazzy se compilaron los nueve paquetes, pasaron 55 pruebas y `verify` ejecutó la inferencia INT8 de los tres perfiles. Con la webcam UVC del portátil se comprobaron la carga de una calibración local, los flujos de cámara y vídeo aumentado, el servicio de reinicio y la liberación del dispositivo con `stop`. La segmentación coloreada pasó de cero suscripciones sin diagnóstico a una con el visor de depuración de `quality`.
+
+El perfil `pi4` solicitó 15 FPS de captura, pero la webcam y el controlador V4L2 instalados mantuvieron 30 FPS. La inferencia arrancó con el objetivo de 3 Hz. Quedan pendientes la validación de V0.2.2 en la Raspberry Pi 4 física (incluidas la cadencia efectiva de captura, la temperatura y la calibración con su webcam) y la comparación visual entre `pc` y `quality` con recorridos reales.
+
 ## Verificación de la rama de portabilidad (`b450ee2`)
 
 ### Fedora AMD64
