@@ -41,6 +41,8 @@ def selected_topics(args):
         for stream in STREAMS
         if getattr(args, f"{stream.option}_topic")
     }
+    if not all(stream in topics.values() for stream in (IMAGE, INFO)):
+        raise ValueError("Imagen y calibración requieren tópicos distintos y no vacíos.")
     if len(topics) != sum(bool(getattr(args, f"{s.option}_topic")) for s in STREAMS):
         raise ValueError("Cada flujo debe usar un tópico diferente.")
     return topics
@@ -59,9 +61,10 @@ def replay_node(domain_id=None):
         rclpy.try_shutdown()
 
 
-def spin_until(node, deadline):
+def spin_until(node, deadline, check=lambda: None):
     while (remaining := deadline - time.monotonic()) > 0:
-        rclpy.spin_once(node, timeout_sec=remaining)
+        check()
+        rclpy.spin_once(node, timeout_sec=min(remaining, 0.25))
 
 
 class Playback:
@@ -103,7 +106,7 @@ class Playback:
             if first_ns is None:
                 first_ns = timestamp_ns
             message = deserialize_message(data, stream.message_type)
-            spin_until(self.node, started + (timestamp_ns - first_ns) / 1e9 / rate)
+            spin_until(self.node, started + (timestamp_ns - first_ns) / 1e9 / rate, check)
             check()
             if stream == IMAGE:
                 on_image(message, time.monotonic())
