@@ -4,6 +4,7 @@ import json
 import math
 import shutil
 from bisect import bisect_left
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,7 +36,7 @@ def seconds_ns(value):
         raise ValueError(f"Timestamp inválido: {value}") from exc
 
 
-def read_index(path, count, parse):
+def read_index(path, count, parse, *, discard_ambiguous=False):
     rows = []
     with path.open(encoding="utf-8-sig") as file:
         for line_no, line in enumerate(file, 1):
@@ -49,8 +50,12 @@ def read_index(path, count, parse):
             except ValueError as exc:
                 raise ValueError(f"{path}:{line_no}: {exc}") from exc
     rows.sort(key=lambda row: row[0])
-    if any(a[0] == b[0] for a, b in zip(rows, rows[1:])):
-        raise ValueError(f"{path}: timestamps duplicados.")
+    duplicates = {stamp for stamp, count in Counter(stamp for stamp, _ in rows).items() if count > 1}
+    if duplicates:
+        if not discard_ambiguous:
+            raise ValueError(f"{path}: timestamps duplicados.")
+        rows = [row for row in rows if row[0] not in duplicates]
+        print(f"{path.name}: {len(duplicates)} timestamps ambiguos de pose omitidos.")
     return rows
 
 
@@ -142,20 +147,30 @@ class FrameSelection:
             selected += 1
 
 
-def video_frames(path, source_fps):
+def video_frames(path, source_fps, timestamp_file):
     capture = cv2.VideoCapture(str(path))
     if not capture.isOpened():
         raise ValueError(f"No se pudo abrir {path} como vídeo.")
-    previous = -1
+    previous = None
+    times = None
     try:
+        if timestamp_file is not None:
+            times = [seconds_ns(line.strip()) for line in timestamp_file.read_text(encoding="utf-8").splitlines()]
         index = 0
         while capture.grab():
-            stamp = seconds_ns(index / source_fps if source_fps else capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.)
-            if stamp <= previous:
-                raise ValueError("PTS de vídeo no crecientes. Remultiplexa el vídeo o indica --source-fps si es CFR.")
+            if times is not None:
+                if index >= len(times):
+                    raise ValueError("El archivo de timestamps tiene menos filas que el vídeo.")
+                stamp = times[index]
+            else:
+                stamp = seconds_ns(index / source_fps if source_fps else capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.)
+            if previous is not None and stamp <= previous:
+                raise ValueError("PTS de vídeo no crecientes. Usa --video-timestamps o --source-fps si es CFR.")
             yield stamp, capture
             previous = stamp
             index += 1
+        if times is not None and index != len(times):
+            raise ValueError("El archivo de timestamps tiene más filas que el vídeo.")
     finally:
         capture.release()
 
@@ -182,12 +197,14 @@ def indexed_source(args):
     elif args.imu_format == "accel":
         accel_only = True
 
-    def optional(file, count, parse, required=False):
-        return read_index(file, count, parse) if required or file.is_file() else []
+    def optional(file, count, parse, required=False, discard_ambiguous=False):
+        if required or file.is_file():
+            return read_index(file, count, parse, discard_ambiguous=discard_ambiguous)
+        return []
 
     rgb = read_index(path / "rgb.txt", 1, lambda row: path / row[0])
     depth = optional(path / "depth.txt", 1, lambda row: path / row[0])
-    poses = optional(pose_path, 7, numeric, required=args.pose_file is not None)
+    poses = optional(pose_path, 7, numeric, required=args.pose_file is not None, discard_ambiguous=True)
     imu = optional(imu_path, 3 if accel_only else 6, numeric, required=args.imu_file is not None)
     if intrinsics is None or len(intrinsics) != 4:
         raise ValueError("La secuencia indexada requiere intrínsecos fx fy cx cy.")
@@ -205,15 +222,15 @@ def import_dataset(args):
         raise ValueError(f"El destino ya existe: {args.bag}.")
     if is_video and any((args.pose_file, args.imu_file, args.tum_camera, args.depth_scale)):
         raise ValueError("Las referencias externas requieren una secuencia indexada.")
-    if not is_video and args.source_fps is not None:
-        raise ValueError("--source-fps se aplica a vídeo CFR.")
+    if not is_video and (args.source_fps is not None or args.video_timestamps is not None):
+        raise ValueError("--source-fps y --video-timestamps se aplican a vídeo.")
     if args.distortion is not None and is_video and args.intrinsics is None:
         raise ValueError("--distortion requiere intrínsecos conocidos.")
     if args.max_frames < 1 or not math.isfinite(args.start) or args.start < 0:
         raise ValueError("--max-frames debe ser positivo y --start finito y no negativo.")
 
     if is_video:
-        frames = video_frames(path, args.source_fps)
+        frames = video_frames(path, args.source_fps, args.video_timestamps)
         depth, poses, imu = [], [], []
         intrinsics, distortion = args.intrinsics, args.distortion
     else:
@@ -264,6 +281,7 @@ def import_dataset(args):
                 "first_source_ns": first, "last_source_ns": last,
                 "first_bag_ns": NS, "start_s": args.start, "seconds": args.seconds,
                 "max_frames": args.max_frames, "sampling_fps": args.fps, "source_fps_override": args.source_fps,
+                "video_timestamps_supplied": args.video_timestamps is not None,
                 "counts": counts, "depth_tolerance_ms": args.depth_tolerance_ms,
                 "depth_scale_units_per_m": scale if depth else None,
                 "depth_matches": association, "world_frame": args.world_frame, "imu_frame": args.imu_frame,

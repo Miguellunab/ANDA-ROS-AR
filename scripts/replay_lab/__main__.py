@@ -1,6 +1,7 @@
 """Graba, genera y reproduce secuencias de cámara para ANDA."""
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ from rclpy.executors import ExternalShutdownException
 from .bag import Playback, add_topics, replay_node, selected_topics, spin_until
 from .compare import DEFAULT_MODEL, PROFILES, compare
 from .dataset import TUM_INTRINSICS, import_dataset
+from .evaluate import evaluate
+from .reference import estimate_floor
 from .report import combine
 from .synthetic import generate
 
@@ -55,7 +58,9 @@ def parser():
     ingest.add_argument("--start", type=finite, default=0.)
     ingest.add_argument("--seconds", type=positive)
     ingest.add_argument("--fps", type=positive, help="limita la cadencia conservando los timestamps de origen")
-    ingest.add_argument("--source-fps", type=positive, help="reconstruye los timestamps de vídeo CFR")
+    video_time = ingest.add_mutually_exclusive_group()
+    video_time.add_argument("--source-fps", type=positive, help="reconstruye los timestamps de vídeo CFR")
+    video_time.add_argument("--video-timestamps", type=Path, help="archivo PTS con un timestamp en segundos por imagen")
     ingest.add_argument("--max-frames", type=int, default=600)
     play = commands.add_parser("play", help="reproduce un bag en los tópicos de ANDA")
     play.add_argument("--rate", type=positive, default=1.0)
@@ -73,6 +78,17 @@ def parser():
     run.add_argument("--reference-geometry", action="store_true",
                      help="incluye centros y píxeles realmente aumentados para evaluación externa")
     run.add_argument("--video-fps", type=positive, help="cadencia del AVI; por defecto se estima a partir del bag")
+    floor = commands.add_parser("floor-plane", help="ajusta un plano mundial a regiones de suelo RGB-D")
+    floor.add_argument("bag", type=Path)
+    floor.add_argument("--roi", nargs=5, type=finite, action="append", required=True,
+                       metavar=("SEGUNDOS", "X0", "Y0", "X1", "Y1"))
+    floor.add_argument("--out", type=Path, required=True)
+    assess = commands.add_parser("evaluate", help="mide estabilidad temporal y, opcionalmente, geometría externa")
+    assess.add_argument("bag", type=Path)
+    assess.add_argument("results", type=Path)
+    planes = assess.add_mutually_exclusive_group()
+    planes.add_argument("--floor", type=Path, help="JSON producido por floor-plane")
+    planes.add_argument("--plane", nargs=4, type=finite, metavar=("NX", "NY", "NZ", "D"))
     report = commands.add_parser("report", help="compara directorios de resultados del mismo bag")
     report.add_argument("results", nargs="+", type=Path)
     report.add_argument("--out", type=Path, required=True)
@@ -97,6 +113,17 @@ def main():
         if args.command == "import":
             result = import_dataset(args)
             print(f"{args.bag}: {result['counts']}, calibración {result['calibration']}.")
+            return 0
+        if args.command == "floor-plane":
+            result = estimate_floor(args.bag, args.roi, args.out)
+            print(f"Plano de suelo: {args.out} ({result['inliers']}/{result['samples']} puntos).")
+            return 0
+        if args.command == "evaluate":
+            plane = json.loads(args.floor.read_text(encoding="utf-8")) if args.floor else None
+            if args.plane is not None:
+                plane = {"plane": args.plane}
+            evaluate(args.bag, args.results, plane)
+            print(f"Informe: {args.results / 'dataset_report.md'}")
             return 0
         topics = selected_topics(args)
         if args.command == "compare":
