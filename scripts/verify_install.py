@@ -20,8 +20,10 @@ def main():
     image = bridge.imgmsg_to_cv2(bridge.cv2_to_imgmsg(frame, "rgb8"), "rgb8")
     np.testing.assert_array_equal(image, frame)
     checks = {}
-    for profile, width, height, threads in (("pc", 256, 192, 2), ("pi4", 256, 192, 2)):
-        segmenter = SegFormerSegmenter(model, width, height, threads)
+    for profile, width, height in (
+        ("pc", 256, 192), ("pi4", 256, 192), ("quality", 320, 256),
+    ):
+        segmenter = SegFormerSegmenter(model, width, height, intra_op_threads=2)
         result = segmenter.segment(image)
         if result.mask.shape != frame.shape[:2] or not np.isfinite(result.total_ms):
             raise RuntimeError(f"Inferencia incorrecta con el perfil {profile}")

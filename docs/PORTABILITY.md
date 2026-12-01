@@ -8,7 +8,9 @@
 | `research-markerless-tracking` | `54676f5` | Investigación de seguimiento natural |
 | `anda-v0.1`, etiqueta `v0.1` | `89a7a5f` | Sistema integrado con ArUco |
 | `anda-v0.2`, etiqueta `v0.2` | `a7f8fdf` | Referencia funcional sin marcador |
-| `raspberry-pi-portability` | `a7f8fdf` | Instalación, cámaras, perfiles y telemetría para V0.2 |
+| `raspberry-pi-portability` | `b450ee2` | Instalación, cámaras, perfiles y telemetría para V0.2 |
+| `development/v0.2.1` | `f044782` | Optimización de percepción, seguimiento y render |
+| `development/v0.2.2` | `260d776` | Integración de ambas ramas |
 
 Las etiquetas anotadas identifican las referencias históricas. La rama de portabilidad se publica en paralelo al trabajo de V0.2.1 en `development/v0.2.1` y se desarrolla en su propio worktree. [Guía de instalación y primera prueba](RASPBERRY_PI.md)
 
@@ -16,11 +18,17 @@ Las etiquetas anotadas identifican las referencias históricas. La rama de porta
 
 - Ambos sistemas usan el mismo `Containerfile`, con resolución de arquitectura nativa por Podman. Debian 13 aporta el kernel, UVC y Podman. Ubuntu Noble dentro del contenedor aporta las versiones binarias de ROS 2 Jazzy. Se fijan el digest de la imagen base, las ruedas de Python y la revisión y los hashes de los modelos. Las revisiones de los paquetes APT siguen los repositorios de Jazzy y Noble.
 - OpenCV 4.6 y NumPy 1.26.4 proceden de Noble para que coincidan con la ABI de `cv_bridge`. ONNX Runtime 1.32.0 usa las ruedas de CPython 3.12 para Linux x86-64 y AArch64 y el proveedor de CPU que usa V0.2.
-- Los parámetros adicionales de V0.2 se declaran en el launch y se reenvían a los launch existentes. El perfil `pc` conserva los valores de `a7f8fdf` y `pi4` ajusta captura, carga de inferencia, frecuencia de depuración y visor. Son puntos de partida configurables.
+- Los parámetros adicionales de V0.2 se declaran en el launch y se reenvían a los launch existentes. En V0.2.2, `pc` usa los parámetros de inferencia de V0.2.1, `pi4` ajusta captura, inferencia y depuración, y `quality` aumenta la resolución de entrada a la red. [Parámetros de arranque](RASPBERRY_PI.md#5-ejecutar-y-medir-anda)
 - Los comandos con cámara montan `/workspace` en solo lectura. Para calibrar se monta con escritura solo el directorio local seleccionado. El contenedor de V0.2 lee el mismo directorio en solo lectura. La cámara histórica sigue disponible con el flujo original y su archivo queda protegido por el montaje.
 - La telemetría usa las marcas temporales existentes de ROS, estadísticas del contenedor y sensores térmicos del host. La medición de imágenes añade un suscriptor y puede afectar a la carga observada.
 
-## Verificación
+## Comportamiento de V0.2.2
+
+- El visor de diagnóstico solicita la imagen de segmentación coloreada bajo demanda. La máscara semántica se sigue recibiendo para el seguimiento y el recorte.
+- Las líneas requieren una máscara sincronizada válida para el tamaño del fotograma. Su vigencia se comprueba por edad desde la recepción y desde la captura cuando hay marcas comparables. La telemetría recoge la edad de la máscara sincronizada evaluada para el render.
+- El reinicio invalida el trabajo de percepción que empezó antes de borrar la memoria. Se conserva la calibración de cámara.
+
+## Verificación de la rama de portabilidad (`b450ee2`)
 
 ### Fedora AMD64
 

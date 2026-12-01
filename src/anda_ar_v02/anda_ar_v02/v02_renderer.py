@@ -226,16 +226,16 @@ def render_v02_augmented_frame(
         espejo_tag = " | ESPEJO: ON" if mirror else ""
         detail = status_detail or status_code
         if status_code == "active":
-            title = f"ANDA V0.2.1: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
+            title = f"ANDA V0.2.2: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
             title_color = (90, 240, 90)
         elif status_code in ("waiting_perception", "init"):
-            title = f"ANDA V0.2.1: INICIALIZANDO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.2: INICIALIZANDO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         elif status_code == "no_safe_floor":
-            title = f"ANDA V0.2.1: SIN SUELO SEGURO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.2: SIN SUELO SEGURO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         else:
-            title = f"ANDA V0.2.1: OCULTO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.2: OCULTO ({detail}){espejo_tag}"
             title_color = (80, 90, 255)
 
         if tracking_snap is not None and tracking_snap.valid:
@@ -431,7 +431,7 @@ def compose_v02_debug_view_rgb(
 
     br = np.full((quad_h, quad_w, 3), (24, 24, 28), dtype=np.uint8)
     cv2.rectangle(br, (0, 0), (quad_w - 1, 26), (36, 36, 40), -1)
-    cv2.putText(br, "4. Telemetria ANDA V0.2.1", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (235, 235, 235), 1, cv2.LINE_AA)
+    cv2.putText(br, "4. Telemetria ANDA V0.2.2", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (235, 235, 235), 1, cv2.LINE_AA)
     y = 50
     for text, color in telemetry_lines:
         if y > quad_h - 10:

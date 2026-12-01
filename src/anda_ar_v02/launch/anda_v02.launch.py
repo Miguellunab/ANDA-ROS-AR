@@ -7,6 +7,31 @@ from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
+# Los argumentos explícitos del launch prevalecen sobre los valores del perfil.
+_PROFILE_OVERRIDES = {
+    "pc": {},
+    "pi4": {
+        "fps": "15",
+        "perception_target_fps": "3.0",
+        "debug_fps": "3.0",
+        "gui": "false",
+    },
+    "quality": {
+        "perception_input_width": "320",
+        "perception_input_height": "256",
+    },
+}
+
+
+def profile_default(name, default):
+    if not any(name in values for values in _PROFILE_OVERRIDES.values()):
+        return default
+    return PythonExpression([
+        repr(_PROFILE_OVERRIDES), "['", LaunchConfiguration("profile"), "'].get(",
+        repr(name), ", ", repr(default), ")",
+    ])
+
+
 def generate_launch_description():
     defaults = {
         "start_camera": "true",
@@ -119,7 +144,9 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        *(DeclareLaunchArgument(name, default_value=default) for name, default in defaults.items()),
+        DeclareLaunchArgument("profile", default_value="pc", choices=list(_PROFILE_OVERRIDES)),
+        *(DeclareLaunchArgument(name, default_value=profile_default(name, default))
+          for name, default in defaults.items()),
         camera_launch,
         perception_launch,
         v02_launch,

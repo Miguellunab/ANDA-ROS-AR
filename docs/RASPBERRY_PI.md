@@ -42,7 +42,7 @@ git rev-parse --short HEAD
 ./scripts/anda verify
 ```
 
-Reserva varios GB para la imagen y la compilación. Guarda el hash que mostró Git junto a tus mediciones. `verify` comprueba la conversión OpenCV/ROS y ejecuta el modelo INT8 con las dimensiones de ambos perfiles. La imagen base se fija mediante un digest multiarch, y los paquetes de Python se fijan por versión y SHA-256. Los paquetes del sistema se resuelven desde los repositorios Noble y Jazzy al construir, por lo que sus revisiones pueden cambiar. El modelo se descarga desde una revisión fija y se verifica por SHA-256. [Imagen oficial de ROS](https://github.com/docker-library/official-images/blob/master/library/ros) · [Ruedas de ONNX Runtime 1.32.0](https://pypi.org/project/onnxruntime/1.32.0/#files) · [Manifiesto del modelo](../models/manifest.json)
+Reserva varios GB para la imagen y la compilación. Guarda el hash que mostró Git junto a tus mediciones. `verify` comprueba la conversión OpenCV/ROS y ejecuta el modelo INT8 con las dimensiones de los tres perfiles. La imagen base se fija mediante un digest multiarch, y los paquetes de Python se fijan por versión y SHA-256. Los paquetes del sistema se resuelven desde los repositorios Noble y Jazzy al construir, por lo que sus revisiones pueden cambiar. El modelo se descarga desde una revisión fija y se verifica por SHA-256. [Imagen oficial de ROS](https://github.com/docker-library/official-images/blob/master/library/ros) · [Ruedas de ONNX Runtime 1.32.0](https://pypi.org/project/onnxruntime/1.32.0/#files) · [Manifiesto del modelo](../models/manifest.json)
 
 ## 3. Seleccionar la webcam y el modo de captura
 
@@ -93,17 +93,20 @@ Una calibración local corresponde a una cámara física, un modo y un ajuste de
 
 ## 5. Ejecutar y medir ANDA
 
-Ambos perfiles parten de captura a `640x480` en YUYV. Son ajustes iniciales que puedes sobreescribir con argumentos `nombre:=valor` al ejecutar V0.2.
+Los tres perfiles de V0.2.2 parten de captura a `640x480` en YUYV. Selecciona uno con `ANDA_PROFILE` o con el argumento `profile:=` del launch. Los argumentos explícitos del launch prevalecen sobre el perfil.
 
 | Perfil | Captura solicitada | Segmentación solicitada | Entrada IA | Hilos ONNX | Depuración | Visor |
 | --- | ---: | ---: | --- | ---: | ---: | --- |
-| `pc` | 30 FPS | 6 Hz | 320 × 256 | 3 | 8 Hz | Activo |
+| `pc` (predeterminado) | 30 FPS | 10 Hz | 256 × 192 | 2 | 8 Hz | Activo |
 | `pi4` | 15 FPS | 3 Hz | 256 × 192 | 2 | 3 Hz | Desactivado |
+| `quality` | 30 FPS | 10 Hz | 320 × 256 | 2 | 8 Hz | Activo |
+
+`quality` aumenta la resolución de entrada del mismo SegFormer-B0 INT8. Conserva el seguimiento a resolución reducida, la memoria en un hilo dedicado y el recorte por regiones de V0.2.1. La frecuencia de inferencia efectiva depende del equipo.
 
 Mide la altura de la webcam y la inclinación hacia abajo para usar el plano de arranque. Los valores siguientes son ejemplos. Usa los parámetros de captura de la webcam y su calibración.
 
 ```bash
-./scripts/anda v0.2 --no-gui width:=640 height:=480 fps:=15 pixel_format:=YUYV \
+./scripts/anda v0.2.2 --no-gui width:=640 height:=480 fps:=15 pixel_format:=YUYV \
   camera_height_m:=1.20 camera_pitch_deg:=30.0
 ```
 
@@ -114,14 +117,14 @@ En otra terminal, con ANDA activo, deja estabilizar la ejecución y toma una mue
 ```bash
 ./scripts/anda benchmark --seconds 30
 ./scripts/anda stats
-./scripts/anda v0.2-monitor
+./scripts/anda v0.2.2-monitor
 # Opcional, para ver el coste de inferencia:
 ./scripts/anda perception-monitor
 ```
 
 - `benchmark` mide FPS entregados y latencia P50/P95 desde la marca ROS de la cámara hasta la recepción de cada imagen. La vista aumentada conserva esa marca. La latencia de pantalla requeriría medir también visor y monitor. `null` indica una muestra insuficiente o una marca de tiempo inválida.
 - `stats` muestra CPU y memoria del contenedor, más las zonas térmicas que el host expone. En la Pi busca `cpu-thermal`. El porcentaje de CPU de Podman puede superar 100 % cuando se usa más de un núcleo.
-- Para comparar ejecuciones, anota perfil, modo, hashes de Git e imagen, presencia del visor, duración y temperatura antes y después. `v0.2-monitor` y `perception-monitor` muestran métricas internas. Finaliza cada monitor con **Ctrl+C**.
+- Para comparar ejecuciones, anota perfil, modo, hashes de Git e imagen, presencia del visor, duración y temperatura antes y después. `v0.2.2-monitor` y `perception-monitor` muestran métricas internas. Finaliza cada monitor con **Ctrl+C**.
 
 ## 6. Detener y liberar la webcam
 

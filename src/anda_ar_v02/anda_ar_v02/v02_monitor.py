@@ -34,7 +34,7 @@ class V02Monitor(Node):
         mask_age = d.get("mask_age_ms")
         age_s = f"{mask_age:.0f}ms" if isinstance(mask_age, (int, float)) else "--"
 
-        ver = str(d.get("version", "0.2.1"))
+        ver = str(d.get("version", "0.2.2"))
         cap_age = d.get("mask_capture_age_ms")
         cap_s = f"/cap={cap_age:.0f}ms" if isinstance(cap_age, (int, float)) else ""
 

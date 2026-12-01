@@ -6,6 +6,25 @@ Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
 La rama `development/v0.2.2` combina las optimizaciones de V0.2.1 con la instalación ARM64, la calibración por cámara y las herramientas de medición de la rama Raspberry Pi.
 
+Desde el worktree de V0.2.2:
+
+```bash
+./scripts/anda image
+./scripts/anda build
+./scripts/anda download-model
+./scripts/anda verify
+```
+
+Ejecuta un perfil a la vez. Para `pi4`, selecciona el dispositivo y una calibración local de esa cámara antes de arrancar.
+
+```bash
+ANDA_PROFILE=pc ./scripts/anda v0.2.2
+ANDA_PROFILE=pi4 ANDA_CALIBRATION=mi-camara ./scripts/anda v0.2.2
+ANDA_PROFILE=quality ./scripts/anda v0.2.2
+```
+
+Usa `--no-gui` para pruebas sin visor o `--gui --debug` para abrir también el diagnóstico. Desde otra terminal, ejecuta `./scripts/anda v0.2.2-monitor`, `./scripts/anda v0.2.2-reset` o `./scripts/anda stop`.
+
 - [Instalación, calibración y medición en Raspberry Pi 4 o Fedora](docs/RASPBERRY_PI.md)
 - [Decisiones y verificaciones de portabilidad](docs/PORTABILITY.md)
 - [Cambios de seguimiento, memoria y planificación en V0.2.1](docs/ANDA_V02_1.md)

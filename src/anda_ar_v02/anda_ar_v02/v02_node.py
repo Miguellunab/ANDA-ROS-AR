@@ -1,4 +1,4 @@
-"""Nodo ROS 2 principal de ANDA V0.2.1: anclaje visual sin ArUco con pipeline desacoplado."""
+"""Nodo ROS 2 principal de ANDA V0.2.2: anclaje visual sin ArUco con pipeline desacoplado."""
 
 from __future__ import annotations
 
@@ -247,7 +247,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.1 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.2 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -471,8 +471,8 @@ class AndaV02Node(Node):
     def _on_reset(self, _req: Trigger.Request, resp: Trigger.Response) -> Trigger.Response:
         self._reset_all()
         resp.success = True
-        resp.message = "ANDA V0.2.1 reiniciado."
-        self.get_logger().info("ANDA V0.2.1 reiniciado por servicio.")
+        resp.message = "ANDA V0.2.2 reiniciado."
+        self.get_logger().info("ANDA V0.2.2 reiniciado por servicio.")
         return resp
 
     def _reset_memory_locked(self) -> None:
@@ -821,11 +821,11 @@ class AndaV02Node(Node):
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.1 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.2 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.1 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.2 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -846,7 +846,7 @@ class AndaV02Node(Node):
         )
 
         payload = {
-            "version": "0.2.1",
+            "version": "0.2.2",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",
@@ -952,7 +952,7 @@ class AndaV02Node(Node):
                 (f"Lineas: {self._last_visible_count}/{len(lines_copy)} | L~{avg_l:.2f}m | e~{avg_t:.1f}cm", (180, 255, 180)),
                 (f"Memoria: {summ['free_area_m2']:.2f} m2 libres | Bloq: {summ['blocked_cells']}c", (195, 235, 195)),
                 (f"Edad IA: {age_txt} | Suelo frame: {self._latest_raw_mask_floor_ratio*100:.0f}%", (185, 215, 235)),
-                (f"Proceso V0.2.1: {self._last_process_ms:.1f} ms | Espejo: {'ON' if self.mirror else 'OFF'}", (220, 220, 220)),
+                (f"Proceso V0.2.2: {self._last_process_ms:.1f} ms | Espejo: {'ON' if self.mirror else 'OFF'}", (220, 220, 220)),
                 (f"Calib init: h={self.tracker.calibration.camera_height_m:.2f}m pitch={self.tracker.calibration.camera_pitch_deg:.0f}deg", (200, 200, 200)),
             ]
             dbg_rgb = compose_v02_debug_view_rgb(seg_bgr, trk_bgr, map_bgr, telemetry)
