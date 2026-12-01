@@ -19,10 +19,11 @@ def generate_launch_description():
         "separacion_m": ("0.60", float),
         "cantidad": ("6", int),
         "adaptive_sizing": ("true", bool),
-        "mask_timeout_ms": ("1600.0", float),
+        "mask_timeout_ms": ("1200.0", float),
         "min_floor_ratio": ("0.06", float),
         "floor_erode_px": ("4", int),
         "obstacle_dilate_px": ("4", int),
+        "unknown_dilate_px": ("2", int),
         "strict_mask_clip": ("true", bool),
         "cell_ttl_s": ("8.0", float),
         "color": ("#28dc28", str),
@@ -30,8 +31,8 @@ def generate_launch_description():
         "mirror": ("false", bool),
         "show_hud": ("true", bool),
         "z_near_m": ("0.08", float),
-        "subdivide_edges": ("6", int),
-        "debug_fps": ("8.0", float),
+        "subdivide_edges": ("4", int),
+        "debug_fps": ("6.0", float),
         "plan_map_size_px": ("480", int),
     }
 

@@ -34,12 +34,16 @@ class V02Monitor(Node):
         mask_age = d.get("mask_age_ms")
         age_s = f"{mask_age:.0f}ms" if isinstance(mask_age, (int, float)) else "--"
 
+        ver = str(d.get("version", "0.2.1"))
+        cap_age = d.get("mask_capture_age_ms")
+        cap_s = f"/cap={cap_age:.0f}ms" if isinstance(cap_age, (int, float)) else ""
+
         line = (
-            f"\r[ANDA V0.2] {status}({reason}) | Trk:{t_state} "
+            f"\r[ANDA V{ver}] {status}({reason}) | Trk:{t_state} "
             f"Inl:{d.get('inliers', 0)}/{d.get('tracked', 0)} Err:{d.get('reproj_err_px', 0.0):.1f}px KF:{d.get('keyframes', 0)} | "
             f"Lin:{d.get('visible_lines', 0)}/{d.get('planned_lines', 0)} "
             f"L={d.get('avg_length_m', 0.0):.2f}m e={d.get('avg_thickness_cm', 0.0):.1f}cm | "
-            f"Suelo={free_m2:.2f}m2 IA={age_s} | FPS={d.get('fps', 0.0):.1f} {d.get('process_ms', 0.0):.1f}ms   "
+            f"Suelo={free_m2:.2f}m2 IA={age_s}{cap_s} | FPS={d.get('fps', 0.0):.1f} {d.get('process_ms', 0.0):.1f}ms   "
         )
         sys.stdout.write(line)
         sys.stdout.flush()

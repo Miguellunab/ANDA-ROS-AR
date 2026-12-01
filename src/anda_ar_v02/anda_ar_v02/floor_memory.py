@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -15,11 +15,12 @@ from anda_ar_perception.taxonomy import (
     CLASS_UNKNOWN,
     CLASS_WALL,
 )
-from anda_ar_v02.ground_geometry import estimate_camera_ground_pose
+from anda_ar_v02.ground_geometry import _has_distortion, estimate_camera_ground_pose
 
 CELL_UNKNOWN = 0
 CELL_SAFE_FLOOR = 1
 CELL_BLOCKED = 2
+_ZEROS_3X1 = np.zeros((3, 1), dtype=np.float64)
 
 
 class FloorMemoryGrid:
@@ -27,10 +28,10 @@ class FloorMemoryGrid:
 
     def __init__(
         self,
-        resolution_m: float = 0.04,
-        size_cells: int = 220,
-        origin_x: float = -4.4,
-        origin_y: float = -2.4,
+        resolution_m: float = 0.05,
+        size_cells: int = 160,
+        origin_x: float = -4.0,
+        origin_y: float = -2.0,
     ) -> None:
         self.resolution_m = float(resolution_m)
         self.size_cells = int(size_cells)
@@ -42,22 +43,27 @@ class FloorMemoryGrid:
         self.blocked_score = np.zeros(shape, dtype=np.float32)
         self.last_class = np.full(shape, CLASS_UNKNOWN, dtype=np.uint8)
         self.last_seen_s = np.zeros(shape, dtype=np.float64)
+        self._summary_cache: Optional[Dict[str, float]] = None
+        self._summary_dirty: bool = True
         self._update_grid_coords()
 
     def _update_grid_coords(self) -> None:
         xs = self.origin_x + (np.arange(self.size_cells, dtype=np.float64) + 0.5) * self.resolution_m
         ys = self.origin_y + (np.arange(self.size_cells, dtype=np.float64) + 0.5) * self.resolution_m
+        self._xs = xs
+        self._ys = ys
         gx, gy = np.meshgrid(xs, ys)
-        self._cell_xy = np.column_stack([gx.ravel(), gy.ravel()])
-        self._cell_homog = np.column_stack([self._cell_xy, np.ones(len(self._cell_xy), dtype=np.float64)])
+        self._grid_xy = np.stack([gx, gy], axis=2)
 
-    def reset(self, origin_x: float = -4.4, origin_y: float = -2.4) -> None:
-        self.origin_x = float(origin_x)
-        self.origin_y = float(origin_y)
+    def reset(self, origin_x: Optional[float] = None, origin_y: Optional[float] = None) -> None:
+        span = self.size_cells * self.resolution_m
+        self.origin_x = float(origin_x) if origin_x is not None else (-0.5 * span)
+        self.origin_y = float(origin_y) if origin_y is not None else (-0.25 * span)
         self.floor_score.fill(0.0)
         self.blocked_score.fill(0.0)
         self.last_class.fill(CLASS_UNKNOWN)
         self.last_seen_s.fill(0.0)
+        self._summary_dirty = True
         self._update_grid_coords()
 
     def maybe_recenter(self, cam_xy: np.ndarray, margin_m: float = 1.8) -> bool:
@@ -109,6 +115,7 @@ class FloorMemoryGrid:
         self.blocked_score = new_blocked
         self.last_class = new_cls
         self.last_seen_s = new_seen
+        self._summary_dirty = True
         self._update_grid_coords()
         return True
 
@@ -123,50 +130,81 @@ class FloorMemoryGrid:
         obstacle_dilate_px: int = 4,
         max_range_m: float = 4.5,
         min_grazing_deg: float = 6.0,
+        safe_floor_img: Optional[np.ndarray] = None,
+        blocked_img: Optional[np.ndarray] = None,
+        frustum_bounds: Optional[Tuple[float, float, float, float]] = None,
     ) -> int:
-        """Actualiza la memoria espacial proyectando la rejilla sobre la máscara semántica."""
+        """Actualiza la memoria espacial proyectando la rejilla activa sobre la máscara semántica."""
         h_img, w_img = mask.shape[:2]
         cam_xy, cam_h, _, _ = estimate_camera_ground_pose(H_g2n_seg)
         if cam_h < 0.12:
             return 0
 
-        raw_floor = (mask == CLASS_FLOOR).astype(np.uint8)
-        if floor_erode_px > 0:
-            k_er = cv2.getStructuringElement(
-                cv2.MORPH_ELLIPSE, (2 * int(floor_erode_px) + 1, 2 * int(floor_erode_px) + 1)
-            )
-            safe_floor_img = cv2.erode(raw_floor, k_er, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
-        else:
-            safe_floor_img = raw_floor > 0
+        if safe_floor_img is None:
+            raw_floor = (mask == CLASS_FLOOR).astype(np.uint8)
+            if floor_erode_px > 0:
+                k_er = cv2.getStructuringElement(
+                    cv2.MORPH_ELLIPSE, (2 * int(floor_erode_px) + 1, 2 * int(floor_erode_px) + 1)
+                )
+                safe_floor_img = cv2.erode(raw_floor, k_er, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
+            else:
+                safe_floor_img = raw_floor > 0
 
-        raw_blocked = ((mask == CLASS_WALL) | (mask == CLASS_OBSTACLE) | (mask == CLASS_PERSON)).astype(np.uint8)
-        if obstacle_dilate_px > 0:
-            k_dil = cv2.getStructuringElement(
-                cv2.MORPH_ELLIPSE, (2 * int(obstacle_dilate_px) + 1, 2 * int(obstacle_dilate_px) + 1)
-            )
-            blocked_img = cv2.dilate(raw_blocked, k_dil, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
-        else:
-            blocked_img = raw_blocked > 0
+        if blocked_img is None:
+            raw_blocked = ((mask == CLASS_WALL) | (mask == CLASS_OBSTACLE) | (mask == CLASS_PERSON)).astype(np.uint8)
+            if obstacle_dilate_px > 0:
+                k_dil = cv2.getStructuringElement(
+                    cv2.MORPH_ELLIPSE, (2 * int(obstacle_dilate_px) + 1, 2 * int(obstacle_dilate_px) + 1)
+                )
+                blocked_img = cv2.dilate(raw_blocked, k_dil, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
+            else:
+                blocked_img = raw_blocked > 0
 
-        pts_cam = (np.asarray(H_g2n_seg, dtype=np.float64) @ self._cell_homog.T).T
-        dx = self._cell_xy[:, 0] - cam_xy[0]
-        dy = self._cell_xy[:, 1] - cam_xy[1]
+        # Recorte rápido a la subrejilla dentro de cam_xy +/- max_range_m
+        r_max = float(max_range_m)
+        c0 = max(0, int(math.floor((cam_xy[0] - r_max - self.origin_x) / self.resolution_m)))
+        c1 = min(self.size_cells, int(math.ceil((cam_xy[0] + r_max - self.origin_x) / self.resolution_m)) + 1)
+        r0 = max(0, int(math.floor((cam_xy[1] - r_max - self.origin_y) / self.resolution_m)))
+        r1 = min(self.size_cells, int(math.ceil((cam_xy[1] + r_max - self.origin_y) / self.resolution_m)) + 1)
+        if c1 <= c0 or r1 <= r0:
+            return 0
+
+        sub_xy = self._grid_xy[r0:r1, c0:c1].reshape(-1, 2)
+        sub_h, sub_w = r1 - r0, c1 - c0
+        dx = sub_xy[:, 0] - cam_xy[0]
+        dy = sub_xy[:, 1] - cam_xy[1]
         range_3d = np.sqrt(dx * dx + dy * dy + cam_h * cam_h)
         sin_min = math.sin(math.radians(max(1.0, float(min_grazing_deg))))
-        cand = (pts_cam[:, 2] > 0.15) & (range_3d <= float(max_range_m)) & ((cam_h / np.maximum(range_3d, 1e-6)) >= sin_min)
+
+        H_arr = np.asarray(H_g2n_seg, dtype=np.float64)
+        pts_cam = sub_xy @ H_arr[:, :2].T + H_arr[:, 2]
+        cand = (
+            (pts_cam[:, 2] > 0.15)
+            & (range_3d <= r_max)
+            & ((cam_h / np.maximum(range_3d, 1e-6)) >= sin_min)
+        )
+        if frustum_bounds is not None and np.any(cand):
+            x_min, x_max, y_min, y_max = frustum_bounds
+            z_safe = np.where(pts_cam[:, 2] > 0.15, pts_cam[:, 2], 1.0)
+            xn = pts_cam[:, 0] / z_safe
+            yn = pts_cam[:, 1] / z_safe
+            cand &= (xn >= x_min) & (xn <= x_max) & (yn >= y_min) & (yn <= y_max)
+
         cand_idx = np.flatnonzero(cand)
         if len(cand_idx) == 0:
             return 0
 
         K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
-        D_arr = (
-            np.zeros(5, dtype=np.float64)
-            if D is None or len(D) == 0
-            else np.asarray(D, dtype=np.float64).reshape(-1)
-        )
-        zeros = np.zeros((3, 1), dtype=np.float64)
-        uv, _ = cv2.projectPoints(pts_cam[cand_idx], zeros, zeros, K_arr, D_arr)
-        uv = uv.reshape(-1, 2)
+        cand_cam = pts_cam[cand_idx]
+        if _has_distortion(D):
+            D_arr = np.asarray(D, dtype=np.float64).reshape(-1)
+            uv, _ = cv2.projectPoints(cand_cam, _ZEROS_3X1, _ZEROS_3X1, K_arr, D_arr)
+            uv = uv.reshape(-1, 2)
+        else:
+            fx, fy = float(K_arr[0, 0]), float(K_arr[1, 1])
+            cx, cy = float(K_arr[0, 2]), float(K_arr[1, 2])
+            inv_z = 1.0 / cand_cam[:, 2]
+            uv = np.column_stack([fx * cand_cam[:, 0] * inv_z + cx, fy * cand_cam[:, 1] * inv_z + cy])
 
         in_img = (
             np.isfinite(uv[:, 0])
@@ -176,15 +214,15 @@ class FloorMemoryGrid:
             & (uv[:, 1] >= 0.0)
             & (uv[:, 1] < float(h_img))
         )
-        obs_idx = cand_idx[in_img]
-        if len(obs_idx) == 0:
+        obs_local = cand_idx[in_img]
+        if len(obs_local) == 0:
             return 0
 
         us = np.clip(np.round(uv[in_img, 0]).astype(np.int32), 0, w_img - 1)
         vs = np.clip(np.round(uv[in_img, 1]).astype(np.int32), 0, h_img - 1)
 
-        rows = obs_idx // self.size_cells
-        cols = obs_idx % self.size_cells
+        rows = r0 + (obs_local // sub_w)
+        cols = c0 + (obs_local % sub_w)
 
         is_blk = blocked_img[vs, us]
         is_flr = safe_floor_img[vs, us] & (~is_blk)
@@ -192,8 +230,8 @@ class FloorMemoryGrid:
 
         if np.any(is_blk):
             rb, cb = rows[is_blk], cols[is_blk]
-            self.blocked_score[rb, cb] = np.minimum(1.0, self.blocked_score[rb, cb] + 0.65)
-            self.floor_score[rb, cb] *= 0.20
+            self.blocked_score[rb, cb] = np.minimum(1.0, self.blocked_score[rb, cb] + 0.80)
+            self.floor_score[rb, cb] *= 0.10
             b_cls = cls_vals[is_blk]
             valid_b = (b_cls == CLASS_WALL) | (b_cls == CLASS_OBSTACLE) | (b_cls == CLASS_PERSON)
             self.last_class[rb[valid_b], cb[valid_b]] = b_cls[valid_b]
@@ -203,25 +241,27 @@ class FloorMemoryGrid:
 
         if np.any(is_flr):
             rf, cf = rows[is_flr], cols[is_flr]
-            self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.45)
-            self.blocked_score[rf, cf] *= 0.45
+            self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.60)
+            self.blocked_score[rf, cf] *= 0.35
             self.last_class[rf, cf] = CLASS_FLOOR
 
         is_unk = (~is_blk) & (~is_flr)
         if np.any(is_unk):
             ru, cu = rows[is_unk], cols[is_unk]
-            self.floor_score[ru, cu] *= 0.85
+            self.floor_score[ru, cu] *= 0.50
 
         self.last_seen_s[rows, cols] = float(now_s)
-        return int(len(obs_idx))
+        self._summary_dirty = True
+        return int(len(obs_local))
 
     def decay(self, now_s: float, cell_ttl_s: float = 8.0) -> None:
         """Atenúa progresivamente celdas no observadas durante más de `cell_ttl_s`."""
         seen = self.last_seen_s > 0.0
         stale = seen & ((float(now_s) - self.last_seen_s) > float(cell_ttl_s))
         if np.any(stale):
-            self.floor_score[stale] *= 0.92
-            self.blocked_score[stale] *= 0.92
+            self.floor_score[stale] *= 0.90
+            self.blocked_score[stale] *= 0.90
+            self._summary_dirty = True
 
     def state_grid(self) -> np.ndarray:
         """Devuelve matriz uint8 (size_cells, size_cells) con CELL_UNKNOWN/CELL_SAFE_FLOOR/CELL_BLOCKED."""
@@ -263,6 +303,7 @@ class FloorMemoryGrid:
         half_thick_m: float,
         safety_margin_m: float = 0.08,
         step_m: float = 0.03,
+        longitudinal_margin_m: float = 0.04,
     ) -> Tuple[float, float]:
         """Mide el ancho libre seguro hacia izquierda (-tangent) y derecha (+tangent)."""
         c = np.asarray(center_xy, dtype=np.float64).reshape(2)
@@ -271,8 +312,8 @@ class FloorMemoryGrid:
         step = max(0.015, float(step_m))
         max_h = max(step, float(max_half_width_m))
 
-        # Evaluar 3 franjas longitudinales para cubrir el grosor de la línea
-        offsets_n = np.array([-half_thick_m, 0.0, half_thick_m], dtype=np.float64)
+        lat_half = float(half_thick_m) + max(0.0, float(longitudinal_margin_m))
+        offsets_n = np.array([-lat_half, 0.0, lat_half], dtype=np.float64)
         ds = np.arange(0.0, max_h + 0.5 * step, step, dtype=np.float64)
 
         def _scan_side(sign: float) -> float:
@@ -294,15 +335,84 @@ class FloorMemoryGrid:
 
         return _scan_side(-1.0), _scan_side(+1.0)
 
+    def scan_lateral_band(
+        self,
+        base_xy: np.ndarray,
+        tangent_xy: np.ndarray,
+        normal_xy: np.ndarray,
+        search_half_m: float,
+        half_thick_m: float,
+        lateral_margin_m: float = 0.10,
+        unknown_margin_m: float = 0.06,
+        longitudinal_margin_m: float = 0.05,
+        step_m: float = 0.04,
+    ) -> List[Tuple[float, float]]:
+        """Escanea la banda [-search_half_m, +search_half_m] y devuelve intervalos libres (s_left, s_right)."""
+        b = np.asarray(base_xy, dtype=np.float64).reshape(2)
+        t = np.asarray(tangent_xy, dtype=np.float64).reshape(2)
+        n = np.asarray(normal_xy, dtype=np.float64).reshape(2)
+        step = max(0.02, float(step_m))
+        half_span = max(step, float(search_half_m))
+
+        ss = np.arange(-half_span, half_span + 0.5 * step, step, dtype=np.float64)
+        lat_half = float(half_thick_m) + max(0.0, float(longitudinal_margin_m))
+        offsets_n = np.array([-lat_half, 0.0, lat_half], dtype=np.float64)
+
+        pts = (
+            b[None, None, :]
+            + ss[:, None, None] * t[None, None, :]
+            + offsets_n[None, :, None] * n[None, None, :]
+        )
+        states = self.classify_cells_xy(pts.reshape(-1, 2)).reshape(len(ss), len(offsets_n))
+        safe_row = np.all(states == CELL_SAFE_FLOOR, axis=1)
+        blk_row = np.any(states == CELL_BLOCKED, axis=1)
+
+        segments: List[Tuple[float, float]] = []
+        n_samples = len(ss)
+        idx = 0
+        while idx < n_samples:
+            if not safe_row[idx]:
+                idx += 1
+                continue
+            end = idx
+            while end + 1 < n_samples and safe_row[end + 1]:
+                end += 1
+
+            if idx == 0:
+                margin_l = float(unknown_margin_m)
+            elif blk_row[idx - 1]:
+                margin_l = float(lateral_margin_m)
+            else:
+                margin_l = float(unknown_margin_m)
+
+            if end == n_samples - 1:
+                margin_r = float(unknown_margin_m)
+            elif blk_row[end + 1]:
+                margin_r = float(lateral_margin_m)
+            else:
+                margin_r = float(unknown_margin_m)
+
+            s_left = float(ss[idx]) + margin_l
+            s_right = float(ss[end]) - margin_r
+            if s_right > s_left:
+                segments.append((s_left, s_right))
+            idx = end + 1
+
+        return segments
+
     def summary(self) -> Dict[str, float]:
+        if not self._summary_dirty and self._summary_cache is not None:
+            return dict(self._summary_cache)
         grid = self.state_grid()
         free_cells = int(np.count_nonzero(grid == CELL_SAFE_FLOOR))
         blocked_cells = int(np.count_nonzero(grid == CELL_BLOCKED))
         unknown_cells = int(grid.size - free_cells - blocked_cells)
         cell_area = self.resolution_m * self.resolution_m
-        return {
+        self._summary_cache = {
             "free_cells": free_cells,
             "blocked_cells": blocked_cells,
             "unknown_cells": unknown_cells,
             "free_area_m2": round(free_cells * cell_area, 3),
         }
+        self._summary_dirty = False
+        return dict(self._summary_cache)

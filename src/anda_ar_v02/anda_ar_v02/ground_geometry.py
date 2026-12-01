@@ -16,6 +16,12 @@ from anda_ar_lines.proyeccion_ar import (
     subdivide_polygon_edges,
 )
 
+_ZEROS_3X1 = np.zeros((3, 1), dtype=np.float64)
+
+
+def _has_distortion(D: Optional[np.ndarray]) -> bool:
+    return D is not None and len(D) > 0 and bool(np.any(np.abs(np.asarray(D, dtype=np.float64)) > 1e-12))
+
 
 @dataclass(frozen=True)
 class InitialCalibration:
@@ -181,14 +187,16 @@ def project_ground_points_to_px(
         return uv_out, valid
 
     K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
-    D_arr = (
-        np.zeros(5, dtype=np.float64)
-        if D is None or len(D) == 0
-        else np.asarray(D, dtype=np.float64).reshape(-1)
-    )
-    zeros = np.zeros((3, 1), dtype=np.float64)
-    uv_proj, _ = cv2.projectPoints(pts_cam[valid], zeros, zeros, K_arr, D_arr)
-    uv_flat = uv_proj.reshape(-1, 2)
+    valid_cam = pts_cam[valid]
+    if _has_distortion(D):
+        D_arr = np.asarray(D, dtype=np.float64).reshape(-1)
+        uv_proj, _ = cv2.projectPoints(valid_cam, _ZEROS_3X1, _ZEROS_3X1, K_arr, D_arr)
+        uv_flat = uv_proj.reshape(-1, 2)
+    else:
+        fx, fy = float(K_arr[0, 0]), float(K_arr[1, 1])
+        cx, cy = float(K_arr[0, 2]), float(K_arr[1, 2])
+        inv_z = 1.0 / valid_cam[:, 2]
+        uv_flat = np.column_stack([fx * valid_cam[:, 0] * inv_z + cx, fy * valid_cam[:, 1] * inv_z + cy])
     uv_out[valid] = uv_flat
     valid[valid] &= np.all(np.isfinite(uv_flat), axis=1)
     return uv_out, valid
@@ -230,9 +238,14 @@ def project_ground_polygon(
         return None
 
     dense = subdivide_polygon_edges(clipped, samples_per_edge=samples_per_edge)
-    zeros = np.zeros((3, 1), dtype=np.float64)
-    uv, _ = cv2.projectPoints(dense, zeros, zeros, K_arr, D_arr)
-    uv_pts = uv.reshape(-1, 2)
+    if _has_distortion(D):
+        uv, _ = cv2.projectPoints(dense, _ZEROS_3X1, _ZEROS_3X1, K_arr, D_arr)
+        uv_pts = uv.reshape(-1, 2)
+    else:
+        fx, fy = float(K_arr[0, 0]), float(K_arr[1, 1])
+        cx, cy = float(K_arr[0, 2]), float(K_arr[1, 2])
+        inv_z = 1.0 / dense[:, 2]
+        uv_pts = np.column_stack([fx * dense[:, 0] * inv_z + cx, fy * dense[:, 1] * inv_z + cy])
     if len(uv_pts) < 3 or not np.all(np.isfinite(uv_pts)):
         return None
     return uv_pts
@@ -339,6 +352,90 @@ def warp_mask_between_frames(
         borderValue=0,
     )
     return warped_mask, warped_fov_u8 > 0
+
+
+def compute_frame_homography_px(
+    H_g2n_dst: np.ndarray,
+    H_n2g_src: np.ndarray,
+    K: np.ndarray,
+    K_inv: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """Calcula la homografía en píxeles H_px = K @ H_g2n_dst @ H_n2g_src @ K^-1."""
+    K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
+    if K_inv is None:
+        try:
+            K_inv_arr = np.linalg.inv(K_arr)
+        except np.linalg.LinAlgError:
+            return None
+    else:
+        K_inv_arr = np.asarray(K_inv, dtype=np.float64).reshape(3, 3)
+
+    H_px = K_arr @ np.asarray(H_g2n_dst, dtype=np.float64) @ np.asarray(H_n2g_src, dtype=np.float64) @ K_inv_arr
+    if not np.all(np.isfinite(H_px)) or abs(float(np.linalg.det(H_px))) < 1e-12:
+        return None
+    return H_px
+
+
+def warp_binary_mask_between_frames(
+    mask_u8: np.ndarray,
+    H_g2n_now: np.ndarray,
+    H_n2g_seg: np.ndarray,
+    K: np.ndarray,
+    width: int,
+    height: int,
+    K_inv: Optional[np.ndarray] = None,
+    border_value: int = 0,
+) -> np.ndarray:
+    """Proyecta una máscara binaria uint8 con una sola llamada a cv2.warpPerspective."""
+    w = int(width)
+    h = int(height)
+    if mask_u8.shape[0] != h or mask_u8.shape[1] != w:
+        src = cv2.resize(mask_u8, (w, h), interpolation=cv2.INTER_NEAREST)
+    else:
+        src = mask_u8
+
+    H_px = compute_frame_homography_px(H_g2n_now, H_n2g_seg, K, K_inv=K_inv)
+    if H_px is None:
+        return np.zeros((h, w), dtype=np.uint8)
+
+    return cv2.warpPerspective(
+        src,
+        H_px,
+        (w, h),
+        flags=cv2.INTER_NEAREST,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=int(border_value),
+    )
+
+
+def sample_mask_via_homography(
+    mask_u8: np.ndarray,
+    pts_px: np.ndarray,
+    H_now_to_seg_px: Optional[np.ndarray],
+    outside_value: int = 255,
+) -> np.ndarray:
+    """Muestrea clases de `mask_u8` en puntos (N, 2) proyectándolos en O(N) con H_now_to_seg_px."""
+    pts = np.asarray(pts_px, dtype=np.float64).reshape(-1, 2)
+    n = len(pts)
+    out = np.full(n, int(outside_value), dtype=np.uint8)
+    if n == 0 or H_now_to_seg_px is None or mask_u8 is None:
+        return out
+
+    h, w = mask_u8.shape[:2]
+    homog = np.column_stack([pts, np.ones(n, dtype=np.float64)])
+    proj = (np.asarray(H_now_to_seg_px, dtype=np.float64) @ homog.T).T
+    wz = proj[:, 2]
+    valid = np.isfinite(wz) & (np.abs(wz) > 1e-6)
+    if not np.any(valid):
+        return out
+
+    us = np.round(proj[valid, 0] / wz[valid]).astype(np.int32)
+    vs = np.round(proj[valid, 1] / wz[valid]).astype(np.int32)
+    in_bounds = (us >= 0) & (us < w) & (vs >= 0) & (vs < h)
+    if np.any(in_bounds):
+        valid_idx = np.flatnonzero(valid)[in_bounds]
+        out[valid_idx] = mask_u8[vs[in_bounds], us[in_bounds]]
+    return out
 
 
 class HomographyHistory:

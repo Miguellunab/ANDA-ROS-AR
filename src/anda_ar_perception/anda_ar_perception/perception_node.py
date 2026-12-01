@@ -48,6 +48,7 @@ class PerceptionNode(Node):
 
     def __init__(self) -> None:
         super().__init__("anda_ar_perception")
+        cv2.setNumThreads(1)
 
         default_model = "/workspace/models/segformer-b0-ade20k-int8.onnx"
         self.declare_parameter("model_path", default_model)
@@ -273,26 +274,27 @@ class PerceptionNode(Node):
             cpu_pct = float(self.process.cpu_percent(interval=None))
             rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
 
-            hud_lines = (
-                f"FPS: {self._fps_ema:4.1f} | Inf: {result.inference_ms:5.1f} ms | Tot: {result.total_ms:5.1f} ms",
-                f"CPU: {cpu_pct:5.1f}% | RAM: {rss_mb:5.1f} MiB | Conf: {result.mean_confidence:4.2f}",
-                f"Suelo:{result.class_ratios['floor']*100:4.0f}% Pared:{result.class_ratios['wall']*100:4.0f}% "
-                f"Obst:{result.class_ratios['obstacle']*100:4.0f}% Pers:{result.class_ratios['person']*100:4.0f}%",
-            )
+            if self.pub_vis.get_subscription_count() > 0:
+                hud_lines = (
+                    f"FPS: {self._fps_ema:4.1f} | Inf: {result.inference_ms:5.1f} ms | Tot: {result.total_ms:5.1f} ms",
+                    f"CPU: {cpu_pct:5.1f}% | RAM: {rss_mb:5.1f} MiB | Conf: {result.mean_confidence:4.2f}",
+                    f"Suelo:{result.class_ratios['floor']*100:4.0f}% Pared:{result.class_ratios['wall']*100:4.0f}% "
+                    f"Obst:{result.class_ratios['obstacle']*100:4.0f}% Pers:{result.class_ratios['person']*100:4.0f}%",
+                )
 
-            vis_rgb = render_segmentation_rgb(
-                frame_rgb=frame_rgb,
-                mask=result.mask,
-                overlay_alpha=overlay_alpha,
-                mirror=mirror,
-                show_legend=show_legend,
-                show_hud=show_hud,
-                hud_lines=hud_lines,
-            )
+                vis_rgb = render_segmentation_rgb(
+                    frame_rgb=frame_rgb,
+                    mask=result.mask,
+                    overlay_alpha=overlay_alpha,
+                    mirror=mirror,
+                    show_legend=show_legend,
+                    show_hud=show_hud,
+                    hud_lines=hud_lines,
+                )
 
-            vis_msg = self.bridge.cv2_to_imgmsg(vis_rgb, encoding="rgb8")
-            vis_msg.header = msg.header
-            self.pub_vis.publish(vis_msg)
+                vis_msg = self.bridge.cv2_to_imgmsg(vis_rgb, encoding="rgb8")
+                vis_msg.header = msg.header
+                self.pub_vis.publish(vis_msg)
 
             mask_msg = self.bridge.cv2_to_imgmsg(result.mask, encoding="mono8")
             mask_msg.header = msg.header

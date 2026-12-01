@@ -25,11 +25,14 @@ def generate_launch_description():
         "separacion_m": "0.60",
         "cantidad": "6",
         "adaptive_sizing": "true",
-        "mask_timeout_ms": "1600.0",
+        "mask_timeout_ms": "1200.0",
         "min_floor_ratio": "0.06",
         "strict_mask_clip": "true",
-        "perception_target_fps": "6.0",
-        "perception_threads": "3",
+        "subdivide_edges": "4",
+        "perception_target_fps": "10.0",
+        "perception_input_width": "256",
+        "perception_input_height": "192",
+        "perception_threads": "2",
         "model_path": "/workspace/models/segformer-b0-ade20k-int8.onnx",
     }
 
@@ -52,6 +55,8 @@ def generate_launch_description():
         launch_arguments={
             "mirror": LaunchConfiguration("mirror"),
             "target_fps": LaunchConfiguration("perception_target_fps"),
+            "input_width": LaunchConfiguration("perception_input_width"),
+            "input_height": LaunchConfiguration("perception_input_height"),
             "intra_op_threads": LaunchConfiguration("perception_threads"),
             "model_path": LaunchConfiguration("model_path"),
         }.items(),
@@ -75,6 +80,7 @@ def generate_launch_description():
             "mask_timeout_ms": LaunchConfiguration("mask_timeout_ms"),
             "min_floor_ratio": LaunchConfiguration("min_floor_ratio"),
             "strict_mask_clip": LaunchConfiguration("strict_mask_clip"),
+            "subdivide_edges": LaunchConfiguration("subdivide_edges"),
         }.items(),
     )
 

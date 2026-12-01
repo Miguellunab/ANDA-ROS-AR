@@ -8,7 +8,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from anda_ar_v02.floor_memory import CELL_SAFE_FLOOR, FloorMemoryGrid
+from anda_ar_v02.floor_memory import FloorMemoryGrid
 
 
 @dataclass(frozen=True)
@@ -16,20 +16,23 @@ class PlannerConfig:
     """Parámetros geométricos y de estabilidad temporal para las líneas de guía."""
 
     target_length_m: float = 0.80
-    min_length_m: float = 0.25
-    max_length_m: float = 1.10
+    min_length_m: float = 0.22
+    max_length_m: float = 1.15
     target_thickness_cm: float = 4.0
     min_thickness_cm: float = 3.0
     max_thickness_cm: float = 5.0
     spacing_m: float = 0.60
     max_lines: int = 6
-    start_dist_m: float = 0.45
-    max_range_m: float = 3.80
-    safety_margin_m: float = 0.08
-    heading_deadzone_deg: float = 12.0
-    heading_confirm_ms: float = 350.0
-    fade_in_ms: float = 250.0
-    fade_out_ms: float = 300.0
+    start_dist_m: float = 0.40
+    max_range_m: float = 4.00
+    safety_margin_m: float = 0.10
+    longitudinal_margin_m: float = 0.05
+    heading_deadzone_deg: float = 8.0
+    heading_confirm_ms: float = 180.0
+    fast_turn_deg: float = 32.0
+    fast_turn_confirm_ms: float = 100.0
+    fade_in_ms: float = 140.0
+    fade_out_ms: float = 160.0
     adaptive_sizing: bool = True
 
 
@@ -81,6 +84,14 @@ def _angle_between_deg(a: np.ndarray, b: np.ndarray) -> float:
     return math.degrees(math.acos(dot))
 
 
+def _signed_angle_deg(a: np.ndarray, b: np.ndarray) -> float:
+    ua = _normalize_2d(a)
+    ub = _normalize_2d(b)
+    cross = float(ua[0] * ub[1] - ua[1] * ub[0])
+    dot = float(np.clip(ua[0] * ub[0] + ua[1] * ub[1], -1.0, 1.0))
+    return math.degrees(math.atan2(cross, dot))
+
+
 class AdaptiveLinePlanner:
     """Mantiene líneas ancladas al suelo evitando recalcular toda la geometría en cada frame."""
 
@@ -91,7 +102,12 @@ class AdaptiveLinePlanner:
         self._heading_xy: Optional[np.ndarray] = None
         self._pending_heading_xy: Optional[np.ndarray] = None
         self._pending_since_s: Optional[float] = None
+        self._pending_sign: int = 0
         self._last_update_s: Optional[float] = None
+
+    @property
+    def has_pending_heading(self) -> bool:
+        return self._pending_heading_xy is not None
 
     def set_config(self, config: PlannerConfig) -> None:
         self.config = config
@@ -102,6 +118,7 @@ class AdaptiveLinePlanner:
         self._heading_xy = None
         self._pending_heading_xy = None
         self._pending_since_s = None
+        self._pending_sign = 0
         self._last_update_s = None
 
     def _update_heading(self, cam_fwd_xy: np.ndarray, now_s: float) -> np.ndarray:
@@ -110,24 +127,36 @@ class AdaptiveLinePlanner:
             self._heading_xy = raw
             self._pending_heading_xy = None
             self._pending_since_s = None
+            self._pending_sign = 0
             return raw
 
-        diff = _angle_between_deg(self._heading_xy, raw)
-        if diff <= self.config.heading_deadzone_deg:
+        signed_diff = _signed_angle_deg(self._heading_xy, raw)
+        abs_diff = abs(signed_diff)
+        if abs_diff <= self.config.heading_deadzone_deg:
             self._pending_heading_xy = None
             self._pending_since_s = None
+            self._pending_sign = 0
             return self._heading_xy
 
-        if self._pending_heading_xy is None or _angle_between_deg(self._pending_heading_xy, raw) > 10.0:
+        turn_sign = 1 if signed_diff >= 0.0 else -1
+        if self._pending_heading_xy is None or self._pending_sign != turn_sign:
             self._pending_heading_xy = raw
             self._pending_since_s = float(now_s)
+            self._pending_sign = turn_sign
             return self._heading_xy
 
+        self._pending_heading_xy = raw
+        confirm_ms = (
+            self.config.fast_turn_confirm_ms
+            if abs_diff >= self.config.fast_turn_deg
+            else self.config.heading_confirm_ms
+        )
         elapsed_ms = (float(now_s) - (self._pending_since_s or float(now_s))) * 1000.0
-        if elapsed_ms >= self.config.heading_confirm_ms:
+        if elapsed_ms >= confirm_ms:
             self._heading_xy = raw
             self._pending_heading_xy = None
             self._pending_since_s = None
+            self._pending_sign = 0
         return self._heading_xy
 
     def _compute_thickness_m(self, length_m: float) -> float:
@@ -150,23 +179,37 @@ class AdaptiveLinePlanner:
         cm = float(np.clip(cm, cfg.min_thickness_cm, cfg.max_thickness_cm))
         return cm / 100.0
 
+    def _desired_length_for_width(self, avail_width_m: float) -> Optional[float]:
+        cfg = self.config
+        if avail_width_m < cfg.min_length_m:
+            return None
+
+        if not cfg.adaptive_sizing:
+            desired = min(cfg.target_length_m, avail_width_m)
+            return desired if desired >= cfg.min_length_m else None
+
+        if avail_width_m <= 0.95:
+            desired = min(cfg.target_length_m, avail_width_m * 0.88)
+        elif avail_width_m <= 1.35:
+            t = (avail_width_m - 0.95) / 0.40
+            narrow_len = min(cfg.target_length_m, 0.95 * 0.88)
+            desired = narrow_len + t * (cfg.target_length_m - narrow_len)
+        else:
+            expanded = cfg.target_length_m + 0.35 * (avail_width_m - 1.35)
+            desired = min(cfg.max_length_m, expanded, avail_width_m * 0.85)
+
+        desired = float(np.clip(desired, cfg.min_length_m, min(cfg.max_length_m, avail_width_m)))
+        return desired if desired >= cfg.min_length_m else None
+
     def _fit_span_around_center(
         self,
         avail_left: float,
         avail_right: float,
     ) -> Optional[Tuple[float, float, float]]:
-        cfg = self.config
         avail_total = avail_left + avail_right
-        if avail_total < cfg.min_length_m:
+        desired = self._desired_length_for_width(avail_total)
+        if desired is None:
             return None
-
-        if cfg.adaptive_sizing:
-            desired = min(cfg.target_length_m, avail_total * 0.85)
-            desired = float(np.clip(desired, cfg.min_length_m, cfg.max_length_m))
-        else:
-            desired = min(cfg.target_length_m, avail_total)
-            if desired < cfg.min_length_m:
-                return None
 
         half = 0.5 * desired
         if avail_left >= half and avail_right >= half:
@@ -179,26 +222,37 @@ class AdaptiveLinePlanner:
             hl = min(avail_left, desired - hr)
 
         total = hl + hr
-        if total < cfg.min_length_m:
+        if total < self.config.min_length_m:
             return None
         return hl, hr, self._compute_thickness_m(total)
 
-    def _find_safe_center_on_band(
+    def _fit_span_from_segment(
         self,
-        base_xy: np.ndarray,
-        tangent_xy: np.ndarray,
-        memory: FloorMemoryGrid,
-        search_half_m: float = 0.55,
-    ) -> Optional[np.ndarray]:
-        if int(memory.classify_cells_xy(base_xy.reshape(1, 2))[0]) == CELL_SAFE_FLOOR:
-            return base_xy
-        offsets = np.arange(0.06, search_half_m + 0.01, 0.06, dtype=np.float64)
-        for off in offsets:
-            for sgn in (-1.0, 1.0):
-                cand = base_xy + (sgn * float(off)) * tangent_xy
-                if int(memory.classify_cells_xy(cand.reshape(1, 2))[0]) == CELL_SAFE_FLOOR:
-                    return cand
-        return None
+        s_left: float,
+        s_right: float,
+        prefer_center: float = 0.0,
+    ) -> Optional[Tuple[float, float, float, float]]:
+        seg_w = float(s_right - s_left)
+        desired = self._desired_length_for_width(seg_w)
+        if desired is None:
+            return None
+
+        half = 0.5 * desired
+        c_min = float(s_left) + half
+        c_max = float(s_right) - half
+        if c_min > c_max:
+            center_s = 0.5 * (float(s_left) + float(s_right))
+            hl = max(0.0, center_s - float(s_left))
+            hr = max(0.0, float(s_right) - center_s)
+        else:
+            center_s = float(np.clip(prefer_center, c_min, c_max))
+            hl = half
+            hr = half
+
+        total = hl + hr
+        if total < self.config.min_length_m:
+            return None
+        return center_s, hl, hr, self._compute_thickness_m(total)
 
     def _step_opacities(self, dt_s: float) -> None:
         cfg = self.config
@@ -246,7 +300,7 @@ class AdaptiveLinePlanner:
             rel = line.center_xy - cam_xy
             proj_along = float(np.dot(rel, heading))
             ang_err = _angle_between_deg(line.normal_xy, heading)
-            if proj_along < -0.25 or proj_along > cfg.max_range_m or ang_err > 40.0:
+            if proj_along < -0.20 or proj_along > cfg.max_range_m or ang_err > 34.0:
                 line.state = "fading_out"
                 continue
 
@@ -258,20 +312,24 @@ class AdaptiveLinePlanner:
                 max_half_width_m=max_half_scan,
                 half_thick_m=half_thick,
                 safety_margin_m=cfg.safety_margin_m,
+                longitudinal_margin_m=cfg.longitudinal_margin_m,
             )
             fit = self._fit_span_around_center(avail_l, avail_r)
             if fit is None:
                 line.state = "fading_out"
+                if avail_l + avail_r < 0.12:
+                    line.opacity = min(line.opacity, 0.25)
                 continue
 
             new_hl, new_hr, new_thick = fit
-            line.half_left_m = 0.70 * line.half_left_m + 0.30 * new_hl
-            line.half_right_m = 0.70 * line.half_right_m + 0.30 * new_hr
-            line.thickness_m = 0.70 * line.thickness_m + 0.30 * new_thick
+            # Recorte inmediato si aparece un obstáculo; expansión suavizada si se abre espacio
+            line.half_left_m = new_hl if new_hl < line.half_left_m else (0.55 * line.half_left_m + 0.45 * new_hl)
+            line.half_right_m = new_hr if new_hr < line.half_right_m else (0.55 * line.half_right_m + 0.45 * new_hr)
+            line.thickness_m = 0.60 * line.thickness_m + 0.40 * new_thick
             line.last_valid_s = float(now_s)
             active_projections.append(proj_along)
 
-        # 2. Generar nuevas líneas solo en huecos vacíos respetando la fase actual
+        # 2. Generar nuevas líneas en huecos vacíos evitando obstáculos centrales
         active_count = sum(1 for ln in self._lines if ln.state == "active")
         if active_count < cfg.max_lines:
             spacing = max(0.20, cfg.spacing_m)
@@ -286,42 +344,54 @@ class AdaptiveLinePlanner:
                 first_d = cfg.start_dist_m
 
             d = first_d
+            half_thick_probe = 0.5 * (cfg.target_thickness_cm / 100.0)
             while d <= cfg.max_range_m and active_count < cfg.max_lines:
-                occupied_slot = any(abs(p - d) < 0.58 * spacing for p in active_projections)
+                occupied_slot = any(abs(p - d) < 0.55 * spacing for p in active_projections)
                 if not occupied_slot:
                     base_center = cam_xy + d * heading
-                    cand_center = self._find_safe_center_on_band(base_center, tangent, memory)
-                    if cand_center is not None:
-                        half_thick_probe = 0.5 * (cfg.target_thickness_cm / 100.0)
-                        avail_l, avail_r = memory.measure_lateral_corridor(
-                            cand_center,
-                            tangent,
-                            heading,
-                            max_half_width_m=max_half_scan,
-                            half_thick_m=half_thick_probe,
-                            safety_margin_m=cfg.safety_margin_m,
-                        )
-                        fit = self._fit_span_around_center(avail_l, avail_r)
-                        if fit is not None:
-                            hl, hr, thick_m = fit
-                            self._lines.append(
-                                AnchoredLine(
-                                    line_id=self._next_id,
-                                    center_xy=cand_center,
-                                    tangent_xy=tangent.copy(),
-                                    normal_xy=heading.copy(),
-                                    half_left_m=hl,
-                                    half_right_m=hr,
-                                    thickness_m=thick_m,
-                                    opacity=0.0,
-                                    state="active",
-                                    created_s=float(now_s),
-                                    last_valid_s=float(now_s),
-                                )
+                    segments = memory.scan_lateral_band(
+                        base_center,
+                        tangent,
+                        heading,
+                        search_half_m=1.25,
+                        half_thick_m=half_thick_probe,
+                        lateral_margin_m=cfg.safety_margin_m,
+                        longitudinal_margin_m=cfg.longitudinal_margin_m,
+                    )
+                    best_fit: Optional[Tuple[float, float, float, float]] = None
+                    best_score = -1e9
+                    for s_l, s_r in segments:
+                        cand_fit = self._fit_span_from_segment(s_l, s_r, prefer_center=0.0)
+                        if cand_fit is None:
+                            continue
+                        c_off, hl_c, hr_c, _ = cand_fit
+                        width_c = hl_c + hr_c
+                        score = min(width_c, cfg.max_length_m) - 0.35 * abs(c_off)
+                        if score > best_score:
+                            best_score = score
+                            best_fit = cand_fit
+
+                    if best_fit is not None:
+                        c_off, hl, hr, thick_m = best_fit
+                        cand_center = base_center + c_off * tangent
+                        self._lines.append(
+                            AnchoredLine(
+                                line_id=self._next_id,
+                                center_xy=cand_center,
+                                tangent_xy=tangent.copy(),
+                                normal_xy=heading.copy(),
+                                half_left_m=hl,
+                                half_right_m=hr,
+                                thickness_m=thick_m,
+                                opacity=0.20,
+                                state="active",
+                                created_s=float(now_s),
+                                last_valid_s=float(now_s),
                             )
-                            self._next_id += 1
-                            active_count += 1
-                            active_projections.append(d)
+                        )
+                        self._next_id += 1
+                        active_count += 1
+                        active_projections.append(d)
                 d += spacing
 
         self._step_opacities(dt_s)

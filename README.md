@@ -2,6 +2,42 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.2.1 · Optimización de velocidad, adaptación y exclusión de obstáculos (sin ArUco)
+
+Versión optimizada sobre la rama `development/v0.2.1` que desacopla el procesamiento de IA (`SegFormer-B0 INT8` a `256×192`, `allow_spinning=0`) de la memoria espacial (`FloorMemoryGrid` en hilo dedicado) y del seguimiento visual (`FloorTracker` a `320×240` con relocalización `ORB` a resolución completa), mejorando la respuesta en giros continuos, espacios estrechos/amplios y evasión de obstáculos centrales.
+
+```bash
+# 1. Compilar todo el workspace
+./scripts/anda build
+
+# 2. Iniciar ANDA V0.2.1 con visor AR (v0.2 es alias equivalente en esta rama)
+./scripts/anda v0.2.1
+
+# Opciones rápidas de visualización:
+./scripts/anda v0.2.1 --mirror
+./scripts/anda v0.2.1 --debug
+./scripts/anda v0.2.1 --mirror --debug
+./scripts/anda v0.2.1 --no-gui
+```
+
+En otra terminal mientras `v0.2.1` está activo:
+
+```bash
+./scripts/anda v0.2.1-monitor   # telemetría en vivo
+./scripts/anda v0.2.1-reset     # reiniciar seguimiento, memoria y líneas
+./scripts/anda viewer /anda/debug_view
+```
+
+Para detener completamente todos los procesos y comprobar que la webcam quedó libre:
+
+```bash
+./scripts/anda stop
+fuser -v /dev/video0
+podman ps -a
+```
+
+Consulta la comparación de rendimiento antes/después, pruebas realizadas, limitaciones conocidas y guía técnica en [docs/ANDA_V02_1.md](docs/ANDA_V02_1.md).
+
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 
 Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.

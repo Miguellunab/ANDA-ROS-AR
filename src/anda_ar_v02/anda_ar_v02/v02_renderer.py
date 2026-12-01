@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -12,12 +12,75 @@ from anda_ar_perception.taxonomy import (
     CLASS_FLOOR,
     CLASS_OBSTACLE,
     CLASS_PERSON,
+    CLASS_UNKNOWN,
     CLASS_WALL,
 )
 from anda_ar_v02.adaptive_planner import AnchoredLine
 from anda_ar_v02.floor_memory import CELL_BLOCKED, CELL_SAFE_FLOOR, FloorMemoryGrid
 from anda_ar_v02.floor_tracker import TrackingSnapshot
 from anda_ar_v02.ground_geometry import project_ground_polygon
+
+_KERNEL_CACHE: Dict[Tuple[int, int], np.ndarray] = {}
+_BORDER_KERNEL = np.ones((3, 3), dtype=np.uint8)
+
+
+def _get_ellipse_kernel(radius: int) -> np.ndarray:
+    r = max(1, int(radius))
+    key = (cv2.MORPH_ELLIPSE, r)
+    k = _KERNEL_CACHE.get(key)
+    if k is None:
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        _KERNEL_CACHE[key] = k
+    return k
+
+
+def build_perception_masks(
+    mask_u8: np.ndarray,
+    floor_erode_px: int = 4,
+    obstacle_dilate_px: int = 4,
+    unknown_dilate_px: int = 2,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Precalcula (safe_floor_bool, blocked_bool, safe_render_u8) una sola vez por máscara IA."""
+    raw_floor = (mask_u8 == CLASS_FLOOR).astype(np.uint8)
+    if floor_erode_px > 0:
+        safe_floor = cv2.erode(
+            raw_floor,
+            _get_ellipse_kernel(floor_erode_px),
+            borderType=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        ) > 0
+    else:
+        safe_floor = raw_floor > 0
+
+    raw_blocked = (
+        (mask_u8 == CLASS_WALL)
+        | (mask_u8 == CLASS_OBSTACLE)
+        | (mask_u8 == CLASS_PERSON)
+    ).astype(np.uint8)
+    if obstacle_dilate_px > 0:
+        blocked = cv2.dilate(
+            raw_blocked,
+            _get_ellipse_kernel(obstacle_dilate_px),
+            borderType=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        ) > 0
+    else:
+        blocked = raw_blocked > 0
+
+    safe_render = safe_floor & (~blocked)
+    if unknown_dilate_px > 0:
+        raw_unk = (mask_u8 == CLASS_UNKNOWN).astype(np.uint8)
+        if np.any(raw_unk):
+            unk_dil = cv2.dilate(
+                raw_unk,
+                _get_ellipse_kernel(unknown_dilate_px),
+                borderType=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            ) > 0
+            safe_render &= ~unk_dil
+
+    safe_render_u8 = np.where(safe_render, np.uint8(255), np.uint8(0))
+    return safe_floor, blocked, safe_render_u8
 
 
 def build_safe_render_mask(
@@ -26,37 +89,34 @@ def build_safe_render_mask(
     floor_erode_px: int = 4,
     obstacle_dilate_px: int = 4,
     strict_mask_clip: bool = True,
+    unknown_dilate_px: int = 2,
 ) -> np.ndarray:
     """Construye máscara booleana donde es seguro proyectar líneas (solo suelo confirmado)."""
-    raw_floor = (warped_mask == CLASS_FLOOR).astype(np.uint8)
-    if floor_erode_px > 0:
-        k_er = cv2.getStructuringElement(
-            cv2.MORPH_ELLIPSE, (2 * int(floor_erode_px) + 1, 2 * int(floor_erode_px) + 1)
-        )
-        safe_floor = cv2.erode(raw_floor, k_er, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
-    else:
-        safe_floor = raw_floor > 0
-
-    raw_blocked = (
-        (warped_mask == CLASS_WALL)
-        | (warped_mask == CLASS_OBSTACLE)
-        | (warped_mask == CLASS_PERSON)
-    ).astype(np.uint8)
-    if obstacle_dilate_px > 0:
-        k_dil = cv2.getStructuringElement(
-            cv2.MORPH_ELLIPSE, (2 * int(obstacle_dilate_px) + 1, 2 * int(obstacle_dilate_px) + 1)
-        )
-        blocked = cv2.dilate(raw_blocked, k_dil, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
-    else:
-        blocked = raw_blocked > 0
-
-    safe = safe_floor & (~blocked)
+    safe_floor, blocked, safe_u8 = build_perception_masks(
+        warped_mask,
+        floor_erode_px=floor_erode_px,
+        obstacle_dilate_px=obstacle_dilate_px,
+        unknown_dilate_px=unknown_dilate_px,
+    )
+    _ = safe_floor, blocked
+    safe = safe_u8 > 0
     if warped_fov_valid is not None:
         if strict_mask_clip:
             safe &= warped_fov_valid
         else:
             safe = safe | (~warped_fov_valid)
     return safe
+
+
+def _blend_masked_color(roi_canvas: np.ndarray, mask: np.ndarray, color_bgr: Tuple[int, int, int], alpha: float) -> None:
+    a_i = int(round(float(np.clip(alpha, 0.0, 1.0)) * 256.0))
+    if a_i <= 0:
+        return
+    inv_a = 256 - a_i
+    pixels = roi_canvas[mask].astype(np.uint16)
+    col_u16 = np.asarray(color_bgr, dtype=np.uint16)
+    blended = ((pixels * inv_a + col_u16 * a_i) >> 8).astype(np.uint8)
+    roi_canvas[mask] = blended
 
 
 def render_v02_augmented_frame(
@@ -93,14 +153,16 @@ def render_v02_augmented_frame(
     )
 
     if can_project and lines and base_alpha > 0.0:
-        safe_u8 = (
-            (safe_render_mask.astype(np.uint8) * 255)
-            if safe_render_mask is not None and safe_render_mask.shape[:2] == (h, w)
-            else None
-        )
+        if safe_render_mask is not None and safe_render_mask.shape[:2] == (h, w):
+            safe_u8 = (
+                safe_render_mask
+                if safe_render_mask.dtype == np.uint8
+                else (safe_render_mask.astype(np.uint8) * 255)
+            )
+        else:
+            safe_u8 = None
         border_bgr = tuple(max(0, int(c * 0.65)) for c in color_bgr)
         limit = 16384
-        kernel_border = np.ones((3, 3), dtype=np.uint8)
 
         for line in lines:
             if line.opacity <= 0.01:
@@ -135,34 +197,30 @@ def render_v02_augmented_frame(
 
             roi_mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
             cv2.fillPoly(roi_mask, [local_pts], 255)
+            raw_px = cv2.countNonZero(roi_mask)
+            if raw_px < 20:
+                continue
+
             if safe_u8 is not None:
                 roi_mask &= safe_u8[y0:y1, x0:x1]
-
-            if int(np.count_nonzero(roi_mask)) < 20:
+                clipped_px = cv2.countNonZero(roi_mask)
+                if clipped_px < 35 or clipped_px < int(0.28 * raw_px):
+                    continue
+            elif raw_px < 20:
                 continue
 
             visible_count += 1
             alpha = base_alpha * float(np.clip(line.opacity, 0.0, 1.0))
             roi_canvas = canvas[y0:y1, x0:x1]
             fill_mask = roi_mask > 0
-            eroded = cv2.erode(roi_mask, kernel_border)
+            eroded = cv2.erode(roi_mask, _BORDER_KERNEL)
             border_mask = (roi_mask ^ eroded) > 0
             interior_mask = fill_mask & (~border_mask)
 
             if np.any(interior_mask):
-                color_arr = np.asarray(color_bgr, dtype=np.float32)
-                roi_canvas[interior_mask] = np.clip(
-                    (1.0 - alpha) * roi_canvas[interior_mask].astype(np.float32) + alpha * color_arr,
-                    0,
-                    255,
-                ).astype(np.uint8)
+                _blend_masked_color(roi_canvas, interior_mask, color_bgr, alpha)
             if np.any(border_mask):
-                b_arr = np.asarray(border_bgr, dtype=np.float32)
-                roi_canvas[border_mask] = np.clip(
-                    (1.0 - alpha) * roi_canvas[border_mask].astype(np.float32) + alpha * b_arr,
-                    0,
-                    255,
-                ).astype(np.uint8)
+                _blend_masked_color(roi_canvas, border_mask, border_bgr, alpha)
 
     if mirror:
         canvas = cv2.flip(canvas, 1)
@@ -171,16 +229,16 @@ def render_v02_augmented_frame(
         espejo_tag = " | ESPEJO: ON" if mirror else ""
         detail = status_detail or status_code
         if status_code == "active":
-            title = f"ANDA V0.2: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
+            title = f"ANDA V0.2.1: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
             title_color = (90, 240, 90)
         elif status_code in ("waiting_perception", "init"):
-            title = f"ANDA V0.2: INICIALIZANDO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.1: INICIALIZANDO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         elif status_code == "no_safe_floor":
-            title = f"ANDA V0.2: SIN SUELO SEGURO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.1: SIN SUELO SEGURO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         else:
-            title = f"ANDA V0.2: OCULTO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.1: OCULTO ({detail}){espejo_tag}"
             title_color = (80, 90, 255)
 
         if tracking_snap is not None and tracking_snap.valid:
@@ -206,8 +264,9 @@ def render_tracking_debug_bgr(
     """Visualiza puntos de flujo óptico, inliers/outliers y región de suelo segura."""
     canvas = bgr.copy()
     if safe_render_mask is not None and safe_render_mask.shape[:2] == canvas.shape[:2]:
+        safe_bool = safe_render_mask if safe_render_mask.dtype == bool else (safe_render_mask > 0)
         tint = canvas.copy()
-        tint[safe_render_mask] = (30, 140, 30)
+        tint[safe_bool] = (30, 140, 30)
         cv2.addWeighted(tint, 0.25, canvas, 0.75, 0.0, dst=canvas)
 
     if snap is not None and len(snap.tracked_px) > 0:
@@ -375,7 +434,7 @@ def compose_v02_debug_view_rgb(
 
     br = np.full((quad_h, quad_w, 3), (24, 24, 28), dtype=np.uint8)
     cv2.rectangle(br, (0, 0), (quad_w - 1, 26), (36, 36, 40), -1)
-    cv2.putText(br, "4. Telemetria ANDA V0.2", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (235, 235, 235), 1, cv2.LINE_AA)
+    cv2.putText(br, "4. Telemetria ANDA V0.2.1", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (235, 235, 235), 1, cv2.LINE_AA)
     y = 50
     for text, color in telemetry_lines:
         if y > quad_h - 10:

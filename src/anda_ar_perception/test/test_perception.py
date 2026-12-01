@@ -107,13 +107,27 @@ class TestPerceptionTaxonomyAndSegmenter(unittest.TestCase):
         if not model_path.is_file():
             self.skipTest(f"Modelo no presente en {model_path}")
 
-        seg = SegFormerSegmenter(model_path, input_width=320, input_height=256, intra_op_threads=2)
+        seg = SegFormerSegmenter(model_path, input_width=256, input_height=192, intra_op_threads=2)
         dummy = np.full((480, 640, 3), 128, dtype=np.uint8)
         res = seg.segment(dummy, confidence_threshold=0.50, temporal_alpha=0.2)
         self.assertEqual(res.mask.shape, (480, 640))
         self.assertEqual(res.mask.dtype, np.uint8)
         self.assertTrue(np.all((res.mask >= 0) & (res.mask < NUM_ANDA_CLASSES)))
         self.assertGreater(res.inference_ms, 0.0)
+
+    def test_probs_to_mask_fast_path_agreement(self):
+        # Logits estructurados (pared arriba, obstáculo central, suelo abajo) con borde suavizado
+        logits = np.full((NUM_ADE20K_CLASSES, 48, 64), -6.0, dtype=np.float32)
+        logits[0, :20, :] = 3.5          # pared
+        logits[3, 20:, :] = 3.5          # suelo
+        logits[15, 22:36, 22:42] = 4.2   # obstáculo
+        probs_5 = aggregate_logits_to_superclass_probs(logits)
+
+        mask_full, conf_full = probs_to_mask(probs_5, (640, 480), confidence_threshold=0.50, max_prob_size=(640, 480))
+        mask_fast, conf_fast = probs_to_mask(probs_5, (640, 480), confidence_threshold=0.50)
+        agreement = float(np.mean(mask_full == mask_fast))
+        self.assertGreater(agreement, 0.98)
+        self.assertLess(abs(conf_full - conf_fast), 0.01)
 
 
 if __name__ == "__main__":

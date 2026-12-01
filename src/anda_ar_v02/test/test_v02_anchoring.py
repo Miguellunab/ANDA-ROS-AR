@@ -238,7 +238,7 @@ def test_memory_sync_adaptive_sizing_and_strict_mask_clipping():
     # Zona desconocida abajo izquierda
     mask_narrow[380:h, 0:180] = CLASS_UNKNOWN
 
-    for step in range(3):
+    for step in range(2):
         memory.update_from_semantic_mask(mask_narrow, H_g2n, K, D, now_s=1.0 + step * 0.15, floor_erode_px=4, obstacle_dilate_px=3)
 
     summ = memory.summary()
@@ -338,3 +338,59 @@ def test_memory_recenter_and_obstacle_override():
     shifted = memory.maybe_recenter(np.array([1.5, 2.5]), margin_m=1.5)
     assert shifted
     assert int(memory.classify_cells_xy(probe)[0]) == CELL_BLOCKED
+
+
+def test_adaptive_wide_corridor_central_obstacle_and_continuous_turn():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, H_n2g = build_initial_homography(1.20, 30.0)
+
+    # 1. Espacio amplio: longitud debe expandirse > target_length_m (0.80 m) hasta max_length_m
+    mem_wide = FloorMemoryGrid()
+    mask_wide = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    mem_wide.update_from_semantic_mask(mask_wide, H_g2n, K, D, now_s=1.0, floor_erode_px=2, obstacle_dilate_px=2)
+
+    planner_wide = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    lines_wide = planner_wide.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_wide, now_s=1.0, structure_update=True)
+    assert len(lines_wide) >= 2
+    assert any(ln.length_m > 0.85 for ln in lines_wide)
+
+    # 2. Giro continuo suave: no debe reiniciar infinitamente el temporizador
+    fwd_turn_1 = np.array([math.sin(math.radians(15.0)), math.cos(math.radians(15.0))])
+    fwd_turn_2 = np.array([math.sin(math.radians(28.0)), math.cos(math.radians(28.0))])
+    fwd_turn_3 = np.array([math.sin(math.radians(40.0)), math.cos(math.radians(40.0))])
+    planner_wide.update(np.array([0.0, 0.0]), fwd_turn_1, mem_wide, now_s=1.10, structure_update=True)
+    assert planner_wide.has_pending_heading
+    planner_wide.update(np.array([0.0, 0.0]), fwd_turn_2, mem_wide, now_s=1.20, structure_update=True)
+    lines_turned = planner_wide.update(np.array([0.0, 0.0]), fwd_turn_3, mem_wide, now_s=1.32, structure_update=True)
+    assert not planner_wide.has_pending_heading
+    assert len(lines_turned) >= 1
+
+    # 3. Obstáculo central: debe evitarlo desplazando las líneas al corredor lateral libre
+    mem_obs = FloorMemoryGrid()
+    mask_center_obs = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    mask_center_obs[220:380, 270:370] = CLASS_OBSTACLE
+    mem_obs.update_from_semantic_mask(mask_center_obs, H_g2n, K, D, now_s=2.0, floor_erode_px=3, obstacle_dilate_px=4)
+
+    planner_obs = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    lines_obs = planner_obs.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_obs, now_s=2.0, structure_update=True)
+    assert len(lines_obs) >= 1
+    safe_mask = build_safe_render_mask(mask_center_obs, None, floor_erode_px=3, obstacle_dilate_px=4, unknown_dilate_px=2)
+    aug, vis_cnt = render_v02_augmented_frame(
+        np.zeros((h, w, 3), dtype=np.uint8),
+        lines_obs,
+        tracking_valid=True,
+        H_g2n=H_g2n,
+        K=K,
+        D=D,
+        safe_render_mask=safe_mask,
+        show_hud=False,
+    )
+    assert vis_cnt >= 1
+    drawn = np.any(aug > 0, axis=2)
+    assert int(np.count_nonzero(drawn & (mask_center_obs == CLASS_OBSTACLE))) == 0
+
+    # 4. Invalidación rápida de región desconocida
+    probe_unk = np.array([[0.0, 1.5]], dtype=np.float64)
+    mask_unk = np.full((h, w), CLASS_UNKNOWN, dtype=np.uint8)
+    mem_wide.update_from_semantic_mask(mask_unk, H_g2n, K, D, now_s=3.0)
+    assert int(mem_wide.classify_cells_xy(probe_unk)[0]) != CLASS_FLOOR

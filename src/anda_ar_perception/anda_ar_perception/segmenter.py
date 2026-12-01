@@ -23,6 +23,8 @@ from anda_ar_perception.taxonomy import (
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+_NORM_SCALE = (1.0 / (255.0 * IMAGENET_STD)).astype(np.float32)
+_NORM_BIAS = (IMAGENET_MEAN / IMAGENET_STD).astype(np.float32)
 
 
 @dataclass(frozen=True)
@@ -54,11 +56,12 @@ def aggregate_logits_to_superclass_probs(
             f"Número de clases del modelo ({c_ade}) != esperado ({superclass_matrix.shape[1]})"
         )
 
-    logits_f32 = logits.astype(np.float32, copy=False)
-    max_logits = np.max(logits_f32, axis=0, keepdims=True)
-    exp_logits = np.exp(logits_f32 - max_logits)
-    probs_ade = exp_logits / np.sum(exp_logits, axis=0, keepdims=True)
-    probs_5 = superclass_matrix @ probs_ade.reshape(c_ade, -1)
+    logits_2d = np.asarray(logits, dtype=np.float32).reshape(c_ade, -1)
+    max_logits = np.max(logits_2d, axis=0, keepdims=True)
+    shifted = logits_2d - max_logits
+    np.exp(shifted, out=shifted)
+    shifted /= np.sum(shifted, axis=0, keepdims=True)
+    probs_5 = superclass_matrix @ shifted
     return probs_5.reshape(NUM_ANDA_CLASSES, h_out, w_out)
 
 
@@ -66,18 +69,28 @@ def probs_to_mask(
     probs_5: np.ndarray,
     target_size_wh: Tuple[int, int],
     confidence_threshold: float,
+    max_prob_size: Tuple[int, int] = (160, 120),
 ) -> Tuple[np.ndarray, float]:
     """Reescala probabilidades [5, h, w] a (w, h) y aplica umbral de confianza."""
-    target_w, target_h = target_size_wh
+    target_w, target_h = int(target_size_wh[0]), int(target_size_wh[1])
     hwc = np.transpose(probs_5, (1, 2, 0))
-    if (hwc.shape[1], hwc.shape[0]) != (target_w, target_h):
-        hwc = cv2.resize(hwc, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+    prob_w = min(target_w, int(max_prob_size[0]))
+    prob_h = min(target_h, int(max_prob_size[1]))
+
+    if (hwc.shape[1], hwc.shape[0]) != (prob_w, prob_h):
+        hwc = cv2.resize(hwc, (prob_w, prob_h), interpolation=cv2.INTER_LINEAR)
 
     best_conf = np.max(hwc, axis=2)
-    mask = np.argmax(hwc, axis=2).astype(np.uint8)
+    mask_small = np.argmax(hwc, axis=2).astype(np.uint8)
     if confidence_threshold > 0.0:
-        mask = np.where(best_conf < confidence_threshold, np.uint8(CLASS_UNKNOWN), mask)
-    return mask, float(np.mean(best_conf))
+        mask_small = np.where(best_conf < confidence_threshold, np.uint8(CLASS_UNKNOWN), mask_small)
+    mean_conf = float(np.mean(best_conf))
+
+    if (prob_w, prob_h) != (target_w, target_h):
+        mask = cv2.resize(mask_small, (target_w, target_h), interpolation=cv2.INTER_NEAREST)
+    else:
+        mask = mask_small
+    return mask, mean_conf
 
 
 def compute_class_ratios(mask: np.ndarray) -> Dict[str, float]:
@@ -184,6 +197,11 @@ class SegFormerSegmenter:
 
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.enable_mem_pattern = True
+        opts.enable_cpu_mem_arena = True
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
         if self.intra_op_threads > 0:
             opts.intra_op_num_threads = self.intra_op_threads
         opts.inter_op_num_threads = 1
@@ -210,8 +228,9 @@ class SegFormerSegmenter:
         else:
             resized = frame_rgb
 
-        arr = resized.astype(np.float32) * np.float32(1.0 / 255.0)
-        arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
+        arr = resized.astype(np.float32)
+        arr *= _NORM_SCALE
+        arr -= _NORM_BIAS
         nchw = np.transpose(arr, (2, 0, 1))[None, ...]
         return np.ascontiguousarray(nchw, dtype=np.float32)
 
@@ -240,7 +259,8 @@ class SegFormerSegmenter:
 
         orig_h, orig_w = frame_rgb.shape[:2]
         mask, mean_conf = probs_to_mask(probs_5, (orig_w, orig_h), float(confidence_threshold))
-        ratios = compute_class_ratios(mask)
+        ratio_src = mask[::4, ::4] if orig_w > 160 and orig_h > 120 else mask
+        ratios = compute_class_ratios(ratio_src)
         t3 = time.perf_counter()
 
         return SegmentationResult(

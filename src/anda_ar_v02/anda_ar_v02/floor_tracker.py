@@ -10,7 +10,13 @@ from typing import Deque, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from anda_ar_perception.taxonomy import CLASS_FLOOR, CLASS_OBSTACLE, CLASS_PERSON, CLASS_WALL
+from anda_ar_perception.taxonomy import (
+    CLASS_FLOOR,
+    CLASS_OBSTACLE,
+    CLASS_PERSON,
+    CLASS_UNKNOWN,
+    CLASS_WALL,
+)
 from anda_ar_v02.ground_geometry import (
     InitialCalibration,
     build_initial_homography,
@@ -19,6 +25,7 @@ from anda_ar_v02.ground_geometry import (
     map_norm_to_ground,
     normalize_homography_g2n,
     project_ground_points_to_px,
+    sample_mask_via_homography,
     undistort_points_norm,
 )
 
@@ -73,15 +80,16 @@ class FloorTracker:
     def __init__(
         self,
         calibration: Optional[InitialCalibration] = None,
-        max_features: int = 180,
+        max_features: int = 120,
         min_init_features: int = 16,
         min_inliers: int = 12,
         min_inlier_ratio: float = 0.35,
-        replenish_threshold: int = 85,
+        replenish_threshold: int = 65,
         floor_erode_px: int = 6,
         min_floor_ratio: float = 0.06,
-        reinit_timeout_s: float = 1.2,
+        reinit_timeout_s: float = 0.65,
         max_keyframes: int = 8,
+        track_scale: float = 0.5,
     ) -> None:
         self.calibration = calibration or InitialCalibration()
         self.max_features = int(max_features)
@@ -92,18 +100,20 @@ class FloorTracker:
         self.floor_erode_px = int(floor_erode_px)
         self.min_floor_ratio = float(min_floor_ratio)
         self.reinit_timeout_s = float(reinit_timeout_s)
+        self.track_scale = float(np.clip(track_scale, 0.25, 1.0))
 
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        self._orb = cv2.ORB_create(nfeatures=320, fastThreshold=12)
+        self._orb = cv2.ORB_create(nfeatures=280, fastThreshold=12)
         self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
         self._lk_params = dict(
-            winSize=(21, 21),
-            maxLevel=3,
-            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 0.01),
+            winSize=(15, 15),
+            maxLevel=2,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 15, 0.02),
         )
 
         self._state: str = "INIT"
         self._prev_gray: Optional[np.ndarray] = None
+        self._prev_scale: float = 1.0
         self._active_px: np.ndarray = np.empty((0, 2), dtype=np.float32)
         self._active_ground_xy: np.ndarray = np.empty((0, 2), dtype=np.float64)
         self._H_g2n: Optional[np.ndarray] = None
@@ -112,6 +122,7 @@ class FloorTracker:
         self._next_kf_id = 0
         self._last_kf_stamp_s = 0.0
         self._lost_since_s: Optional[float] = None
+        self._lost_frame_counter: int = 0
         self._consecutive_floor_masks = 0
         self._last_init_mask_id: Optional[int] = None
 
@@ -121,6 +132,7 @@ class FloorTracker:
     def reset(self) -> None:
         self._state = "INIT"
         self._prev_gray = None
+        self._prev_scale = 1.0
         self._active_px = np.empty((0, 2), dtype=np.float32)
         self._active_ground_xy = np.empty((0, 2), dtype=np.float64)
         self._H_g2n = None
@@ -129,13 +141,22 @@ class FloorTracker:
         self._next_kf_id = 0
         self._last_kf_stamp_s = 0.0
         self._lost_since_s = None
+        self._lost_frame_counter = 0
         self._consecutive_floor_masks = 0
         self._last_init_mask_id = None
 
-    def _preprocess(self, gray: np.ndarray) -> np.ndarray:
+    def _preprocess(self, gray: np.ndarray) -> Tuple[np.ndarray, float]:
         if gray.ndim == 3:
             gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
-        return self._clahe.apply(gray)
+        h, w = gray.shape[:2]
+        eff_scale = self.track_scale if (w >= 400 and self.track_scale < 0.99) else 1.0
+        if eff_scale < 0.99:
+            tw = max(160, int(round(w * eff_scale)))
+            th = max(120, int(round(h * eff_scale)))
+            eff_scale = float(tw) / float(w)
+            small = cv2.resize(gray, (tw, th), interpolation=cv2.INTER_AREA)
+            return self._clahe.apply(small), eff_scale
+        return self._clahe.apply(gray), 1.0
 
     def _build_floor_seed_mask(
         self,
@@ -173,6 +194,18 @@ class FloorTracker:
 
         return None, floor_ratio
 
+    def _prepare_track_seed_mask(
+        self,
+        seed_mask_full_u8: Optional[np.ndarray],
+        tw: int,
+        th: int,
+    ) -> Optional[np.ndarray]:
+        if seed_mask_full_u8 is None:
+            return None
+        if seed_mask_full_u8.shape[1] == tw and seed_mask_full_u8.shape[0] == th:
+            return seed_mask_full_u8
+        return cv2.resize(seed_mask_full_u8, (tw, th), interpolation=cv2.INTER_NEAREST)
+
     def _detect_ground_features(
         self,
         gray_clahe: np.ndarray,
@@ -184,32 +217,40 @@ class FloorTracker:
         max_count: int,
         existing_px: Optional[np.ndarray] = None,
         min_distance: int = 12,
+        eff_scale: float = 1.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
         if max_count <= 0:
             return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float64)
 
-        mask = seed_mask_u8.copy()
+        th, tw = gray_clahe.shape[:2]
+        mask = self._prepare_track_seed_mask(seed_mask_u8, tw, th)
+        if mask is None:
+            return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float64)
+        mask = mask.copy()
+
+        scaled_dist = max(5, int(round(float(min_distance) * eff_scale)))
         if existing_px is not None and len(existing_px) > 0:
-            h, w = mask.shape[:2]
-            r = max(6, int(min_distance))
+            r = max(4, scaled_dist)
             for pt in existing_px:
-                x, y = int(round(float(pt[0]))), int(round(float(pt[1])))
-                if 0 <= x < w and 0 <= y < h:
+                x = int(round(float(pt[0]) * eff_scale))
+                y = int(round(float(pt[1]) * eff_scale))
+                if 0 <= x < tw and 0 <= y < th:
                     cv2.circle(mask, (x, y), r, 0, -1)
 
         corners = cv2.goodFeaturesToTrack(
             gray_clahe,
             maxCorners=int(max_count),
-            qualityLevel=0.006,
-            minDistance=float(min_distance),
+            qualityLevel=0.007,
+            minDistance=float(scaled_dist),
             mask=mask,
-            blockSize=7,
+            blockSize=5 if eff_scale < 0.99 else 7,
             useHarrisDetector=False,
         )
         if corners is None or len(corners) == 0:
             return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float64)
 
-        pts_px = corners.reshape(-1, 2).astype(np.float32)
+        inv_scale = np.float32(1.0 / max(1e-6, eff_scale))
+        pts_px = corners.reshape(-1, 2).astype(np.float32) * inv_scale
         pts_norm = undistort_points_norm(pts_px, K, D)
         g_xy, ok = map_norm_to_ground(pts_norm, H_n2g)
         if not np.any(ok):
@@ -227,7 +268,7 @@ class FloorTracker:
 
     def _add_keyframe(
         self,
-        gray_clahe: np.ndarray,
+        gray_full: np.ndarray,
         seed_mask_u8: Optional[np.ndarray],
         H_g2n: np.ndarray,
         H_n2g: np.ndarray,
@@ -239,7 +280,8 @@ class FloorTracker:
     ) -> None:
         if seed_mask_u8 is None:
             return
-        kps, desc = self._orb.detectAndCompute(gray_clahe, seed_mask_u8)
+        gray_kf = self._clahe.apply(gray_full)
+        kps, desc = self._orb.detectAndCompute(gray_kf, seed_mask_u8)
         if desc is None or len(kps) < 20:
             return
         pts_px = np.array([kp.pt for kp in kps], dtype=np.float64)
@@ -303,7 +345,7 @@ class FloorTracker:
             curr_norm.astype(np.float64),
             method=cv2.RANSAC,
             ransacReprojThreshold=thresh_norm,
-            maxIters=1000,
+            maxIters=500,
             confidence=0.995,
         )
         if H_raw is None or mask is None:
@@ -346,7 +388,7 @@ class FloorTracker:
                 return False, "cambio_escala_brusco", None, None, inliers, reproj_err_px
 
         # Amortiguar micro-vibración cuando la cámara está prácticamente quieta
-        if H_prev is not None and median_flow_px < 1.2:
+        if H_prev is not None and median_flow_px < 1.0:
             H_cand = normalize_homography_g2n(0.75 * H_norm + 0.25 * H_prev, ground_xy[inliers])
             if H_cand is not None:
                 uv_c, ok_c = project_ground_points_to_px(ground_xy[inliers], H_cand, K, D)
@@ -369,14 +411,21 @@ class FloorTracker:
     def _try_init(
         self,
         gray_clahe: np.ndarray,
+        gray_full: np.ndarray,
         semantic_mask: Optional[np.ndarray],
         K: np.ndarray,
         D: Optional[np.ndarray],
         now_s: float,
         reset_world: bool,
+        full_w: int,
+        full_h: int,
+        eff_scale: float,
+        precomputed_seed_mask: Optional[np.ndarray] = None,
     ) -> Optional[TrackingSnapshot]:
-        h, w = gray_clahe.shape[:2]
-        seed_mask, floor_ratio = self._build_floor_seed_mask(semantic_mask, w, h)
+        if precomputed_seed_mask is not None and precomputed_seed_mask.shape[:2] == (full_h, full_w):
+            seed_mask = precomputed_seed_mask
+        else:
+            seed_mask, _ = self._build_floor_seed_mask(semantic_mask, full_w, full_h)
         if seed_mask is None:
             return None
 
@@ -386,23 +435,34 @@ class FloorTracker:
             self.calibration.camera_roll_deg,
         )
         pts_px, g_xy = self._detect_ground_features(
-            gray_clahe, seed_mask, H_n2g_0, H_g2n_0, K, D, max_count=self.max_features
+            gray_clahe,
+            seed_mask,
+            H_n2g_0,
+            H_g2n_0,
+            K,
+            D,
+            max_count=self.max_features,
+            eff_scale=eff_scale,
         )
         if len(pts_px) < self.min_init_features:
             return None
 
         self._state = "TRACKING"
         self._prev_gray = gray_clahe
+        self._prev_scale = eff_scale
         self._active_px = pts_px.astype(np.float32)
         self._active_ground_xy = g_xy.astype(np.float64)
         self._H_g2n = H_g2n_0
         self._H_n2g = H_n2g_0
         self._lost_since_s = None
+        self._lost_frame_counter = 0
         self._keyframes.clear()
         self._next_kf_id = 0
 
         cam_xy, cam_h, fwd_xy, yaw_deg = estimate_camera_ground_pose(H_g2n_0, H_n2g_0)
-        self._add_keyframe(gray_clahe, seed_mask, H_g2n_0, H_n2g_0, K, D, now_s, cam_xy, yaw_deg)
+        self._add_keyframe(
+            gray_full, seed_mask, H_g2n_0, H_n2g_0, K, D, now_s, cam_xy, yaw_deg
+        )
 
         inlier_mask = np.ones(len(pts_px), dtype=bool)
         return TrackingSnapshot(
@@ -431,19 +491,27 @@ class FloorTracker:
     def _try_relocalize(
         self,
         gray_clahe: np.ndarray,
+        gray_full: np.ndarray,
         semantic_mask: Optional[np.ndarray],
         K: np.ndarray,
         D: Optional[np.ndarray],
         now_s: float,
+        full_w: int,
+        full_h: int,
+        eff_scale: float,
+        precomputed_seed_mask: Optional[np.ndarray] = None,
     ) -> Optional[TrackingSnapshot]:
-        if not self._keyframes or semantic_mask is None:
+        if not self._keyframes or (semantic_mask is None and precomputed_seed_mask is None):
             return None
-        h, w = gray_clahe.shape[:2]
-        seed_mask, _ = self._build_floor_seed_mask(semantic_mask, w, h)
+        if precomputed_seed_mask is not None and precomputed_seed_mask.shape[:2] == (full_h, full_w):
+            seed_mask = precomputed_seed_mask
+        else:
+            seed_mask, _ = self._build_floor_seed_mask(semantic_mask, full_w, full_h)
         if seed_mask is None:
             return None
 
-        kps, desc = self._orb.detectAndCompute(gray_clahe, seed_mask)
+        gray_reloc = self._clahe.apply(gray_full)
+        kps, desc = self._orb.detectAndCompute(gray_reloc, seed_mask)
         if desc is None or len(kps) < 18:
             return None
 
@@ -488,18 +556,27 @@ class FloorTracker:
                 continue
 
             pts_px, g_xy = self._detect_ground_features(
-                gray_clahe, seed_mask, H_n2g, H_g2n, K, D, max_count=self.max_features
+                gray_clahe,
+                seed_mask,
+                H_n2g,
+                H_g2n,
+                K,
+                D,
+                max_count=self.max_features,
+                eff_scale=eff_scale,
             )
             if len(pts_px) < self.min_init_features:
                 continue
 
             self._state = "TRACKING"
             self._prev_gray = gray_clahe
+            self._prev_scale = eff_scale
             self._active_px = pts_px.astype(np.float32)
             self._active_ground_xy = g_xy.astype(np.float64)
             self._H_g2n = H_g2n
             self._H_n2g = H_n2g
             self._lost_since_s = None
+            self._lost_frame_counter = 0
 
             cam_xy, cam_h, fwd_xy, yaw_deg = estimate_camera_ground_pose(H_g2n, H_n2g)
             num_inliers = int(np.count_nonzero(inliers))
@@ -528,11 +605,21 @@ class FloorTracker:
 
         return None
 
-    def _lost_snapshot(self, reason: str, gray_clahe: np.ndarray, now_s: float) -> TrackingSnapshot:
+    def _lost_snapshot(
+        self,
+        reason: str,
+        gray_clahe: np.ndarray,
+        now_s: float,
+        eff_scale: float = 1.0,
+    ) -> TrackingSnapshot:
         if self._state != "LOST":
             self._lost_since_s = float(now_s)
+            self._lost_frame_counter = 0
+        else:
+            self._lost_frame_counter += 1
         self._state = "LOST"
         self._prev_gray = gray_clahe
+        self._prev_scale = eff_scale
         self._active_px = np.empty((0, 2), dtype=np.float32)
         self._active_ground_xy = np.empty((0, 2), dtype=np.float64)
         return TrackingSnapshot(
@@ -566,10 +653,18 @@ class FloorTracker:
         now_s: float,
         semantic_mask_for_seed: Optional[np.ndarray] = None,
         warped_mask_for_filter: Optional[np.ndarray] = None,
+        seg_mask_for_filter: Optional[np.ndarray] = None,
+        H_now_to_seg_px: Optional[np.ndarray] = None,
+        precomputed_seed_mask: Optional[np.ndarray] = None,
     ) -> TrackingSnapshot:
         """Procesa un fotograma de cámara y devuelve el estado actualizado de anclaje al suelo."""
-        gray_clahe = self._preprocess(gray_or_bgr)
-        h, w = gray_clahe.shape[:2]
+        full_h, full_w = gray_or_bgr.shape[:2]
+        gray_full = (
+            cv2.cvtColor(gray_or_bgr, cv2.COLOR_BGR2GRAY)
+            if gray_or_bgr.ndim == 3
+            else gray_or_bgr
+        )
+        gray_clahe, eff_scale = self._preprocess(gray_full)
 
         # Contabilizar máscaras nuevas con suelo suficiente para reinicialización controlada
         if semantic_mask_for_seed is not None:
@@ -585,7 +680,19 @@ class FloorTracker:
                     self._consecutive_floor_masks = 0
 
         if self._state == "INIT":
-            snap = self._try_init(gray_clahe, semantic_mask_for_seed, K, D, now_s, reset_world=True)
+            snap = self._try_init(
+                gray_clahe,
+                gray_full,
+                semantic_mask_for_seed,
+                K,
+                D,
+                now_s,
+                reset_world=True,
+                full_w=full_w,
+                full_h=full_h,
+                eff_scale=eff_scale,
+                precomputed_seed_mask=precomputed_seed_mask,
+            )
             if snap is not None:
                 return snap
             return TrackingSnapshot(
@@ -612,52 +719,99 @@ class FloorTracker:
             )
 
         if self._state == "LOST":
-            reloc = self._try_relocalize(gray_clahe, semantic_mask_for_seed, K, D, now_s)
-            if reloc is not None:
-                return reloc
+            if self._lost_frame_counter % 2 == 0:
+                reloc = self._try_relocalize(
+                    gray_clahe,
+                    gray_full,
+                    semantic_mask_for_seed,
+                    K,
+                    D,
+                    now_s,
+                    full_w=full_w,
+                    full_h=full_h,
+                    eff_scale=eff_scale,
+                    precomputed_seed_mask=precomputed_seed_mask,
+                )
+                if reloc is not None:
+                    return reloc
             lost_elapsed = (float(now_s) - self._lost_since_s) if self._lost_since_s is not None else 0.0
-            if lost_elapsed >= self.reinit_timeout_s and self._consecutive_floor_masks >= 2:
-                reinit = self._try_init(gray_clahe, semantic_mask_for_seed, K, D, now_s, reset_world=True)
+            if lost_elapsed >= self.reinit_timeout_s and self._consecutive_floor_masks >= 1:
+                reinit = self._try_init(
+                    gray_clahe,
+                    gray_full,
+                    semantic_mask_for_seed,
+                    K,
+                    D,
+                    now_s,
+                    reset_world=True,
+                    full_w=full_w,
+                    full_h=full_h,
+                    eff_scale=eff_scale,
+                    precomputed_seed_mask=precomputed_seed_mask,
+                )
                 if reinit is not None:
                     return reinit
-            return self._lost_snapshot("esperando_relocalizacion", gray_clahe, now_s)
+            return self._lost_snapshot("esperando_relocalizacion", gray_clahe, now_s, eff_scale=eff_scale)
 
         # Estado TRACKING
-        if self._prev_gray is None or len(self._active_px) < self.min_inliers:
-            return self._lost_snapshot("sin_puntos_activos", gray_clahe, now_s)
+        if (
+            self._prev_gray is None
+            or self._prev_gray.shape != gray_clahe.shape
+            or len(self._active_px) < self.min_inliers
+        ):
+            return self._lost_snapshot("sin_puntos_activos", gray_clahe, now_s, eff_scale=eff_scale)
 
-        p0 = self._active_px.reshape(-1, 1, 2)
-        p1, st_f, _ = cv2.calcOpticalFlowPyrLK(self._prev_gray, gray_clahe, p0, None, **self._lk_params)
-        if p1 is None or st_f is None:
-            return self._lost_snapshot("fallo_flujo_optico", gray_clahe, now_s)
+        scale_f = np.float32(eff_scale)
+        inv_scale_f = np.float32(1.0 / max(1e-6, eff_scale))
+        p0_scaled = (self._active_px * scale_f).reshape(-1, 1, 2)
+        p1_scaled, st_f, _ = cv2.calcOpticalFlowPyrLK(self._prev_gray, gray_clahe, p0_scaled, None, **self._lk_params)
+        if p1_scaled is None or st_f is None:
+            return self._lost_snapshot("fallo_flujo_optico", gray_clahe, now_s, eff_scale=eff_scale)
 
-        p0_back, st_b, _ = cv2.calcOpticalFlowPyrLK(gray_clahe, self._prev_gray, p1, None, **self._lk_params)
-        if p0_back is None or st_b is None:
-            return self._lost_snapshot("fallo_flujo_inverso", gray_clahe, now_s)
+        p0_back_scaled, st_b, _ = cv2.calcOpticalFlowPyrLK(gray_clahe, self._prev_gray, p1_scaled, None, **self._lk_params)
+        if p0_back_scaled is None or st_b is None:
+            return self._lost_snapshot("fallo_flujo_inverso", gray_clahe, now_s, eff_scale=eff_scale)
 
-        p0_flat = p0.reshape(-1, 2)
-        p1_flat = p1.reshape(-1, 2)
-        fb_err = np.linalg.norm(p0_flat - p0_back.reshape(-1, 2), axis=1)
+        p0_flat = self._active_px
+        p1_flat = p1_scaled.reshape(-1, 2) * inv_scale_f
+        p0_back_flat = p0_back_scaled.reshape(-1, 2) * inv_scale_f
+        fb_err = np.linalg.norm(p0_flat - p0_back_flat, axis=1)
 
         in_bounds = (
             (p1_flat[:, 0] >= 4.0)
-            & (p1_flat[:, 0] < float(w - 4))
+            & (p1_flat[:, 0] < float(full_w - 4))
             & (p1_flat[:, 1] >= 4.0)
-            & (p1_flat[:, 1] < float(h - 4))
+            & (p1_flat[:, 1] < float(full_h - 4))
         )
-        good_lk = (st_f.ravel() == 1) & (st_b.ravel() == 1) & (fb_err <= 1.5) & in_bounds
+        max_fb_px = 1.8 if eff_scale < 0.99 else 1.5
+        good_lk = (st_f.ravel() == 1) & (st_b.ravel() == 1) & (fb_err <= max_fb_px) & in_bounds
 
-        if warped_mask_for_filter is not None and np.any(good_lk):
-            wm = warped_mask_for_filter
-            if wm.shape[0] == h and wm.shape[1] == w:
-                xs = np.clip(np.round(p1_flat[:, 0]).astype(np.int32), 0, w - 1)
-                ys = np.clip(np.round(p1_flat[:, 1]).astype(np.int32), 0, h - 1)
-                cls_vals = wm[ys, xs]
-                blocked_cls = (cls_vals == CLASS_WALL) | (cls_vals == CLASS_OBSTACLE) | (cls_vals == CLASS_PERSON)
+        if np.any(good_lk):
+            if seg_mask_for_filter is not None and H_now_to_seg_px is not None:
+                cls_vals = sample_mask_via_homography(seg_mask_for_filter, p1_flat, H_now_to_seg_px, outside_value=255)
+                blocked_cls = (
+                    (cls_vals == CLASS_WALL)
+                    | (cls_vals == CLASS_OBSTACLE)
+                    | (cls_vals == CLASS_PERSON)
+                    | (cls_vals == CLASS_UNKNOWN)
+                )
                 good_lk &= ~blocked_cls
+            elif warped_mask_for_filter is not None:
+                wm = warped_mask_for_filter
+                if wm.shape[0] == full_h and wm.shape[1] == full_w:
+                    xs = np.clip(np.round(p1_flat[:, 0]).astype(np.int32), 0, full_w - 1)
+                    ys = np.clip(np.round(p1_flat[:, 1]).astype(np.int32), 0, full_h - 1)
+                    cls_vals = wm[ys, xs]
+                    blocked_cls = (
+                        (cls_vals == CLASS_WALL)
+                        | (cls_vals == CLASS_OBSTACLE)
+                        | (cls_vals == CLASS_PERSON)
+                        | (cls_vals == CLASS_UNKNOWN)
+                    )
+                    good_lk &= ~blocked_cls
 
         if int(np.count_nonzero(good_lk)) < self.min_inliers:
-            return self._lost_snapshot("flujo_insuficiente", gray_clahe, now_s)
+            return self._lost_snapshot("flujo_insuficiente", gray_clahe, now_s, eff_scale=eff_scale)
 
         prev_kept = p0_flat[good_lk]
         curr_kept = p1_flat[good_lk]
@@ -675,7 +829,7 @@ class FloorTracker:
             median_flow_px=median_flow,
         )
         if not ok or H_g2n is None or H_n2g is None:
-            return self._lost_snapshot(reason, gray_clahe, now_s)
+            return self._lost_snapshot(reason, gray_clahe, now_s, eff_scale=eff_scale)
 
         active_px_in = curr_kept[inliers].astype(np.float32)
         active_g_in = g_kept[inliers].astype(np.float64)
@@ -686,9 +840,13 @@ class FloorTracker:
 
         # Reposición progresiva de características sobre suelo confirmado
         seed_mask = None
+        if precomputed_seed_mask is not None and precomputed_seed_mask.shape[:2] == (full_h, full_w):
+            seed_mask = precomputed_seed_mask
         seed_source = warped_mask_for_filter if warped_mask_for_filter is not None else semantic_mask_for_seed
-        if num_inliers < self.replenish_threshold and seed_source is not None:
-            seed_mask, _ = self._build_floor_seed_mask(seed_source, w, h)
+
+        if num_inliers < self.replenish_threshold and (seed_mask is not None or seed_source is not None):
+            if seed_mask is None and seed_source is not None:
+                seed_mask, _ = self._build_floor_seed_mask(seed_source, full_w, full_h)
             if seed_mask is not None:
                 need = self.max_features - num_inliers
                 new_px, new_g = self._detect_ground_features(
@@ -700,13 +858,14 @@ class FloorTracker:
                     D,
                     max_count=need,
                     existing_px=active_px_in,
+                    eff_scale=eff_scale,
                 )
                 if len(new_px) > 0:
                     active_px_in = np.vstack([active_px_in, new_px.astype(np.float32)])
                     active_g_in = np.vstack([active_g_in, new_g.astype(np.float64)])
 
         # Guardar keyframe si la cámara se desplazó o giró lo suficiente con buen seguimiento
-        if num_inliers >= 25 and inlier_ratio >= 0.55:
+        if num_inliers >= 22 and inlier_ratio >= 0.55:
             need_kf = len(self._keyframes) == 0
             if not need_kf:
                 last_kf = self._keyframes[-1]
@@ -716,16 +875,19 @@ class FloorTracker:
                 need_kf = dist_moved > 0.45 or dyaw > 20.0 or dt_kf > 2.5
             if need_kf:
                 if seed_mask is None and seed_source is not None:
-                    seed_mask, _ = self._build_floor_seed_mask(seed_source, w, h)
-                self._add_keyframe(gray_clahe, seed_mask, H_g2n, H_n2g, K, D, now_s, cam_xy, yaw_deg)
+                    seed_mask, _ = self._build_floor_seed_mask(seed_source, full_w, full_h)
+                self._add_keyframe(
+                    gray_full, seed_mask, H_g2n, H_n2g, K, D, now_s, cam_xy, yaw_deg
+                )
 
         self._prev_gray = gray_clahe
+        self._prev_scale = eff_scale
         self._active_px = active_px_in
         self._active_ground_xy = active_g_in
         self._H_g2n = H_g2n
         self._H_n2g = H_n2g
 
-        conf = min(1.0, (num_inliers / 50.0) * inlier_ratio)
+        conf = min(1.0, (num_inliers / 45.0) * inlier_ratio)
         return TrackingSnapshot(
             state="TRACKING",
             reason="ok",

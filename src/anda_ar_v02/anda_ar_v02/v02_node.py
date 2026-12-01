@@ -1,11 +1,13 @@
-"""Nodo ROS 2 principal de ANDA V0.2: anclaje visual sin ArUco con memoria espacial."""
+"""Nodo ROS 2 principal de ANDA V0.2.1: anclaje visual sin ArUco con pipeline desacoplado."""
 
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 import json
 import math
 import os
+import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -34,15 +36,19 @@ from anda_ar_v02.floor_tracker import FloorTracker, TrackingSnapshot
 from anda_ar_v02.ground_geometry import (
     HomographyHistory,
     InitialCalibration,
-    warp_mask_between_frames,
+    compute_frame_homography_px,
+    estimate_camera_ground_pose,
+    warp_binary_mask_between_frames,
 )
 from anda_ar_v02.v02_renderer import (
-    build_safe_render_mask,
+    build_perception_masks,
     compose_v02_debug_view_rgb,
     render_memory_map_bgr,
     render_tracking_debug_bgr,
     render_v02_augmented_frame,
 )
+
+_PARALLAX_ERODE_KERNEL = np.ones((3, 3), dtype=np.uint8)
 
 
 def _float_desc(description: str, min_val: float, max_val: float) -> ParameterDescriptor:
@@ -63,6 +69,23 @@ def _stamp_to_ns(stamp) -> int:
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
 
+def _angle_diff_deg(a: float, b: float) -> float:
+    return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+
+@dataclass
+class _SyncedPerceptionBundle:
+    raw_mask: np.ndarray
+    safe_seg_u8: np.ndarray
+    floor_seed_u8: Optional[np.ndarray]
+    H_g2n_seg: np.ndarray
+    H_n2g_seg: np.ndarray
+    cam_xy_seg: Optional[np.ndarray]
+    yaw_deg_seg: Optional[float]
+    stamp_ns: int
+    rx_mono: float
+
+
 class AndaV02Node(Node):
     """Integra seguimiento visual en suelo, memoria espacial, planificación adaptativa y render AR."""
 
@@ -79,6 +102,7 @@ class AndaV02Node(Node):
 
     def __init__(self) -> None:
         super().__init__("anda_v02")
+        cv2.setNumThreads(1)
 
         self.declare_parameter("image_topic", "/camera/image_raw")
         self.declare_parameter("camera_info_topic", "/camera/camera_info")
@@ -95,10 +119,11 @@ class AndaV02Node(Node):
         self.declare_parameter("cantidad", 6, _int_desc("Cantidad máxima de líneas", 1, 15))
         self.declare_parameter("adaptive_sizing", True)
 
-        self.declare_parameter("mask_timeout_ms", 1600.0, _float_desc("Vigencia máxima de percepción en ms", 250.0, 10000.0))
+        self.declare_parameter("mask_timeout_ms", 1200.0, _float_desc("Vigencia máxima de percepción en ms", 250.0, 10000.0))
         self.declare_parameter("min_floor_ratio", 0.06, _float_desc("Proporción mínima de suelo visible", 0.01, 0.50))
         self.declare_parameter("floor_erode_px", 4, _int_desc("Erosión de borde de suelo en px", 0, 20))
         self.declare_parameter("obstacle_dilate_px", 4, _int_desc("Dilatación de obstáculos en px", 0, 20))
+        self.declare_parameter("unknown_dilate_px", 2, _int_desc("Dilatación de región desconocida en px", 0, 12))
         self.declare_parameter("strict_mask_clip", True)
         self.declare_parameter("cell_ttl_s", 8.0, _float_desc("Caducidad de celdas sin observar en s", 1.0, 60.0))
 
@@ -107,8 +132,8 @@ class AndaV02Node(Node):
         self.declare_parameter("mirror", False)
         self.declare_parameter("show_hud", True)
         self.declare_parameter("z_near_m", 0.08, _float_desc("Plano cercano mínimo en m", 0.02, 0.5))
-        self.declare_parameter("subdivide_edges", 6, _int_desc("Subdivisiones por borde", 1, 24))
-        self.declare_parameter("debug_fps", 8.0, _float_desc("Frecuencia de debug_view", 1.0, 30.0))
+        self.declare_parameter("subdivide_edges", 4, _int_desc("Subdivisiones por borde", 1, 24))
+        self.declare_parameter("debug_fps", 6.0, _float_desc("Frecuencia de debug_view", 1.0, 30.0))
         self.declare_parameter("plan_map_size_px", 480, _int_desc("Tamaño del mapa superior en px", 320, 800))
 
         self.image_topic = str(self.get_parameter("image_topic").value)
@@ -121,7 +146,7 @@ class AndaV02Node(Node):
         self.tracker = FloorTracker()
         self.memory = FloorMemoryGrid()
         self.planner = AdaptiveLinePlanner()
-        self.homography_history = HomographyHistory(max_entries=90)
+        self.homography_history = HomographyHistory(max_entries=120)
 
         self.color_hex = "#28dc28"
         self.color_bgr = (40, 220, 40)
@@ -129,13 +154,20 @@ class AndaV02Node(Node):
         self.mirror = False
         self.show_hud = True
         self.z_near_m = 0.08
-        self.subdivide_edges = 6
-        self.mask_timeout_ms = 1600.0
+        self.subdivide_edges = 4
+        self.mask_timeout_ms = 1200.0
         self.min_floor_ratio = 0.06
         self.floor_erode_px = 4
         self.obstacle_dilate_px = 4
+        self.unknown_dilate_px = 2
         self.strict_mask_clip = True
         self.cell_ttl_s = 8.0
+
+        self._state_lock = threading.Lock()
+        self._mask_lock = threading.Lock()
+        self._mask_event = threading.Event()
+        self._stop_event = threading.Event()
+        self._pending_mask_item: Optional[Tuple[np.ndarray, int, float]] = None
 
         self._sync_params()
         self.add_on_set_parameters_callback(self._on_set_parameters)
@@ -145,24 +177,29 @@ class AndaV02Node(Node):
         self.process.cpu_percent(interval=None)
 
         self.K: Optional[np.ndarray] = None
+        self._K_inv: Optional[np.ndarray] = None
         self.D: Optional[np.ndarray] = None
         self._calib_key: Optional[Tuple[int, int, bytes, bytes]] = None
         self._frustum_bounds: Optional[Tuple[float, float, float, float]] = None
 
         self._latest_raw_mask: Optional[np.ndarray] = None
+        self._latest_raw_mask_stamp_ns: int = 0
         self._latest_raw_mask_rx_mono: Optional[float] = None
         self._latest_raw_mask_floor_ratio: float = 0.0
 
-        self._synced_mask: Optional[np.ndarray] = None
-        self._synced_mask_H_g2n: Optional[np.ndarray] = None
-        self._synced_mask_H_n2g: Optional[np.ndarray] = None
-        self._synced_mask_rx_mono: Optional[float] = None
-
-        self._latest_seg_msg: Optional[Image] = None
+        self._synced_bundle: Optional[_SyncedPerceptionBundle] = None
         self._last_valid_H_g2n: Optional[np.ndarray] = None
+        self._last_valid_H_n2g: Optional[np.ndarray] = None
+        self._last_median_flow_px: float = 0.0
         self._last_plan_cam_xy: Optional[np.ndarray] = None
         self._last_plan_yaw_deg: Optional[float] = None
         self._needs_plan_update: bool = False
+
+        self._ai_sync_hits: int = 0
+        self._ai_sync_misses: int = 0
+        self._last_tracker_ms: float = 0.0
+        self._last_render_ms: float = 0.0
+        self._last_mask_capture_age_ms: Optional[float] = None
 
         self._last_bgr: Optional[np.ndarray] = None
         self._last_snap: Optional[TrackingSnapshot] = None
@@ -174,9 +211,10 @@ class AndaV02Node(Node):
         self._last_process_ms: float = 0.0
         self._last_mask_age_ms: Optional[float] = None
         self._last_log_state: Optional[Tuple[str, str]] = None
+        self._latest_seg_msg: Optional[Image] = None
         self._frame_times: Deque[float] = deque(maxlen=30)
 
-        sensor_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
+        sensor_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         info_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         metrics_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 
@@ -194,8 +232,11 @@ class AndaV02Node(Node):
         self.reset_srv = self.create_service(Trigger, "/anda/reset_v02", self._on_reset)
         self.create_timer(1.0 / max(1.0, self.debug_fps), self._on_debug_timer)
 
+        self._perception_worker = threading.Thread(target=self._perception_worker_loop, daemon=True)
+        self._perception_worker.start()
+
         self.get_logger().info(
-            f"ANDA V0.2 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.1 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -215,6 +256,7 @@ class AndaV02Node(Node):
             "min_floor_ratio",
             "floor_erode_px",
             "obstacle_dilate_px",
+            "unknown_dilate_px",
             "strict_mask_clip",
             "cell_ttl_s",
             "color",
@@ -247,8 +289,8 @@ class AndaV02Node(Node):
         tgt_thick = float(cfg["grosor_cm"])
         p_cfg = PlannerConfig(
             target_length_m=tgt_len,
-            min_length_m=min(0.25, tgt_len),
-            max_length_m=max(1.10, tgt_len),
+            min_length_m=min(0.22, tgt_len),
+            max_length_m=max(1.15, tgt_len),
             target_thickness_cm=tgt_thick,
             min_thickness_cm=min(3.0, tgt_thick),
             max_thickness_cm=max(5.0, tgt_thick),
@@ -268,6 +310,7 @@ class AndaV02Node(Node):
         self.mask_timeout_ms = float(cfg["mask_timeout_ms"])
         self.floor_erode_px = int(cfg["floor_erode_px"])
         self.obstacle_dilate_px = int(cfg["obstacle_dilate_px"])
+        self.unknown_dilate_px = int(cfg["unknown_dilate_px"])
         self.strict_mask_clip = bool(cfg["strict_mask_clip"])
         self.cell_ttl_s = float(cfg["cell_ttl_s"])
         self._needs_plan_update = True
@@ -281,7 +324,8 @@ class AndaV02Node(Node):
                 )
         overrides = {p.name: p.value for p in params}
         try:
-            self._sync_params(overrides)
+            with self._state_lock:
+                self._sync_params(overrides)
         except ValueError as exc:
             return SetParametersResult(successful=False, reason=str(exc))
         return SetParametersResult(successful=True)
@@ -295,10 +339,17 @@ class AndaV02Node(Node):
         h = int(msg.height) if msg.height > 0 else 480
         key = (w, h, K.tobytes(), D.tobytes())
         if key != self._calib_key:
-            self._calib_key = key
-            self.K = K
-            self.D = D
-            self._frustum_bounds = compute_frustum_tangents(K, D, w, h)
+            try:
+                K_inv = np.linalg.inv(K)
+            except np.linalg.LinAlgError:
+                K_inv = None
+            frustum = compute_frustum_tangents(K, D, w, h)
+            with self._state_lock:
+                self._calib_key = key
+                self.K = K
+                self._K_inv = K_inv
+                self.D = D
+                self._frustum_bounds = frustum
 
     def _on_seg_image(self, msg: Image) -> None:
         self._latest_seg_msg = msg
@@ -311,68 +362,131 @@ class AndaV02Node(Node):
             return
 
         now_s = time.monotonic()
-        floor_ratio = float(np.count_nonzero(mask == CLASS_FLOOR)) / float(max(1, mask.size))
-        self._latest_raw_mask = mask
-        self._latest_raw_mask_rx_mono = now_s
-        self._latest_raw_mask_floor_ratio = floor_ratio
-
-        if self.K is None:
-            return
-
         stamp_ns = _stamp_to_ns(msg.header.stamp)
-        synced = self.homography_history.lookup(stamp_ns, max_diff_ms=100.0)
-        if synced is not None:
-            _, H_g2n_seg, H_n2g_seg = synced
-        else:
-            latest = self.homography_history.latest()
-            if (
-                latest is not None
-                and (now_s - latest[1]) * 1000.0 <= 250.0
-                and self._last_snap is not None
-                and self._last_snap.valid
-            ):
-                H_g2n_seg, H_n2g_seg = latest[2], latest[3]
-            else:
-                return
+        floor_ratio = float(np.count_nonzero(mask == CLASS_FLOOR)) / float(max(1, mask.size))
 
-        self.memory.update_from_semantic_mask(
-            mask,
-            H_g2n_seg,
-            self.K,
-            self.D,
-            now_s,
-            floor_erode_px=self.floor_erode_px,
-            obstacle_dilate_px=self.obstacle_dilate_px,
-        )
-        self.memory.decay(now_s, cell_ttl_s=self.cell_ttl_s)
-        self._synced_mask = mask
-        self._synced_mask_H_g2n = H_g2n_seg.copy()
-        self._synced_mask_H_n2g = H_n2g_seg.copy()
-        self._synced_mask_rx_mono = now_s
-        self._needs_plan_update = True
+        with self._state_lock:
+            self._latest_raw_mask = mask
+            self._latest_raw_mask_stamp_ns = stamp_ns
+            self._latest_raw_mask_rx_mono = now_s
+            self._latest_raw_mask_floor_ratio = floor_ratio
+
+        with self._mask_lock:
+            self._pending_mask_item = (mask, stamp_ns, now_s)
+            self._mask_event.set()
+
+    def _perception_worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if not self._mask_event.wait(timeout=0.2):
+                continue
+
+            with self._mask_lock:
+                item = self._pending_mask_item
+                self._pending_mask_item = None
+                self._mask_event.clear()
+
+            if item is None:
+                continue
+
+            mask, stamp_ns, rx_mono = item
+            with self._state_lock:
+                K = self.K
+                D = self.D
+                frustum = self._frustum_bounds
+                floor_erode = self.floor_erode_px
+                obs_dilate = self.obstacle_dilate_px
+                unk_dilate = self.unknown_dilate_px
+                cell_ttl = self.cell_ttl_s
+                snap = self._last_snap
+                median_flow = self._last_median_flow_px
+
+                if K is None:
+                    continue
+
+                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=120.0)
+                if synced is not None:
+                    _, H_g2n_seg, H_n2g_seg = synced
+                    self._ai_sync_hits += 1
+                else:
+                    self._ai_sync_misses += 1
+                    latest = self.homography_history.latest()
+                    if (
+                        latest is not None
+                        and (rx_mono - latest[1]) * 1000.0 <= 180.0
+                        and snap is not None
+                        and snap.valid
+                        and median_flow < 1.5
+                    ):
+                        H_g2n_seg, H_n2g_seg = latest[2], latest[3]
+                    else:
+                        continue
+
+            safe_floor_bool, blocked_bool, safe_seg_u8 = build_perception_masks(
+                mask,
+                floor_erode_px=floor_erode,
+                obstacle_dilate_px=obs_dilate,
+                unknown_dilate_px=unk_dilate,
+            )
+            floor_seed_u8 = np.where(safe_floor_bool, np.uint8(255), np.uint8(0))
+
+            with self._state_lock:
+                # Validar que no hubo reset mientras procesábamos máscaras
+                if self.K is None:
+                    continue
+                self.memory.update_from_semantic_mask(
+                    mask,
+                    H_g2n_seg,
+                    K,
+                    D,
+                    rx_mono,
+                    floor_erode_px=floor_erode,
+                    obstacle_dilate_px=obs_dilate,
+                    safe_floor_img=safe_floor_bool,
+                    blocked_img=blocked_bool,
+                    frustum_bounds=frustum,
+                )
+                self.memory.decay(rx_mono, cell_ttl_s=cell_ttl)
+                cam_xy_seg, _, _, yaw_seg = estimate_camera_ground_pose(H_g2n_seg, H_n2g_seg)
+                self._synced_bundle = _SyncedPerceptionBundle(
+                    raw_mask=mask,
+                    safe_seg_u8=safe_seg_u8,
+                    floor_seed_u8=floor_seed_u8,
+                    H_g2n_seg=H_g2n_seg.copy(),
+                    H_n2g_seg=H_n2g_seg.copy(),
+                    cam_xy_seg=cam_xy_seg,
+                    yaw_deg_seg=yaw_seg,
+                    stamp_ns=stamp_ns,
+                    rx_mono=rx_mono,
+                )
+                self._needs_plan_update = True
 
     def _on_reset(self, _req: Trigger.Request, resp: Trigger.Response) -> Trigger.Response:
         self._reset_all()
         resp.success = True
-        resp.message = "ANDA V0.2 reiniciado."
-        self.get_logger().info("ANDA V0.2 reiniciado por servicio.")
+        resp.message = "ANDA V0.2.1 reiniciado."
+        self.get_logger().info("ANDA V0.2.1 reiniciado por servicio.")
         return resp
 
     def _reset_all(self) -> None:
-        self.tracker.reset()
-        self.memory.reset()
-        self.planner.reset()
-        self.homography_history.clear()
-        self._synced_mask = None
-        self._synced_mask_H_g2n = None
-        self._synced_mask_H_n2g = None
-        self._synced_mask_rx_mono = None
-        self._last_valid_H_g2n = None
-        self._last_plan_cam_xy = None
-        self._last_plan_yaw_deg = None
-        self._needs_plan_update = False
-        self._last_lines = []
-        self._last_safe_render_mask = None
+        with self._mask_lock:
+            self._pending_mask_item = None
+        with self._state_lock:
+            self.tracker.reset()
+            self.memory.reset()
+            self.planner.reset()
+            self.homography_history.clear()
+            self._synced_bundle = None
+            self._last_valid_H_g2n = None
+            self._last_valid_H_n2g = None
+            self._last_median_flow_px = 0.0
+            self._last_plan_cam_xy = None
+            self._last_plan_yaw_deg = None
+            self._needs_plan_update = False
+            self._last_lines = []
+            self._last_safe_render_mask = None
+            self._last_snap = None
+            self._ai_sync_hits = 0
+            self._ai_sync_misses = 0
 
     def _on_image(self, msg: Image) -> None:
         t0 = time.perf_counter()
@@ -389,64 +503,88 @@ class AndaV02Node(Node):
         h, w = bgr.shape[:2]
         self._last_bgr = bgr
 
-        if self.K is None or float(self.K[0, 0]) <= 0.0:
+        with self._state_lock:
+            K = self.K
+            K_inv = self._K_inv
+            D = self.D
+            frustum = self._frustum_bounds
+            raw_mask = self._latest_raw_mask
+            raw_mask_rx_mono = self._latest_raw_mask_rx_mono
+            raw_mask_stamp_ns = self._latest_raw_mask_stamp_ns
+            bundle = self._synced_bundle
+            prev_H_g2n = self._last_valid_H_g2n
+
+        if K is None or float(K[0, 0]) <= 0.0:
             self._last_status_code = "uncalibrated"
             self._last_status_detail = "sin_calibracion"
             self._last_lines = []
             self._last_snap = None
+            self._last_tracker_ms = 0.0
+            self._last_render_ms = 0.0
             self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
             return
 
-        if self._frustum_bounds is None:
-            self._frustum_bounds = compute_frustum_tangents(self.K, self.D, w, h)
+        if frustum is None:
+            frustum = compute_frustum_tangents(K, D, w, h)
+            with self._state_lock:
+                self._frustum_bounds = frustum
 
         mask_age_ms = (
-            (now_s - self._latest_raw_mask_rx_mono) * 1000.0
-            if self._latest_raw_mask_rx_mono is not None
+            (now_s - raw_mask_rx_mono) * 1000.0
+            if raw_mask_rx_mono is not None
             else None
         )
+        capture_age_ms: Optional[float] = None
+        if stamp_ns > 0 and raw_mask_stamp_ns > 0 and stamp_ns >= raw_mask_stamp_ns:
+            capture_age_ms = float(stamp_ns - raw_mask_stamp_ns) * 1e-6
+
         self._last_mask_age_ms = mask_age_ms
+        self._last_mask_capture_age_ms = capture_age_ms
 
         perception_ok = (
-            self._latest_raw_mask is not None
+            raw_mask is not None
             and mask_age_ms is not None
             and mask_age_ms <= self.mask_timeout_ms
+            and (capture_age_ms is None or capture_age_ms <= self.mask_timeout_ms + 300.0)
         )
         if not perception_ok:
-            reason = "esperando_segformer" if self._latest_raw_mask is None else "percepcion_caducada"
-            self._last_status_code = "waiting_perception" if self._latest_raw_mask is None else "perception_timeout"
+            reason = "esperando_segformer" if raw_mask is None else "percepcion_caducada"
+            self._last_status_code = "waiting_perception" if raw_mask is None else "perception_timeout"
             self._last_status_detail = reason
             self._last_lines = []
             self._last_snap = None
+            self._last_tracker_ms = 0.0
+            self._last_render_ms = 0.0
             self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
             return
 
-        # Warpear máscara semántica previa al frame anterior para filtrar obstáculos en flujo óptico
-        warped_filter_mask = None
-        if (
-            self._synced_mask is not None
-            and self._synced_mask_H_n2g is not None
-            and self._last_valid_H_g2n is not None
-        ):
-            warped_filter_mask, _ = warp_mask_between_frames(
-                self._synced_mask,
-                self._last_valid_H_g2n,
-                self._synced_mask_H_n2g,
-                self.K,
-                w,
-                h,
+        H_prev_to_seg_px = None
+        if bundle is not None and prev_H_g2n is not None:
+            H_prev_to_seg_px = compute_frame_homography_px(
+                bundle.H_g2n_seg,
+                self._last_valid_H_n2g if self._last_valid_H_n2g is not None else np.linalg.inv(prev_H_g2n),
+                K,
+                K_inv=K_inv,
             )
 
+        t_trk0 = time.perf_counter()
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        aligned_seed_mask = (
+            self._last_safe_render_mask
+            if (prev_H_g2n is not None and self._last_safe_render_mask is not None)
+            else None
+        )
         snap = self.tracker.process_frame(
             gray,
-            self.K,
-            self.D,
+            K,
+            D,
             now_s,
-            semantic_mask_for_seed=self._latest_raw_mask,
-            warped_mask_for_filter=warped_filter_mask,
+            semantic_mask_for_seed=raw_mask,
+            seg_mask_for_filter=bundle.raw_mask if bundle is not None else None,
+            H_now_to_seg_px=H_prev_to_seg_px,
+            precomputed_seed_mask=aligned_seed_mask,
         )
-        self._last_snap = snap
+        self._last_tracker_ms = (time.perf_counter() - t_trk0) * 1000.0
 
         lines: List[AnchoredLine] = []
         safe_render_mask: Optional[np.ndarray] = None
@@ -454,78 +592,111 @@ class AndaV02Node(Node):
         status_detail = snap.reason
 
         if not snap.valid or snap.H_g2n is None or snap.H_n2g is None or snap.cam_xy is None or snap.fwd_xy is None:
-            self._last_valid_H_g2n = None
+            with self._state_lock:
+                self._last_valid_H_g2n = None
+                self._last_valid_H_n2g = None
+                self._last_snap = snap
             status_code = "init" if snap.state == "INIT" else "lost"
             status_detail = snap.reason
         else:
-            self._last_valid_H_g2n = snap.H_g2n.copy()
-            self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
+            with self._state_lock:
+                self._last_valid_H_g2n = snap.H_g2n.copy()
+                self._last_valid_H_n2g = snap.H_n2g.copy()
+                self._last_median_flow_px = snap.median_flow_px
+                self._last_snap = snap
+                self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
 
-            if snap.reset_world:
-                self.memory.reset()
-                self.planner.reset()
-                self._synced_mask = None
-                self._synced_mask_H_g2n = None
-                self._synced_mask_H_n2g = None
-                self._last_plan_cam_xy = None
-                self._last_plan_yaw_deg = None
-                self._needs_plan_update = True
-
-            if (snap.reset_world or snap.state == "RELOCALIZED" or self._synced_mask is None) and self._latest_raw_mask is not None:
-                if mask_age_ms is not None and mask_age_ms <= 450.0:
-                    self.memory.update_from_semantic_mask(
-                        self._latest_raw_mask,
-                        snap.H_g2n,
-                        self.K,
-                        self.D,
-                        now_s,
-                        floor_erode_px=self.floor_erode_px,
-                        obstacle_dilate_px=self.obstacle_dilate_px,
-                    )
-                    self._synced_mask = self._latest_raw_mask
-                    self._synced_mask_H_g2n = snap.H_g2n.copy()
-                    self._synced_mask_H_n2g = snap.H_n2g.copy()
-                    self._synced_mask_rx_mono = self._latest_raw_mask_rx_mono
+                if snap.reset_world:
+                    self.memory.reset()
+                    self.planner.reset()
+                    self._synced_bundle = None
+                    bundle = None
+                    self._last_plan_cam_xy = None
+                    self._last_plan_yaw_deg = None
                     self._needs_plan_update = True
 
-            moved_enough = self._last_plan_cam_xy is None or (
-                float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.10
-            )
-            rotated_enough = self._last_plan_yaw_deg is None or (
-                abs(((snap.yaw_deg or 0.0) - self._last_plan_yaw_deg + 180.0) % 360.0 - 180.0) >= 8.0
-            )
-            do_structure = self._needs_plan_update or moved_enough or rotated_enough
+                if (snap.reset_world or snap.state == "RELOCALIZED" or bundle is None) and raw_mask is not None:
+                    if mask_age_ms is not None and mask_age_ms <= 500.0:
+                        safe_floor_b, blocked_b, safe_seg_u8 = build_perception_masks(
+                            raw_mask,
+                            floor_erode_px=self.floor_erode_px,
+                            obstacle_dilate_px=self.obstacle_dilate_px,
+                            unknown_dilate_px=self.unknown_dilate_px,
+                        )
+                        floor_seed_u8 = np.where(safe_floor_b, np.uint8(255), np.uint8(0))
+                        self.memory.update_from_semantic_mask(
+                            raw_mask,
+                            snap.H_g2n,
+                            K,
+                            D,
+                            now_s,
+                            floor_erode_px=self.floor_erode_px,
+                            obstacle_dilate_px=self.obstacle_dilate_px,
+                            safe_floor_img=safe_floor_b,
+                            blocked_img=blocked_b,
+                            frustum_bounds=frustum,
+                        )
+                        bundle = _SyncedPerceptionBundle(
+                            raw_mask=raw_mask,
+                            safe_seg_u8=safe_seg_u8,
+                            floor_seed_u8=floor_seed_u8,
+                            H_g2n_seg=snap.H_g2n.copy(),
+                            H_n2g_seg=snap.H_n2g.copy(),
+                            cam_xy_seg=snap.cam_xy.copy(),
+                            yaw_deg_seg=snap.yaw_deg,
+                            stamp_ns=raw_mask_stamp_ns,
+                            rx_mono=raw_mask_rx_mono if raw_mask_rx_mono is not None else now_s,
+                        )
+                        self._synced_bundle = bundle
+                        self._needs_plan_update = True
 
-            if do_structure:
-                self.memory.maybe_recenter(snap.cam_xy)
-                self._last_plan_cam_xy = snap.cam_xy.copy()
-                self._last_plan_yaw_deg = snap.yaw_deg
-                self._needs_plan_update = False
+                moved_enough = self._last_plan_cam_xy is None or (
+                    float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.06
+                )
+                rotated_enough = self._last_plan_yaw_deg is None or (
+                    _angle_diff_deg(snap.yaw_deg or 0.0, self._last_plan_yaw_deg) >= 5.0
+                )
+                do_structure = self._needs_plan_update or moved_enough or rotated_enough or self.planner.has_pending_heading
 
-            lines = self.planner.update(
-                snap.cam_xy,
-                snap.fwd_xy,
-                self.memory,
-                now_s,
-                structure_update=do_structure,
-            )
+                if do_structure:
+                    self.memory.maybe_recenter(snap.cam_xy)
+                    self._last_plan_cam_xy = snap.cam_xy.copy()
+                    self._last_plan_yaw_deg = snap.yaw_deg
+                    self._needs_plan_update = False
 
-            if self._synced_mask is not None and self._synced_mask_H_n2g is not None:
-                warped_now, warped_fov = warp_mask_between_frames(
-                    self._synced_mask,
+                lines = self.planner.update(
+                    snap.cam_xy,
+                    snap.fwd_xy,
+                    self.memory,
+                    now_s,
+                    structure_update=do_structure,
+                )
+
+            if bundle is not None:
+                safe_render_u8 = warp_binary_mask_between_frames(
+                    bundle.safe_seg_u8,
                     snap.H_g2n,
-                    self._synced_mask_H_n2g,
-                    self.K,
+                    bundle.H_n2g_seg,
+                    K,
                     w,
                     h,
+                    K_inv=K_inv,
+                    border_value=0 if self.strict_mask_clip else 255,
                 )
-                safe_render_mask = build_safe_render_mask(
-                    warped_now,
-                    warped_fov,
-                    floor_erode_px=self.floor_erode_px,
-                    obstacle_dilate_px=self.obstacle_dilate_px,
-                    strict_mask_clip=self.strict_mask_clip,
-                )
+                # Protección adicional contra paralaje durante giros o desplazamientos rápidos entre inferencias
+                if bundle.cam_xy_seg is not None and bundle.yaw_deg_seg is not None and snap.yaw_deg is not None:
+                    d_pos = float(np.linalg.norm(snap.cam_xy - bundle.cam_xy_seg))
+                    d_yaw = _angle_diff_deg(snap.yaw_deg, bundle.yaw_deg_seg)
+                    if d_pos > 0.30 or d_yaw > 16.0:
+                        safe_render_u8 = cv2.erode(
+                            safe_render_u8,
+                            _PARALLAX_ERODE_KERNEL,
+                            borderType=cv2.BORDER_CONSTANT,
+                            borderValue=0,
+                        )
+                safe_render_mask = safe_render_u8
+                if int(cv2.countNonZero(safe_render_u8)) < int(0.01 * w * h):
+                    lines = []
 
             if lines:
                 status_code = "active"
@@ -563,14 +734,20 @@ class AndaV02Node(Node):
         stamp_s: float,
         t0: float,
     ) -> None:
-        summ = self.memory.summary()
+        with self._state_lock:
+            summ = self.memory.summary()
+            K = self.K
+            D = self.D
+            frustum = self._frustum_bounds
+
+        t_ren0 = time.perf_counter()
         aug_bgr, visible_count = render_v02_augmented_frame(
             bgr=bgr,
             lines=lines,
             tracking_valid=tracking_valid,
             H_g2n=H_g2n,
-            K=self.K,
-            D=self.D,
+            K=K,
+            D=D,
             safe_render_mask=safe_render_mask,
             color_bgr=self.color_bgr,
             opacity=self.opacity,
@@ -578,7 +755,7 @@ class AndaV02Node(Node):
             show_hud=self.show_hud,
             z_near=self.z_near_m,
             samples_per_edge=self.subdivide_edges,
-            frustum_bounds=self._frustum_bounds,
+            frustum_bounds=frustum,
             status_code=self._last_status_code,
             status_detail=self._last_status_detail,
             tracking_snap=self._last_snap,
@@ -586,6 +763,8 @@ class AndaV02Node(Node):
         )
 
         aug_rgb = cv2.cvtColor(aug_bgr, cv2.COLOR_BGR2RGB)
+        self._last_render_ms = (time.perf_counter() - t_ren0) * 1000.0
+
         out_msg = self.bridge.cv2_to_imgmsg(aug_rgb, encoding="rgb8")
         out_msg.header = img_msg.header
         self.aug_pub.publish(out_msg)
@@ -607,11 +786,11 @@ class AndaV02Node(Node):
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.1 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.1 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -632,7 +811,7 @@ class AndaV02Node(Node):
         )
 
         payload = {
-            "version": "0.2",
+            "version": "0.2.1",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",
@@ -649,10 +828,19 @@ class AndaV02Node(Node):
             "avg_thickness_cm": round(avg_thick_cm, 2),
             "mirror": self.mirror,
             "mask_age_ms": round(self._last_mask_age_ms, 1) if self._last_mask_age_ms is not None else None,
+            "mask_capture_age_ms": (
+                round(self._last_mask_capture_age_ms, 1)
+                if self._last_mask_capture_age_ms is not None
+                else None
+            ),
             "floor_ratio": round(self._latest_raw_mask_floor_ratio, 3),
             "memory": summ,
             "fps": round(fps, 2),
             "process_ms": round(self._last_process_ms, 2),
+            "tracker_ms": round(self._last_tracker_ms, 2),
+            "render_ms": round(self._last_render_ms, 2),
+            "ai_sync_hits": self._ai_sync_hits,
+            "ai_sync_misses": self._ai_sync_misses,
             "cpu_pct": round(cpu_pct, 1),
             "rss_mb": round(rss_mb, 2),
             "stamp_sec": round(stamp_s, 6),
@@ -669,7 +857,10 @@ class AndaV02Node(Node):
             return
 
         now_ros = self.get_clock().now().to_msg()
-        snap = self._last_snap
+        with self._state_lock:
+            snap = self._last_snap
+            lines_copy = list(self._last_lines)
+            summ = self.memory.summary()
 
         trk_bgr = None
         if (need_debug or need_trk) and self._last_bgr is not None:
@@ -683,15 +874,16 @@ class AndaV02Node(Node):
         map_bgr = None
         if need_debug or need_map:
             status_txt = f"{self._last_status_code} ({self._last_status_detail})"
-            map_bgr = render_memory_map_bgr(
-                memory=self.memory,
-                lines=self._last_lines,
-                cam_xy=snap.cam_xy if (snap is not None and snap.valid) else None,
-                fwd_xy=snap.fwd_xy if (snap is not None and snap.valid) else None,
-                tracking_valid=bool(snap is not None and snap.valid),
-                status_text=status_txt,
-                map_size_px=self.plan_map_size_px,
-            )
+            with self._state_lock:
+                map_bgr = render_memory_map_bgr(
+                    memory=self.memory,
+                    lines=lines_copy,
+                    cam_xy=snap.cam_xy if (snap is not None and snap.valid) else None,
+                    fwd_xy=snap.fwd_xy if (snap is not None and snap.valid) else None,
+                    tracking_valid=bool(snap is not None and snap.valid),
+                    status_text=status_txt,
+                    map_size_px=self.plan_map_size_px,
+                )
             if need_map:
                 map_rgb = cv2.cvtColor(map_bgr, cv2.COLOR_BGR2RGB)
                 m_msg = self.bridge.cv2_to_imgmsg(map_rgb, encoding="rgb8")
@@ -706,24 +898,30 @@ class AndaV02Node(Node):
                 except Exception:
                     seg_bgr = None
 
-            summ = self.memory.summary()
             age_txt = f"{self._last_mask_age_ms:.0f} ms" if self._last_mask_age_ms is not None else "--"
-            avg_l = float(np.mean([ln.length_m for ln in self._last_lines])) if self._last_lines else 0.0
-            avg_t = float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines])) if self._last_lines else 0.0
+            avg_l = float(np.mean([ln.length_m for ln in lines_copy])) if lines_copy else 0.0
+            avg_t = float(np.mean([ln.thickness_m * 100.0 for ln in lines_copy])) if lines_copy else 0.0
             telemetry = [
                 (f"Estado: {self._last_status_code} ({self._last_status_detail})", (90, 240, 90) if self._last_status_code == "active" else (90, 210, 250)),
                 (f"Tracker: {snap.state if snap else 'INIT'} | Inliers: {snap.num_inliers if snap else 0}/{snap.num_tracked if snap else 0}", (230, 230, 230)),
                 (f"Err reproy: {snap.reproj_err_px:.2f} px | Keyframes: {snap.keyframe_count}" if snap else "Err reproy: --", (220, 220, 220)),
-                (f"Lineas: {self._last_visible_count}/{len(self._last_lines)} | L~{avg_l:.2f}m | e~{avg_t:.1f}cm", (180, 255, 180)),
+                (f"Lineas: {self._last_visible_count}/{len(lines_copy)} | L~{avg_l:.2f}m | e~{avg_t:.1f}cm", (180, 255, 180)),
                 (f"Memoria: {summ['free_area_m2']:.2f} m2 libres | Bloq: {summ['blocked_cells']}c", (195, 235, 195)),
                 (f"Edad IA: {age_txt} | Suelo frame: {self._latest_raw_mask_floor_ratio*100:.0f}%", (185, 215, 235)),
-                (f"Proceso V0.2: {self._last_process_ms:.1f} ms | Espejo: {'ON' if self.mirror else 'OFF'}", (220, 220, 220)),
+                (f"Proceso V0.2.1: {self._last_process_ms:.1f} ms | Espejo: {'ON' if self.mirror else 'OFF'}", (220, 220, 220)),
                 (f"Calib init: h={self.tracker.calibration.camera_height_m:.2f}m pitch={self.tracker.calibration.camera_pitch_deg:.0f}deg", (200, 200, 200)),
             ]
             dbg_rgb = compose_v02_debug_view_rgb(seg_bgr, trk_bgr, map_bgr, telemetry)
             dbg_msg = self.bridge.cv2_to_imgmsg(dbg_rgb, encoding="rgb8")
             dbg_msg.header.stamp = now_ros
             self.debug_view_pub.publish(dbg_msg)
+
+    def destroy_node(self) -> bool:
+        self._stop_event.set()
+        self._mask_event.set()
+        if self._perception_worker.is_alive():
+            self._perception_worker.join(timeout=2.0)
+        return super().destroy_node()
 
 
 def main(args=None) -> None:
