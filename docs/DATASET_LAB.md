@@ -41,7 +41,8 @@ carga detectada durante un intervalo de muestreo. El campo
 `cpu_pressure_observed_ge_20_pct` señala al menos una muestra con PSI CPU
 `some avg10` de 20% o más. Son señales de contexto. Un proceso breve o
 ejecutado con otra identidad puede quedar fuera de la muestra. Para medir
-rendimiento, repite sin `--video` y compara los registros de carga. En
+rendimiento, repite sin `--video` y compara los registros de carga.
+Usa `--launch-arg` para repetir con parámetros explícitos de inicialización. En
 Podman, la reproducción usa red aislada y un contenedor desechable.
 
 ## Importar clips propios
@@ -87,12 +88,13 @@ cadencia y sus campos ausentes marcados.
 ./scripts/anda replay import .dataset-lab/input/rgbd .dataset-lab/bags/rgbd \
   --format indexed --intrinsics 535.4 539.2 320.1 247.6 --depth-scale 5000 \
   --seconds 12 --fps 10
-./scripts/anda replay play .dataset-lab/bags/rgbd \
+./scripts/replay-lab play .dataset-lab/bags/rgbd \
   --depth-topic /anda/replay/depth --pose-topic /anda/replay/pose --imu-topic /anda/replay/imu
 ```
 
-Selecciona solo tópicos presentes en el bag al usar `play`. El comando
-espera suscriptores de imagen e intrínsecos en el mismo dominio ROS.
+El ejemplo de `play` usa ROS 2 Jazzy nativo con el workspace cargado.
+Inicia primero el consumidor de RGB e intrínsecos en el mismo dominio ROS
+y selecciona solo tópicos presentes en el bag.
 La profundidad debe estar registrada en el plano de imagen RGB como
 PNG de 16 bits con Z en unidades del sensor y cero para faltantes.
 Al importar se convierte a `32FC1` en metros con NaN para los faltantes.

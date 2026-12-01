@@ -155,6 +155,8 @@ def run_case(name, case, args):
                "--profiles", *args.profiles, "--rate", str(args.rate), "--reference-geometry"]
     if args.video:
         command.append("--video")
+    for override in args.launch_arg:
+        command.extend(["--launch-arg", override])
     if (ROOT / result).exists():
         raise ValueError(f"El resultado ya existe: {result}.")
     measured(command, ROOT / result / "host_load.json")
@@ -220,6 +222,7 @@ def main():
     run.add_argument("--profiles", nargs="+", default=["pc", "pi4", "quality"], choices=["pc", "pi4", "quality"])
     run.add_argument("--rate", type=float, default=1.0)
     run.add_argument("--video", action="store_true")
+    run.add_argument("--launch-arg", action="append", default=[], metavar="NOMBRE:=VALOR")
     summary = commands.add_parser("summarize")
     summary.add_argument("--label", required=True)
     summary.add_argument("--out", required=True, type=Path, help="ruta base para JSON y CSV")
