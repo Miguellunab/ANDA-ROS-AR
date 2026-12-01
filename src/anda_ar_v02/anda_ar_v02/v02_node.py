@@ -1,0 +1,743 @@
+"""Nodo ROS 2 principal de ANDA V0.2: anclaje visual sin ArUco con memoria espacial."""
+
+from __future__ import annotations
+
+from collections import deque
+import json
+import math
+import os
+import time
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+import cv2
+from cv_bridge import CvBridge
+import numpy as np
+import psutil
+from rcl_interfaces.msg import (
+    FloatingPointRange,
+    IntegerRange,
+    ParameterDescriptor,
+    SetParametersResult,
+)
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+from anda_ar_lines.proyeccion_ar import compute_frustum_tangents, parse_hex_color_bgr
+from anda_ar_perception.taxonomy import CLASS_FLOOR
+from anda_ar_v02.adaptive_planner import AdaptiveLinePlanner, AnchoredLine, PlannerConfig
+from anda_ar_v02.floor_memory import FloorMemoryGrid
+from anda_ar_v02.floor_tracker import FloorTracker, TrackingSnapshot
+from anda_ar_v02.ground_geometry import (
+    HomographyHistory,
+    InitialCalibration,
+    warp_mask_between_frames,
+)
+from anda_ar_v02.v02_renderer import (
+    build_safe_render_mask,
+    compose_v02_debug_view_rgb,
+    render_memory_map_bgr,
+    render_tracking_debug_bgr,
+    render_v02_augmented_frame,
+)
+
+
+def _float_desc(description: str, min_val: float, max_val: float) -> ParameterDescriptor:
+    return ParameterDescriptor(
+        description=description,
+        floating_point_range=[FloatingPointRange(from_value=float(min_val), to_value=float(max_val))],
+    )
+
+
+def _int_desc(description: str, min_val: int, max_val: int) -> ParameterDescriptor:
+    return ParameterDescriptor(
+        description=description,
+        integer_range=[IntegerRange(from_value=int(min_val), to_value=int(max_val), step=1)],
+    )
+
+
+def _stamp_to_ns(stamp) -> int:
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+class AndaV02Node(Node):
+    """Integra seguimiento visual en suelo, memoria espacial, planificación adaptativa y render AR."""
+
+    _STATIC_PARAMS = frozenset(
+        {
+            "image_topic",
+            "camera_info_topic",
+            "semantic_mask_topic",
+            "segmentation_image_topic",
+            "debug_fps",
+            "plan_map_size_px",
+        }
+    )
+
+    def __init__(self) -> None:
+        super().__init__("anda_v02")
+
+        self.declare_parameter("image_topic", "/camera/image_raw")
+        self.declare_parameter("camera_info_topic", "/camera/camera_info")
+        self.declare_parameter("semantic_mask_topic", "/anda/semantic_mask")
+        self.declare_parameter("segmentation_image_topic", "/anda/image_segmentation")
+
+        self.declare_parameter("camera_height_m", 1.20, _float_desc("Altura estimada de la cámara en m", 0.25, 3.0))
+        self.declare_parameter("camera_pitch_deg", 30.0, _float_desc("Inclinación hacia abajo en grados", 5.0, 85.0))
+        self.declare_parameter("camera_roll_deg", 0.0, _float_desc("Alabeo inicial en grados", -45.0, 45.0))
+
+        self.declare_parameter("longitud_m", 0.80, _float_desc("Longitud transversal objetivo en m", 0.25, 2.5))
+        self.declare_parameter("grosor_cm", 4.0, _float_desc("Grosor objetivo en cm", 2.0, 10.0))
+        self.declare_parameter("separacion_m", 0.60, _float_desc("Separación longitudinal en m", 0.25, 1.5))
+        self.declare_parameter("cantidad", 6, _int_desc("Cantidad máxima de líneas", 1, 15))
+        self.declare_parameter("adaptive_sizing", True)
+
+        self.declare_parameter("mask_timeout_ms", 1600.0, _float_desc("Vigencia máxima de percepción en ms", 250.0, 10000.0))
+        self.declare_parameter("min_floor_ratio", 0.06, _float_desc("Proporción mínima de suelo visible", 0.01, 0.50))
+        self.declare_parameter("floor_erode_px", 4, _int_desc("Erosión de borde de suelo en px", 0, 20))
+        self.declare_parameter("obstacle_dilate_px", 4, _int_desc("Dilatación de obstáculos en px", 0, 20))
+        self.declare_parameter("strict_mask_clip", True)
+        self.declare_parameter("cell_ttl_s", 8.0, _float_desc("Caducidad de celdas sin observar en s", 1.0, 60.0))
+
+        self.declare_parameter("color", "#28dc28")
+        self.declare_parameter("opacidad_pct", 72.0, _float_desc("Opacidad de líneas en %", 0.0, 100.0))
+        self.declare_parameter("mirror", False)
+        self.declare_parameter("show_hud", True)
+        self.declare_parameter("z_near_m", 0.08, _float_desc("Plano cercano mínimo en m", 0.02, 0.5))
+        self.declare_parameter("subdivide_edges", 6, _int_desc("Subdivisiones por borde", 1, 24))
+        self.declare_parameter("debug_fps", 8.0, _float_desc("Frecuencia de debug_view", 1.0, 30.0))
+        self.declare_parameter("plan_map_size_px", 480, _int_desc("Tamaño del mapa superior en px", 320, 800))
+
+        self.image_topic = str(self.get_parameter("image_topic").value)
+        self.camera_info_topic = str(self.get_parameter("camera_info_topic").value)
+        self.semantic_mask_topic = str(self.get_parameter("semantic_mask_topic").value)
+        self.segmentation_image_topic = str(self.get_parameter("segmentation_image_topic").value)
+        self.debug_fps = float(self.get_parameter("debug_fps").value)
+        self.plan_map_size_px = int(self.get_parameter("plan_map_size_px").value)
+
+        self.tracker = FloorTracker()
+        self.memory = FloorMemoryGrid()
+        self.planner = AdaptiveLinePlanner()
+        self.homography_history = HomographyHistory(max_entries=90)
+
+        self.color_hex = "#28dc28"
+        self.color_bgr = (40, 220, 40)
+        self.opacity = 0.72
+        self.mirror = False
+        self.show_hud = True
+        self.z_near_m = 0.08
+        self.subdivide_edges = 6
+        self.mask_timeout_ms = 1600.0
+        self.min_floor_ratio = 0.06
+        self.floor_erode_px = 4
+        self.obstacle_dilate_px = 4
+        self.strict_mask_clip = True
+        self.cell_ttl_s = 8.0
+
+        self._sync_params()
+        self.add_on_set_parameters_callback(self._on_set_parameters)
+
+        self.bridge = CvBridge()
+        self.process = psutil.Process(os.getpid())
+        self.process.cpu_percent(interval=None)
+
+        self.K: Optional[np.ndarray] = None
+        self.D: Optional[np.ndarray] = None
+        self._calib_key: Optional[Tuple[int, int, bytes, bytes]] = None
+        self._frustum_bounds: Optional[Tuple[float, float, float, float]] = None
+
+        self._latest_raw_mask: Optional[np.ndarray] = None
+        self._latest_raw_mask_rx_mono: Optional[float] = None
+        self._latest_raw_mask_floor_ratio: float = 0.0
+
+        self._synced_mask: Optional[np.ndarray] = None
+        self._synced_mask_H_g2n: Optional[np.ndarray] = None
+        self._synced_mask_H_n2g: Optional[np.ndarray] = None
+        self._synced_mask_rx_mono: Optional[float] = None
+
+        self._latest_seg_msg: Optional[Image] = None
+        self._last_valid_H_g2n: Optional[np.ndarray] = None
+        self._last_plan_cam_xy: Optional[np.ndarray] = None
+        self._last_plan_yaw_deg: Optional[float] = None
+        self._needs_plan_update: bool = False
+
+        self._last_bgr: Optional[np.ndarray] = None
+        self._last_snap: Optional[TrackingSnapshot] = None
+        self._last_safe_render_mask: Optional[np.ndarray] = None
+        self._last_lines: List[AnchoredLine] = []
+        self._last_status_code: str = "init"
+        self._last_status_detail: str = "esperando_camara"
+        self._last_visible_count: int = 0
+        self._last_process_ms: float = 0.0
+        self._last_mask_age_ms: Optional[float] = None
+        self._last_log_state: Optional[Tuple[str, str]] = None
+        self._frame_times: Deque[float] = deque(maxlen=30)
+
+        sensor_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
+        info_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        metrics_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
+
+        self.create_subscription(Image, self.image_topic, self._on_image, sensor_qos)
+        self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, info_qos)
+        self.create_subscription(Image, self.semantic_mask_topic, self._on_semantic_mask, info_qos)
+        self.create_subscription(Image, self.segmentation_image_topic, self._on_seg_image, info_qos)
+
+        self.aug_pub = self.create_publisher(Image, "/anda/image_augmented", info_qos)
+        self.debug_view_pub = self.create_publisher(Image, "/anda/debug_view", info_qos)
+        self.memory_map_pub = self.create_publisher(Image, "/anda/v02_memory_map", info_qos)
+        self.tracking_debug_pub = self.create_publisher(Image, "/anda/v02_tracking_debug", info_qos)
+        self.metrics_pub = self.create_publisher(String, "/anda/v02_metrics", metrics_qos)
+
+        self.reset_srv = self.create_service(Trigger, "/anda/reset_v02", self._on_reset)
+        self.create_timer(1.0 / max(1.0, self.debug_fps), self._on_debug_timer)
+
+        self.get_logger().info(
+            f"ANDA V0.2 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
+            f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
+            f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
+        )
+
+    def _read_merged_params(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        names = [
+            "camera_height_m",
+            "camera_pitch_deg",
+            "camera_roll_deg",
+            "longitud_m",
+            "grosor_cm",
+            "separacion_m",
+            "cantidad",
+            "adaptive_sizing",
+            "mask_timeout_ms",
+            "min_floor_ratio",
+            "floor_erode_px",
+            "obstacle_dilate_px",
+            "strict_mask_clip",
+            "cell_ttl_s",
+            "color",
+            "opacidad_pct",
+            "mirror",
+            "show_hud",
+            "z_near_m",
+            "subdivide_edges",
+        ]
+        vals = {p.name: p.value for p in self.get_parameters(names)}
+        if overrides:
+            vals.update(overrides)
+        return vals
+
+    def _sync_params(self, overrides: Optional[Dict[str, Any]] = None) -> None:
+        cfg = self._read_merged_params(overrides)
+        color_hex = str(cfg["color"])
+        color_bgr = parse_hex_color_bgr(color_hex)
+
+        calib = InitialCalibration(
+            camera_height_m=float(cfg["camera_height_m"]),
+            camera_pitch_deg=float(cfg["camera_pitch_deg"]),
+            camera_roll_deg=float(cfg["camera_roll_deg"]),
+        )
+        self.tracker.set_calibration(calib)
+        self.min_floor_ratio = float(cfg["min_floor_ratio"])
+        self.tracker.min_floor_ratio = self.min_floor_ratio
+
+        tgt_len = float(cfg["longitud_m"])
+        tgt_thick = float(cfg["grosor_cm"])
+        p_cfg = PlannerConfig(
+            target_length_m=tgt_len,
+            min_length_m=min(0.25, tgt_len),
+            max_length_m=max(1.10, tgt_len),
+            target_thickness_cm=tgt_thick,
+            min_thickness_cm=min(3.0, tgt_thick),
+            max_thickness_cm=max(5.0, tgt_thick),
+            spacing_m=float(cfg["separacion_m"]),
+            max_lines=int(cfg["cantidad"]),
+            adaptive_sizing=bool(cfg["adaptive_sizing"]),
+        )
+        self.planner.set_config(p_cfg)
+
+        self.color_hex = color_hex
+        self.color_bgr = color_bgr
+        self.opacity = float(cfg["opacidad_pct"]) / 100.0
+        self.mirror = bool(cfg["mirror"])
+        self.show_hud = bool(cfg["show_hud"])
+        self.z_near_m = float(cfg["z_near_m"])
+        self.subdivide_edges = int(cfg["subdivide_edges"])
+        self.mask_timeout_ms = float(cfg["mask_timeout_ms"])
+        self.floor_erode_px = int(cfg["floor_erode_px"])
+        self.obstacle_dilate_px = int(cfg["obstacle_dilate_px"])
+        self.strict_mask_clip = bool(cfg["strict_mask_clip"])
+        self.cell_ttl_s = float(cfg["cell_ttl_s"])
+        self._needs_plan_update = True
+
+    def _on_set_parameters(self, params) -> SetParametersResult:
+        for p in params:
+            if p.name in self._STATIC_PARAMS:
+                return SetParametersResult(
+                    successful=False,
+                    reason=f"El parámetro '{p.name}' es estático; reinicia el nodo para cambiarlo.",
+                )
+        overrides = {p.name: p.value for p in params}
+        try:
+            self._sync_params(overrides)
+        except ValueError as exc:
+            return SetParametersResult(successful=False, reason=str(exc))
+        return SetParametersResult(successful=True)
+
+    def _on_camera_info(self, msg: CameraInfo) -> None:
+        if msg.k[0] <= 0.0:
+            return
+        K = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
+        D = np.asarray(msg.d, dtype=np.float64)
+        w = int(msg.width) if msg.width > 0 else 640
+        h = int(msg.height) if msg.height > 0 else 480
+        key = (w, h, K.tobytes(), D.tobytes())
+        if key != self._calib_key:
+            self._calib_key = key
+            self.K = K
+            self.D = D
+            self._frustum_bounds = compute_frustum_tangents(K, D, w, h)
+
+    def _on_seg_image(self, msg: Image) -> None:
+        self._latest_seg_msg = msg
+
+    def _on_semantic_mask(self, msg: Image) -> None:
+        try:
+            mask = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
+        except Exception as exc:
+            self.get_logger().warn(f"Error leyendo máscara semántica: {exc}")
+            return
+
+        now_s = time.monotonic()
+        floor_ratio = float(np.count_nonzero(mask == CLASS_FLOOR)) / float(max(1, mask.size))
+        self._latest_raw_mask = mask
+        self._latest_raw_mask_rx_mono = now_s
+        self._latest_raw_mask_floor_ratio = floor_ratio
+
+        if self.K is None:
+            return
+
+        stamp_ns = _stamp_to_ns(msg.header.stamp)
+        synced = self.homography_history.lookup(stamp_ns, max_diff_ms=100.0)
+        if synced is not None:
+            _, H_g2n_seg, H_n2g_seg = synced
+        else:
+            latest = self.homography_history.latest()
+            if (
+                latest is not None
+                and (now_s - latest[1]) * 1000.0 <= 250.0
+                and self._last_snap is not None
+                and self._last_snap.valid
+            ):
+                H_g2n_seg, H_n2g_seg = latest[2], latest[3]
+            else:
+                return
+
+        self.memory.update_from_semantic_mask(
+            mask,
+            H_g2n_seg,
+            self.K,
+            self.D,
+            now_s,
+            floor_erode_px=self.floor_erode_px,
+            obstacle_dilate_px=self.obstacle_dilate_px,
+        )
+        self.memory.decay(now_s, cell_ttl_s=self.cell_ttl_s)
+        self._synced_mask = mask
+        self._synced_mask_H_g2n = H_g2n_seg.copy()
+        self._synced_mask_H_n2g = H_n2g_seg.copy()
+        self._synced_mask_rx_mono = now_s
+        self._needs_plan_update = True
+
+    def _on_reset(self, _req: Trigger.Request, resp: Trigger.Response) -> Trigger.Response:
+        self._reset_all()
+        resp.success = True
+        resp.message = "ANDA V0.2 reiniciado."
+        self.get_logger().info("ANDA V0.2 reiniciado por servicio.")
+        return resp
+
+    def _reset_all(self) -> None:
+        self.tracker.reset()
+        self.memory.reset()
+        self.planner.reset()
+        self.homography_history.clear()
+        self._synced_mask = None
+        self._synced_mask_H_g2n = None
+        self._synced_mask_H_n2g = None
+        self._synced_mask_rx_mono = None
+        self._last_valid_H_g2n = None
+        self._last_plan_cam_xy = None
+        self._last_plan_yaw_deg = None
+        self._needs_plan_update = False
+        self._last_lines = []
+        self._last_safe_render_mask = None
+
+    def _on_image(self, msg: Image) -> None:
+        t0 = time.perf_counter()
+        now_s = time.monotonic()
+        stamp_ns = _stamp_to_ns(msg.header.stamp)
+        stamp_s = float(stamp_ns) * 1e-9
+
+        try:
+            bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+        except Exception as exc:
+            self.get_logger().warn(f"Error convirtiendo imagen de cámara: {exc}")
+            return
+
+        h, w = bgr.shape[:2]
+        self._last_bgr = bgr
+
+        if self.K is None or float(self.K[0, 0]) <= 0.0:
+            self._last_status_code = "uncalibrated"
+            self._last_status_detail = "sin_calibracion"
+            self._last_lines = []
+            self._last_snap = None
+            self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
+            return
+
+        if self._frustum_bounds is None:
+            self._frustum_bounds = compute_frustum_tangents(self.K, self.D, w, h)
+
+        mask_age_ms = (
+            (now_s - self._latest_raw_mask_rx_mono) * 1000.0
+            if self._latest_raw_mask_rx_mono is not None
+            else None
+        )
+        self._last_mask_age_ms = mask_age_ms
+
+        perception_ok = (
+            self._latest_raw_mask is not None
+            and mask_age_ms is not None
+            and mask_age_ms <= self.mask_timeout_ms
+        )
+        if not perception_ok:
+            reason = "esperando_segformer" if self._latest_raw_mask is None else "percepcion_caducada"
+            self._last_status_code = "waiting_perception" if self._latest_raw_mask is None else "perception_timeout"
+            self._last_status_detail = reason
+            self._last_lines = []
+            self._last_snap = None
+            self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
+            return
+
+        # Warpear máscara semántica previa al frame anterior para filtrar obstáculos en flujo óptico
+        warped_filter_mask = None
+        if (
+            self._synced_mask is not None
+            and self._synced_mask_H_n2g is not None
+            and self._last_valid_H_g2n is not None
+        ):
+            warped_filter_mask, _ = warp_mask_between_frames(
+                self._synced_mask,
+                self._last_valid_H_g2n,
+                self._synced_mask_H_n2g,
+                self.K,
+                w,
+                h,
+            )
+
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        snap = self.tracker.process_frame(
+            gray,
+            self.K,
+            self.D,
+            now_s,
+            semantic_mask_for_seed=self._latest_raw_mask,
+            warped_mask_for_filter=warped_filter_mask,
+        )
+        self._last_snap = snap
+
+        lines: List[AnchoredLine] = []
+        safe_render_mask: Optional[np.ndarray] = None
+        status_code = "lost"
+        status_detail = snap.reason
+
+        if not snap.valid or snap.H_g2n is None or snap.H_n2g is None or snap.cam_xy is None or snap.fwd_xy is None:
+            self._last_valid_H_g2n = None
+            status_code = "init" if snap.state == "INIT" else "lost"
+            status_detail = snap.reason
+        else:
+            self._last_valid_H_g2n = snap.H_g2n.copy()
+            self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
+
+            if snap.reset_world:
+                self.memory.reset()
+                self.planner.reset()
+                self._synced_mask = None
+                self._synced_mask_H_g2n = None
+                self._synced_mask_H_n2g = None
+                self._last_plan_cam_xy = None
+                self._last_plan_yaw_deg = None
+                self._needs_plan_update = True
+
+            if (snap.reset_world or snap.state == "RELOCALIZED" or self._synced_mask is None) and self._latest_raw_mask is not None:
+                if mask_age_ms is not None and mask_age_ms <= 450.0:
+                    self.memory.update_from_semantic_mask(
+                        self._latest_raw_mask,
+                        snap.H_g2n,
+                        self.K,
+                        self.D,
+                        now_s,
+                        floor_erode_px=self.floor_erode_px,
+                        obstacle_dilate_px=self.obstacle_dilate_px,
+                    )
+                    self._synced_mask = self._latest_raw_mask
+                    self._synced_mask_H_g2n = snap.H_g2n.copy()
+                    self._synced_mask_H_n2g = snap.H_n2g.copy()
+                    self._synced_mask_rx_mono = self._latest_raw_mask_rx_mono
+                    self._needs_plan_update = True
+
+            moved_enough = self._last_plan_cam_xy is None or (
+                float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.10
+            )
+            rotated_enough = self._last_plan_yaw_deg is None or (
+                abs(((snap.yaw_deg or 0.0) - self._last_plan_yaw_deg + 180.0) % 360.0 - 180.0) >= 8.0
+            )
+            do_structure = self._needs_plan_update or moved_enough or rotated_enough
+
+            if do_structure:
+                self.memory.maybe_recenter(snap.cam_xy)
+                self._last_plan_cam_xy = snap.cam_xy.copy()
+                self._last_plan_yaw_deg = snap.yaw_deg
+                self._needs_plan_update = False
+
+            lines = self.planner.update(
+                snap.cam_xy,
+                snap.fwd_xy,
+                self.memory,
+                now_s,
+                structure_update=do_structure,
+            )
+
+            if self._synced_mask is not None and self._synced_mask_H_n2g is not None:
+                warped_now, warped_fov = warp_mask_between_frames(
+                    self._synced_mask,
+                    snap.H_g2n,
+                    self._synced_mask_H_n2g,
+                    self.K,
+                    w,
+                    h,
+                )
+                safe_render_mask = build_safe_render_mask(
+                    warped_now,
+                    warped_fov,
+                    floor_erode_px=self.floor_erode_px,
+                    obstacle_dilate_px=self.obstacle_dilate_px,
+                    strict_mask_clip=self.strict_mask_clip,
+                )
+
+            if lines:
+                status_code = "active"
+                status_detail = "relocalizado" if snap.state == "RELOCALIZED" else "ok"
+            else:
+                status_code = "no_safe_floor"
+                status_detail = "sin_corredor_libre"
+
+        self._last_lines = lines
+        self._last_safe_render_mask = safe_render_mask
+        self._last_status_code = status_code
+        self._last_status_detail = status_detail
+
+        self._publish_output(
+            msg,
+            bgr,
+            lines,
+            status_code == "active",
+            snap.H_g2n if snap.valid else None,
+            safe_render_mask,
+            now_s,
+            stamp_s,
+            t0,
+        )
+
+    def _publish_output(
+        self,
+        img_msg: Image,
+        bgr: np.ndarray,
+        lines: List[AnchoredLine],
+        tracking_valid: bool,
+        H_g2n: Optional[np.ndarray],
+        safe_render_mask: Optional[np.ndarray],
+        now_s: float,
+        stamp_s: float,
+        t0: float,
+    ) -> None:
+        summ = self.memory.summary()
+        aug_bgr, visible_count = render_v02_augmented_frame(
+            bgr=bgr,
+            lines=lines,
+            tracking_valid=tracking_valid,
+            H_g2n=H_g2n,
+            K=self.K,
+            D=self.D,
+            safe_render_mask=safe_render_mask,
+            color_bgr=self.color_bgr,
+            opacity=self.opacity,
+            mirror=self.mirror,
+            show_hud=self.show_hud,
+            z_near=self.z_near_m,
+            samples_per_edge=self.subdivide_edges,
+            frustum_bounds=self._frustum_bounds,
+            status_code=self._last_status_code,
+            status_detail=self._last_status_detail,
+            tracking_snap=self._last_snap,
+            free_area_m2=float(summ["free_area_m2"]),
+        )
+
+        aug_rgb = cv2.cvtColor(aug_bgr, cv2.COLOR_BGR2RGB)
+        out_msg = self.bridge.cv2_to_imgmsg(aug_rgb, encoding="rgb8")
+        out_msg.header = img_msg.header
+        self.aug_pub.publish(out_msg)
+
+        process_ms = (time.perf_counter() - t0) * 1000.0
+        self._last_visible_count = visible_count
+        self._last_process_ms = process_ms
+        self._frame_times.append(now_s)
+
+        fps = 0.0
+        if len(self._frame_times) >= 2:
+            span = self._frame_times[-1] - self._frame_times[0]
+            if span > 1e-6:
+                fps = (len(self._frame_times) - 1) / span
+
+        self._publish_metrics(stamp_s, fps, summ)
+
+        state_pair = (self._last_status_code, self._last_status_detail)
+        if state_pair != self._last_log_state:
+            if self._last_status_code == "active":
+                self.get_logger().info(
+                    f"ANDA V0.2 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                )
+            else:
+                self.get_logger().warn(
+                    f"ANDA V0.2 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                )
+            self._last_log_state = state_pair
+
+    def _publish_metrics(self, stamp_s: float, fps: float, summ: Dict[str, float]) -> None:
+        cpu_pct = float(self.process.cpu_percent(interval=None))
+        rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
+        snap = self._last_snap
+        cam_pos = None
+        if snap is not None and snap.cam_xy is not None and snap.cam_height_m is not None:
+            cam_pos = {
+                "x": round(float(snap.cam_xy[0]), 3),
+                "y": round(float(snap.cam_xy[1]), 3),
+                "z": round(float(snap.cam_height_m), 3),
+            }
+        avg_len_m = float(np.mean([ln.length_m for ln in self._last_lines])) if self._last_lines else 0.0
+        avg_thick_cm = (
+            float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines])) if self._last_lines else 0.0
+        )
+
+        payload = {
+            "version": "0.2",
+            "status": self._last_status_code,
+            "reason": self._last_status_detail,
+            "tracking_state": snap.state if snap is not None else "INIT",
+            "tracking_valid": bool(snap is not None and snap.valid),
+            "inliers": snap.num_inliers if snap is not None else 0,
+            "tracked": snap.num_tracked if snap is not None else 0,
+            "reproj_err_px": round(snap.reproj_err_px, 2) if snap is not None else 0.0,
+            "keyframes": snap.keyframe_count if snap is not None else 0,
+            "camera_position_m": cam_pos,
+            "camera_yaw_deg": round(float(snap.yaw_deg), 1) if (snap is not None and snap.yaw_deg is not None) else None,
+            "planned_lines": len(self._last_lines),
+            "visible_lines": self._last_visible_count,
+            "avg_length_m": round(avg_len_m, 3),
+            "avg_thickness_cm": round(avg_thick_cm, 2),
+            "mirror": self.mirror,
+            "mask_age_ms": round(self._last_mask_age_ms, 1) if self._last_mask_age_ms is not None else None,
+            "floor_ratio": round(self._latest_raw_mask_floor_ratio, 3),
+            "memory": summ,
+            "fps": round(fps, 2),
+            "process_ms": round(self._last_process_ms, 2),
+            "cpu_pct": round(cpu_pct, 1),
+            "rss_mb": round(rss_mb, 2),
+            "stamp_sec": round(stamp_s, 6),
+        }
+        m_msg = String()
+        m_msg.data = json.dumps(payload, separators=(",", ":"))
+        self.metrics_pub.publish(m_msg)
+
+    def _on_debug_timer(self) -> None:
+        need_debug = self.debug_view_pub.get_subscription_count() > 0
+        need_map = self.memory_map_pub.get_subscription_count() > 0
+        need_trk = self.tracking_debug_pub.get_subscription_count() > 0
+        if not need_debug and not need_map and not need_trk:
+            return
+
+        now_ros = self.get_clock().now().to_msg()
+        snap = self._last_snap
+
+        trk_bgr = None
+        if (need_debug or need_trk) and self._last_bgr is not None:
+            trk_bgr = render_tracking_debug_bgr(self._last_bgr, snap, self._last_safe_render_mask)
+            if need_trk:
+                trk_rgb = cv2.cvtColor(trk_bgr, cv2.COLOR_BGR2RGB)
+                t_msg = self.bridge.cv2_to_imgmsg(trk_rgb, encoding="rgb8")
+                t_msg.header.stamp = now_ros
+                self.tracking_debug_pub.publish(t_msg)
+
+        map_bgr = None
+        if need_debug or need_map:
+            status_txt = f"{self._last_status_code} ({self._last_status_detail})"
+            map_bgr = render_memory_map_bgr(
+                memory=self.memory,
+                lines=self._last_lines,
+                cam_xy=snap.cam_xy if (snap is not None and snap.valid) else None,
+                fwd_xy=snap.fwd_xy if (snap is not None and snap.valid) else None,
+                tracking_valid=bool(snap is not None and snap.valid),
+                status_text=status_txt,
+                map_size_px=self.plan_map_size_px,
+            )
+            if need_map:
+                map_rgb = cv2.cvtColor(map_bgr, cv2.COLOR_BGR2RGB)
+                m_msg = self.bridge.cv2_to_imgmsg(map_rgb, encoding="rgb8")
+                m_msg.header.stamp = now_ros
+                self.memory_map_pub.publish(m_msg)
+
+        if need_debug:
+            seg_bgr = None
+            if self._latest_seg_msg is not None:
+                try:
+                    seg_bgr = self.bridge.imgmsg_to_cv2(self._latest_seg_msg, desired_encoding="bgr8")
+                except Exception:
+                    seg_bgr = None
+
+            summ = self.memory.summary()
+            age_txt = f"{self._last_mask_age_ms:.0f} ms" if self._last_mask_age_ms is not None else "--"
+            avg_l = float(np.mean([ln.length_m for ln in self._last_lines])) if self._last_lines else 0.0
+            avg_t = float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines])) if self._last_lines else 0.0
+            telemetry = [
+                (f"Estado: {self._last_status_code} ({self._last_status_detail})", (90, 240, 90) if self._last_status_code == "active" else (90, 210, 250)),
+                (f"Tracker: {snap.state if snap else 'INIT'} | Inliers: {snap.num_inliers if snap else 0}/{snap.num_tracked if snap else 0}", (230, 230, 230)),
+                (f"Err reproy: {snap.reproj_err_px:.2f} px | Keyframes: {snap.keyframe_count}" if snap else "Err reproy: --", (220, 220, 220)),
+                (f"Lineas: {self._last_visible_count}/{len(self._last_lines)} | L~{avg_l:.2f}m | e~{avg_t:.1f}cm", (180, 255, 180)),
+                (f"Memoria: {summ['free_area_m2']:.2f} m2 libres | Bloq: {summ['blocked_cells']}c", (195, 235, 195)),
+                (f"Edad IA: {age_txt} | Suelo frame: {self._latest_raw_mask_floor_ratio*100:.0f}%", (185, 215, 235)),
+                (f"Proceso V0.2: {self._last_process_ms:.1f} ms | Espejo: {'ON' if self.mirror else 'OFF'}", (220, 220, 220)),
+                (f"Calib init: h={self.tracker.calibration.camera_height_m:.2f}m pitch={self.tracker.calibration.camera_pitch_deg:.0f}deg", (200, 200, 200)),
+            ]
+            dbg_rgb = compose_v02_debug_view_rgb(seg_bgr, trk_bgr, map_bgr, telemetry)
+            dbg_msg = self.bridge.cv2_to_imgmsg(dbg_rgb, encoding="rgb8")
+            dbg_msg.header.stamp = now_ros
+            self.debug_view_pub.publish(dbg_msg)
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = AndaV02Node()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

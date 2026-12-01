@@ -1,0 +1,116 @@
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    defaults = {
+        "start_camera": "true",
+        "fps": "30",
+        "width": "640",
+        "height": "480",
+        "gui": "true",
+        "debug": "false",
+        "mirror": "false",
+        "show_hud": "true",
+        "camera_height_m": "1.20",
+        "camera_pitch_deg": "30.0",
+        "camera_roll_deg": "0.0",
+        "longitud_m": "0.80",
+        "grosor_cm": "4.0",
+        "separacion_m": "0.60",
+        "cantidad": "6",
+        "adaptive_sizing": "true",
+        "mask_timeout_ms": "1600.0",
+        "min_floor_ratio": "0.06",
+        "strict_mask_clip": "true",
+        "perception_target_fps": "6.0",
+        "perception_threads": "3",
+        "model_path": "/workspace/models/segformer-b0-ade20k-int8.onnx",
+    }
+
+    camera_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory("anda_ar_camera") + "/launch/camera.launch.py"
+        ),
+        condition=IfCondition(LaunchConfiguration("start_camera")),
+        launch_arguments={
+            "fps": LaunchConfiguration("fps"),
+            "width": LaunchConfiguration("width"),
+            "height": LaunchConfiguration("height"),
+        }.items(),
+    )
+
+    perception_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory("anda_ar_perception") + "/launch/perception.launch.py"
+        ),
+        launch_arguments={
+            "mirror": LaunchConfiguration("mirror"),
+            "target_fps": LaunchConfiguration("perception_target_fps"),
+            "intra_op_threads": LaunchConfiguration("perception_threads"),
+            "model_path": LaunchConfiguration("model_path"),
+        }.items(),
+    )
+
+    v02_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory("anda_ar_v02") + "/launch/anda_v02_node.launch.py"
+        ),
+        launch_arguments={
+            "mirror": LaunchConfiguration("mirror"),
+            "show_hud": LaunchConfiguration("show_hud"),
+            "camera_height_m": LaunchConfiguration("camera_height_m"),
+            "camera_pitch_deg": LaunchConfiguration("camera_pitch_deg"),
+            "camera_roll_deg": LaunchConfiguration("camera_roll_deg"),
+            "longitud_m": LaunchConfiguration("longitud_m"),
+            "grosor_cm": LaunchConfiguration("grosor_cm"),
+            "separacion_m": LaunchConfiguration("separacion_m"),
+            "cantidad": LaunchConfiguration("cantidad"),
+            "adaptive_sizing": LaunchConfiguration("adaptive_sizing"),
+            "mask_timeout_ms": LaunchConfiguration("mask_timeout_ms"),
+            "min_floor_ratio": LaunchConfiguration("min_floor_ratio"),
+            "strict_mask_clip": LaunchConfiguration("strict_mask_clip"),
+        }.items(),
+    )
+
+    viewer_augmented = Node(
+        package="rqt_image_view",
+        executable="rqt_image_view",
+        name="viewer_augmented",
+        arguments=["/anda/image_augmented"],
+        condition=IfCondition(LaunchConfiguration("gui")),
+        output="screen",
+    )
+
+    viewer_debug = Node(
+        package="rqt_image_view",
+        executable="rqt_image_view",
+        name="viewer_debug",
+        arguments=["/anda/debug_view"],
+        condition=IfCondition(
+            PythonExpression(
+                [
+                    "'",
+                    LaunchConfiguration("gui"),
+                    "'.lower() == 'true' and '",
+                    LaunchConfiguration("debug"),
+                    "'.lower() == 'true'",
+                ]
+            )
+        ),
+        output="screen",
+    )
+
+    return LaunchDescription([
+        *(DeclareLaunchArgument(name, default_value=default) for name, default in defaults.items()),
+        camera_launch,
+        perception_launch,
+        v02_launch,
+        viewer_augmented,
+        viewer_debug,
+    ])

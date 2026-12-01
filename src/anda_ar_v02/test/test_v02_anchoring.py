@@ -1,0 +1,340 @@
+"""Pruebas unitarias y de anclaje visual sintético para ANDA V0.2 (sin ArUco)."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+import yaml
+
+from anda_ar_perception.taxonomy import (
+    CLASS_FLOOR,
+    CLASS_OBSTACLE,
+    CLASS_PERSON,
+    CLASS_UNKNOWN,
+    CLASS_WALL,
+)
+from anda_ar_v02.adaptive_planner import AdaptiveLinePlanner, PlannerConfig
+from anda_ar_v02.floor_memory import CELL_BLOCKED, CELL_SAFE_FLOOR, FloorMemoryGrid
+from anda_ar_v02.floor_tracker import FloorTracker
+from anda_ar_v02.ground_geometry import (
+    HomographyHistory,
+    InitialCalibration,
+    build_initial_homography,
+    estimate_camera_ground_pose,
+    map_norm_to_ground,
+    project_ground_points_to_px,
+    undistort_points_norm,
+    warp_mask_between_frames,
+)
+from anda_ar_v02.v02_renderer import (
+    build_safe_render_mask,
+    compose_v02_debug_view_rgb,
+    render_memory_map_bgr,
+    render_tracking_debug_bgr,
+    render_v02_augmented_frame,
+)
+
+
+def _load_real_calibration():
+    calib_path = Path(__file__).resolve().parents[3] / "calibration" / "webcam.yaml"
+    data = yaml.safe_load(calib_path.read_text(encoding="utf-8"))
+    K = np.asarray(data["camera_matrix"]["data"], dtype=np.float64).reshape(3, 3)
+    D = np.asarray(data["distortion_coefficients"]["data"], dtype=np.float64)
+    w = int(data["image_width"])
+    h = int(data["image_height"])
+    return K, D, w, h
+
+
+def _make_floor_texture(tex_size: int = 1200) -> np.ndarray:
+    rng = np.random.default_rng(42)
+    tex = np.full((tex_size, tex_size, 3), 145, dtype=np.uint8)
+    # Baldosas con variación tonal y vetas de alto contraste para LK y ORB
+    tile = 80
+    for r in range(0, tex_size, tile):
+        for c in range(0, tex_size, tile):
+            shade = int(rng.integers(105, 195))
+            tex[r : r + tile - 3, c : c + tile - 3] = (shade, shade - 4, shade - 8)
+            cv2.circle(tex, (c + tile // 2, r + tile // 2), 6, (int(rng.integers(50, 90)),) * 3, -1)
+    noise = rng.integers(-24, 25, size=tex.shape, dtype=np.int16)
+    tex = np.clip(tex.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+    for _ in range(180):
+        x = int(rng.integers(20, tex_size - 20))
+        y = int(rng.integers(20, tex_size - 20))
+        rad = int(rng.integers(4, 14))
+        col = int(rng.integers(35, 225))
+        cv2.rectangle(tex, (x, y), (x + rad, y + rad), (col, col, col), -1)
+    return tex
+
+
+def _pose_homography(
+    cam_xyz: np.ndarray,
+    yaw_deg: float,
+    pitch_deg: float,
+    roll_deg: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Construye H_g2n exacta para una cámara en (x, y, z) con yaw/pitch/roll en marco suelo G."""
+    # R_world_base desde H_initial (yaw=0 apunta hacia +Y_g)
+    H0, _ = build_initial_homography(1.0, pitch_deg, roll_deg)
+    # H0 tiene R_cg con t_cg = -R_cg @ [0,0,1]
+    r3 = np.cross(H0[:, 0], H0[:, 1])
+    R_pitch_roll = np.column_stack([H0[:, 0], H0[:, 1], r3])
+
+    yr = math.radians(yaw_deg)
+    cy, sy = math.cos(yr), math.sin(yr)
+    # Yaw en el suelo G alrededor de +Z_g (yaw=0 -> +Y_g)
+    R_yaw_g = np.array(
+        [
+            [cy, sy, 0.0],
+            [-sy, cy, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    R_cg = R_pitch_roll @ R_yaw_g
+    t_cg = -R_cg @ np.asarray(cam_xyz, dtype=np.float64).reshape(3)
+    H_g2n = np.column_stack([R_cg[:, 0], R_cg[:, 1], t_cg])
+    H_n2g = np.linalg.inv(H_g2n)
+    return H_g2n, H_n2g
+
+
+def _render_synthetic_floor_frame(
+    tex: np.ndarray,
+    H_n2g: np.ndarray,
+    K: np.ndarray,
+    D: np.ndarray,
+    w: int,
+    h: int,
+    px_per_m: float = 150.0,
+) -> np.ndarray:
+    us, vs = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+    pts_px = np.column_stack([us.ravel(), vs.ravel()])
+    pts_norm = undistort_points_norm(pts_px, K, D)
+    g_xy, ok = map_norm_to_ground(pts_norm, H_n2g)
+
+    half = tex.shape[0] * 0.5
+    map_x = np.full((h, w), -1.0, dtype=np.float32)
+    map_y = np.full((h, w), -1.0, dtype=np.float32)
+    gx = (g_xy[:, 0] * px_per_m + half).reshape(h, w)
+    gy = (g_xy[:, 1] * px_per_m + half * 0.3).reshape(h, w)
+    ok_2d = ok.reshape(h, w)
+    map_x[ok_2d] = gx[ok_2d].astype(np.float32)
+    map_y[ok_2d] = gy[ok_2d].astype(np.float32)
+    return cv2.remap(tex, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+
+def test_initial_calibration_geometry_and_pose_recovery():
+    H_g2n, H_n2g = build_initial_homography(height_m=1.20, pitch_deg=30.0, roll_deg=0.0)
+    cam_xy, cam_h, fwd_xy, yaw_deg = estimate_camera_ground_pose(H_g2n, H_n2g)
+    assert np.allclose(cam_xy, [0.0, 0.0], atol=1e-5)
+    assert abs(cam_h - 1.20) < 1e-4
+    assert np.allclose(fwd_xy, [0.0, 1.0], atol=1e-4)
+    assert abs(yaw_deg - 90.0) < 0.1
+
+    # El centro óptico (0, 0) normalizado debe intersectar el suelo en Y = h / tan(30°)
+    g_center, ok = map_norm_to_ground(np.array([[0.0, 0.0]]), H_n2g)
+    assert bool(ok[0])
+    assert abs(g_center[0, 0]) < 1e-6
+    assert abs(g_center[0, 1] - (1.20 / math.tan(math.radians(30.0)))) < 1e-4
+
+
+def test_synthetic_visual_anchoring_and_relocalization():
+    K, D, w, h = _load_real_calibration()
+    tex = _make_floor_texture(1400)
+    tracker = FloorTracker(
+        calibration=InitialCalibration(camera_height_m=1.20, camera_pitch_deg=30.0, camera_roll_deg=0.0),
+        max_features=180,
+        min_inliers=12,
+    )
+    full_floor_mask = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+
+    # Puntos físicos de prueba anclados en el suelo
+    test_ground_pts = np.array(
+        [
+            [-0.35, 1.4],
+            [0.35, 1.4],
+            [0.0, 2.0],
+            [-0.30, 2.5],
+            [0.30, 2.5],
+        ],
+        dtype=np.float64,
+    )
+
+    # Trayectoria suave de 25 fotogramas: avance + desplazamiento lateral + giro yaw + cambio leve de pitch
+    max_err_px = 0.0
+    t0 = 10.0
+    for i in range(25):
+        frac = i / 24.0
+        cam_xyz = np.array([0.24 * frac, 0.60 * frac, 1.20], dtype=np.float64)
+        yaw = 14.0 * frac
+        pitch = 30.0 + 4.0 * frac
+        H_true_g2n, H_true_n2g = _pose_homography(cam_xyz, yaw, pitch)
+        frame = _render_synthetic_floor_frame(tex, H_true_n2g, K, D, w, h)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        snap = tracker.process_frame(
+            gray,
+            K,
+            D,
+            now_s=t0 + i * 0.033,
+            semantic_mask_for_seed=full_floor_mask if i % 5 == 0 else None,
+            warped_mask_for_filter=full_floor_mask if i > 0 else None,
+        )
+        assert snap.valid, f"Frame {i} falló tracking: {snap.reason}"
+        assert snap.H_g2n is not None
+
+        uv_true, ok_t = project_ground_points_to_px(test_ground_pts, H_true_g2n, K, D)
+        uv_est, ok_e = project_ground_points_to_px(test_ground_pts, snap.H_g2n, K, D)
+        assert np.all(ok_t & ok_e)
+        err = float(np.mean(np.linalg.norm(uv_true - uv_est, axis=1)))
+        max_err_px = max(max_err_px, err)
+
+    assert max_err_px < 3.0, f"Error de anclaje demasiado alto: {max_err_px:.2f} px"
+
+    # Pérdida inmediata por oclusión (imagen negra) -> líneas deben ocultarse
+    black = np.zeros((h, w), dtype=np.uint8)
+    lost_snap = tracker.process_frame(black, K, D, now_s=t0 + 1.0, semantic_mask_for_seed=None)
+    assert not lost_snap.valid
+    assert lost_snap.state == "LOST"
+
+    # Regreso a una vista previamente visitada -> relocalización ORB conservando mundo
+    _, H_ret_n2g = _pose_homography(np.array([0.05, 0.12, 1.20]), yaw_deg=3.0, pitch_deg=31.0)
+    H_ret_true, _ = _pose_homography(np.array([0.05, 0.12, 1.20]), yaw_deg=3.0, pitch_deg=31.0)
+    ret_frame = _render_synthetic_floor_frame(tex, H_ret_n2g, K, D, w, h)
+    reloc_snap = tracker.process_frame(
+        cv2.cvtColor(ret_frame, cv2.COLOR_BGR2GRAY),
+        K,
+        D,
+        now_s=t0 + 1.15,
+        semantic_mask_for_seed=full_floor_mask,
+    )
+    assert reloc_snap.valid
+    assert reloc_snap.state == "RELOCALIZED"
+    assert not reloc_snap.reset_world
+    uv_true, _ = project_ground_points_to_px(test_ground_pts, H_ret_true, K, D)
+    uv_est, _ = project_ground_points_to_px(test_ground_pts, reloc_snap.H_g2n, K, D)
+    assert float(np.mean(np.linalg.norm(uv_true - uv_est, axis=1))) < 4.5
+
+
+def test_memory_sync_adaptive_sizing_and_strict_mask_clipping():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, H_n2g = build_initial_homography(1.20, 30.0)
+
+    # Sincronización temporal de homografías con retraso de 150 ms
+    hist = HomographyHistory(max_entries=30)
+    for k in range(10):
+        hist.add(stamp_ns=(k + 1) * 33_000_000, mono_s=1.0 + k * 0.033, H_g2n=H_g2n, H_n2g=H_n2g)
+    assert hist.lookup(target_stamp_ns=5 * 33_000_000 + 8_000_000, max_diff_ms=40.0) is not None
+    assert hist.lookup(target_stamp_ns=500_000_000, max_diff_ms=40.0) is None
+
+    memory = FloorMemoryGrid()
+    # Escenario A: pasillo estrecho (~0.50 m libre entre paredes/muebles)
+    mask_narrow = np.full((h, w), CLASS_WALL, dtype=np.uint8)
+    mask_narrow[180:h, 240:400] = CLASS_FLOOR
+    # Persona invadiendo parte media
+    mask_narrow[270:350, 295:345] = CLASS_PERSON
+    # Zona desconocida abajo izquierda
+    mask_narrow[380:h, 0:180] = CLASS_UNKNOWN
+
+    for step in range(3):
+        memory.update_from_semantic_mask(mask_narrow, H_g2n, K, D, now_s=1.0 + step * 0.15, floor_erode_px=4, obstacle_dilate_px=3)
+
+    summ = memory.summary()
+    assert summ["free_cells"] > 0
+    assert summ["blocked_cells"] > 0
+
+    planner = AdaptiveLinePlanner(
+        PlannerConfig(
+            target_length_m=0.80,
+            min_length_m=0.25,
+            max_length_m=1.10,
+            target_thickness_cm=4.0,
+            min_thickness_cm=3.0,
+            max_thickness_cm=5.0,
+            spacing_m=0.60,
+            max_lines=6,
+            fade_in_ms=0.0,
+            adaptive_sizing=True,
+        )
+    )
+    lines = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), memory, now_s=1.5, structure_update=True)
+    assert len(lines) >= 1
+    for ln in lines:
+        # En pasillo estrecho debe acortarse (< 0.80 m) y ajustar grosor entre 3 y 5 cm
+        assert 0.25 <= ln.length_m < 0.80
+        assert 0.03 <= ln.thickness_m <= 0.05
+
+    # Verificar que en frames intermedios sin recalcular estructura se preservan los IDs
+    ids_before = [ln.line_id for ln in lines]
+    lines_fast = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), memory, now_s=1.533, structure_update=False)
+    assert [ln.line_id for ln in lines_fast] == ids_before
+
+    # Verificar que el render con safe_render_mask dibuja 0 píxeles sobre pared/persona/desconocido
+    warped_m, warped_fov = warp_mask_between_frames(mask_narrow, H_g2n, H_n2g, K, w, h)
+    safe_mask = build_safe_render_mask(warped_m, warped_fov, floor_erode_px=4, obstacle_dilate_px=4, strict_mask_clip=True)
+
+    bg_black = np.zeros((h, w, 3), dtype=np.uint8)
+    aug, vis_cnt = render_v02_augmented_frame(
+        bg_black,
+        lines,
+        tracking_valid=True,
+        H_g2n=H_g2n,
+        K=K,
+        D=D,
+        safe_render_mask=safe_mask,
+        color_bgr=(40, 220, 40),
+        opacity=0.8,
+        mirror=False,
+        show_hud=False,
+    )
+    assert vis_cnt >= 1
+    drawn_px = np.any(aug > 0, axis=2)
+    forbidden = (mask_narrow == CLASS_WALL) | (mask_narrow == CLASS_PERSON) | (mask_narrow == CLASS_UNKNOWN)
+    assert int(np.count_nonzero(drawn_px & forbidden)) == 0
+
+    # Modo espejo: flipped horizontalmente sin HUD corrupto
+    aug_mirror, _ = render_v02_augmented_frame(
+        bg_black,
+        lines,
+        tracking_valid=True,
+        H_g2n=H_g2n,
+        K=K,
+        D=D,
+        safe_render_mask=safe_mask,
+        mirror=True,
+        show_hud=True,
+    )
+    assert aug_mirror.shape == (h, w, 3)
+
+    # Debug views no fallan y devuelven tamaños esperados
+    trk_dbg = render_tracking_debug_bgr(bg_black, None, safe_mask)
+    map_dbg = render_memory_map_bgr(memory, lines, np.array([0.0, 0.0]), np.array([0.0, 1.0]), True, "active")
+    mosaic = compose_v02_debug_view_rgb(bg_black, trk_dbg, map_dbg, [("Estado: active", (90, 240, 90))])
+    assert mosaic.shape == (720, 960, 3)
+
+
+def test_memory_recenter_and_obstacle_override():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, _ = build_initial_homography(1.20, 30.0)
+    memory = FloorMemoryGrid(resolution_m=0.05, size_cells=80, origin_x=-2.0, origin_y=-1.0)
+
+    mask_floor = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    for k in range(3):
+        memory.update_from_semantic_mask(mask_floor, H_g2n, K, D, now_s=1.0 + k * 0.1)
+
+    probe = np.array([[0.0, 1.8]], dtype=np.float64)
+    assert int(memory.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+
+    # Aparece un obstáculo en la imagen -> debe bloquear el punto en memoria
+    mask_obs = mask_floor.copy()
+    mask_obs[220:320, 260:380] = CLASS_OBSTACLE
+    for k in range(2):
+        memory.update_from_semantic_mask(mask_obs, H_g2n, K, D, now_s=2.0 + k * 0.1)
+    assert int(memory.classify_cells_xy(probe)[0]) == CELL_BLOCKED
+
+    # Recentrando al borde debe preservar celdas bloqueadas en coordenadas del mundo
+    shifted = memory.maybe_recenter(np.array([1.5, 2.5]), margin_m=1.5)
+    assert shifted
+    assert int(memory.classify_cells_xy(probe)[0]) == CELL_BLOCKED

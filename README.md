@@ -2,6 +2,40 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
+
+Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.
+
+```bash
+# 1. Compilar todo el workspace
+./scripts/anda build
+
+# 2. Iniciar ANDA V0.2 con visor AR
+./scripts/anda v0.2
+
+# Modo espejo y depuración:
+./scripts/anda v0.2 --mirror
+./scripts/anda v0.2 --debug
+./scripts/anda v0.2 --mirror --debug
+./scripts/anda v0.2 --no-gui
+```
+
+En otra terminal mientras `v0.2` está activo:
+
+```bash
+./scripts/anda v0.2-monitor   # telemetría en vivo
+./scripts/anda v0.2-reset     # reiniciar seguimiento, memoria y líneas
+```
+
+Para detener completamente todos los procesos y comprobar que la webcam quedó libre:
+
+```bash
+./scripts/anda stop
+fuser -v /dev/video0
+```
+
+Consulta la arquitectura, calibración inicial por altura/inclinación y limitaciones conocidas en [docs/ANDA_V02.md](docs/ANDA_V02.md).
+
 ## ANDA V0.1 · Sistema integrado sobre imágenes reales
 
 Primera versión funcional integrada que combina captura calibrada, posicionamiento 6DoF (ArUco), segmentación semántica (SegFormer-B0 INT8), mapa dinámico de ocupación (`anda_ar_occupancy`), planificador mundial de líneas (`anda_ar_algorithm`) y proyección AR (`anda_ar_system`).
