@@ -2,6 +2,7 @@
 """Prepara y ejecuta la matriz pública de ANDA Dataset Lab en el worktree."""
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -167,6 +168,45 @@ def run_case(name, case, args):
     send(evaluate)
 
 
+def summarize(names, label, output):
+    fields = ("augmented_fps", "augmented_missing_pct", "v02_coverage_pct", "visible_lines_pct",
+              "visible_toggle_pct", "tracking_lost_pct", "line_drift_m_p95", "line_step_m_p95",
+              "camera_horizontal_error_m_p95", "occluded_pixel_pct", "depth_checked_pixels",
+              "loss_events", "recoveries", "recovery_p95_s", "censored_losses")
+    cases = {}
+    flat = []
+    for name in names:
+        result = ROOT / WORK / "results" / label / name
+        metrics = json.loads((result / "dataset_metrics.json").read_text())
+        replay = json.loads((result / "results.json").read_text())
+        load = json.loads((result / "host_load.json").read_text())
+        samples = load["samples"]
+        cases[name] = {
+            "dataset": metrics,
+            "replay": replay,
+            "host_load": {
+                "sample_count": len(samples),
+                "antigravity_container_seen": bool(load["antigravity_containers_seen"]),
+                "external_cpu_observed_ge_1_core": load["external_cpu_observed_ge_1_core"],
+                "cpu_pressure_observed_ge_20_pct": load["cpu_pressure_observed_ge_20_pct"],
+                "peak_antigravity_cpu_cores": max((row["antigravity_cpu_cores"] for row in samples), default=None),
+                "peak_host_busy_pct": max((row["host_busy_pct"] for row in samples), default=None),
+                "peak_cpu_psi_avg10_pct": max((row["cpu_psi_avg10_pct"] for row in samples), default=None),
+            },
+        }
+        for run, dataset in zip(replay["runs"], metrics["runs"], strict=True):
+            data = {**run["summary"], **dataset}
+            flat.append({"case": name, "profile": run["profile"], "mode": metrics["mode"],
+                         **{field: data.get(field) for field in fields}})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.with_suffix(".json").write_text(json.dumps({"label": label, "cases": cases}, indent=2) + "\n",
+                                            encoding="utf-8")
+    with output.with_suffix(".csv").open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=("case", "profile", "mode", *fields))
+        writer.writeheader()
+        writer.writerows(flat)
+
+
 def main():
     cases = json.loads(CASE_FILE.read_text())
     checksum_file = CATALOG / "sha256.json"
@@ -180,13 +220,19 @@ def main():
     run.add_argument("--profiles", nargs="+", default=["pc", "pi4", "quality"], choices=["pc", "pi4", "quality"])
     run.add_argument("--rate", type=float, default=1.0)
     run.add_argument("--video", action="store_true")
-    for command in (prep, run):
+    summary = commands.add_parser("summarize")
+    summary.add_argument("--label", required=True)
+    summary.add_argument("--out", required=True, type=Path, help="ruta base para JSON y CSV")
+    for command in (prep, run, summary):
         command.add_argument("cases", nargs="*", metavar="CASO", help=", ".join(cases))
     args = cli.parse_args()
     if unknown := set(args.cases) - cases.keys():
         cli.error("Casos desconocidos: " + ", ".join(sorted(unknown)))
-    if args.mode == "run" and (not args.label or Path(args.label).name != args.label or args.label in (".", "..")):
+    if args.mode != "prepare" and (not args.label or Path(args.label).name != args.label or args.label in (".", "..")):
         cli.error("--label debe ser un nombre de directorio.")
+    if args.mode == "summarize":
+        summarize(args.cases or cases, args.label, args.out)
+        return
     for name in args.cases or cases:
         print(f"Dataset Lab · {name}", flush=True)
         if args.mode == "prepare":
