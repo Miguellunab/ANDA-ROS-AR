@@ -152,15 +152,15 @@ def render_v02_augmented_frame(
         and float(K[0, 0]) > 0.0
     )
 
-    if can_project and lines and base_alpha > 0.0:
-        if safe_render_mask is not None and safe_render_mask.shape[:2] == (h, w):
-            safe_u8 = (
-                safe_render_mask
-                if safe_render_mask.dtype == np.uint8
-                else (safe_render_mask.astype(np.uint8) * 255)
-            )
-        else:
-            safe_u8 = None
+    if (
+        can_project and lines and base_alpha > 0.0
+        and safe_render_mask is not None and safe_render_mask.shape == (h, w)
+    ):
+        safe_u8 = (
+            safe_render_mask
+            if safe_render_mask.dtype == np.uint8
+            else (safe_render_mask.astype(np.uint8) * 255)
+        )
         border_bgr = tuple(max(0, int(c * 0.65)) for c in color_bgr)
         limit = 16384
 
@@ -201,12 +201,9 @@ def render_v02_augmented_frame(
             if raw_px < 20:
                 continue
 
-            if safe_u8 is not None:
-                roi_mask &= safe_u8[y0:y1, x0:x1]
-                clipped_px = cv2.countNonZero(roi_mask)
-                if clipped_px < 35 or clipped_px < int(0.28 * raw_px):
-                    continue
-            elif raw_px < 20:
+            roi_mask &= safe_u8[y0:y1, x0:x1]
+            clipped_px = cv2.countNonZero(roi_mask)
+            if clipped_px < 35 or clipped_px < int(0.28 * raw_px):
                 continue
 
             visible_count += 1

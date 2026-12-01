@@ -389,6 +389,20 @@ def test_adaptive_wide_corridor_central_obstacle_and_continuous_turn():
     drawn = np.any(aug > 0, axis=2)
     assert int(np.count_nonzero(drawn & (mask_center_obs == CLASS_OBSTACLE))) == 0
 
+    for invalid_mask in (None, safe_mask[:-1], safe_mask[..., None]):
+        aug, vis_cnt = render_v02_augmented_frame(
+            np.zeros((h, w, 3), dtype=np.uint8),
+            lines_obs,
+            tracking_valid=True,
+            H_g2n=H_g2n,
+            K=K,
+            D=D,
+            safe_render_mask=invalid_mask,
+            show_hud=False,
+        )
+        assert vis_cnt == 0
+        assert not np.any(aug)
+
     # 4. Invalidación rápida de región desconocida
     probe_unk = np.array([[0.0, 1.5]], dtype=np.float64)
     mask_unk = np.full((h, w), CLASS_UNKNOWN, dtype=np.uint8)
