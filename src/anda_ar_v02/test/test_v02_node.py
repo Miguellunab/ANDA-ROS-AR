@@ -102,3 +102,23 @@ def test_reset_discards_mask_already_in_worker(node, monkeypatch):
     assert not node._perception_worker.is_alive()
     assert node._synced_bundle is None
     update_memory.assert_not_called()
+
+
+def test_colored_segmentation_is_subscribed_only_for_debug_view(node, monkeypatch):
+    debug_pub = Mock()
+    debug_pub.get_subscription_count.return_value = 0
+    monkeypatch.setattr(node, "debug_view_pub", debug_pub)
+
+    node._on_debug_timer()
+    assert node._segmentation_sub is None
+
+    debug_pub.get_subscription_count.return_value = 1
+    node._on_debug_timer()
+    subscription = node._segmentation_sub
+    assert subscription in node.subscriptions
+
+    node._latest_seg_msg = object()
+    debug_pub.get_subscription_count.return_value = 0
+    node._on_debug_timer()
+    assert subscription not in node.subscriptions
+    assert node._latest_seg_msg is None

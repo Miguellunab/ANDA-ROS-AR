@@ -231,7 +231,8 @@ class AndaV02Node(Node):
         self.create_subscription(Image, self.image_topic, self._on_image, sensor_qos)
         self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, info_qos)
         self.create_subscription(Image, self.semantic_mask_topic, self._on_semantic_mask, info_qos)
-        self.create_subscription(Image, self.segmentation_image_topic, self._on_seg_image, info_qos)
+        self._segmentation_qos = info_qos
+        self._segmentation_sub = None
 
         self.aug_pub = self.create_publisher(Image, "/anda/image_augmented", info_qos)
         self.debug_view_pub = self.create_publisher(Image, "/anda/debug_view", info_qos)
@@ -885,6 +886,15 @@ class AndaV02Node(Node):
 
     def _on_debug_timer(self) -> None:
         need_debug = self.debug_view_pub.get_subscription_count() > 0
+        if need_debug and self._segmentation_sub is None:
+            self._segmentation_sub = self.create_subscription(
+                Image, self.segmentation_image_topic, self._on_seg_image, self._segmentation_qos,
+            )
+        elif not need_debug and self._segmentation_sub is not None:
+            self.destroy_subscription(self._segmentation_sub)
+            self._segmentation_sub = None
+            self._latest_seg_msg = None
+
         need_map = self.memory_map_pub.get_subscription_count() > 0
         need_trk = self.tracking_debug_pub.get_subscription_count() > 0
         if not need_debug and not need_map and not need_trk:
