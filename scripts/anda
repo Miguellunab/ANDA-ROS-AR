@@ -501,8 +501,8 @@ case "${1:-}" in
     replay)
         shift
         exec podman run --rm --network=none --security-opt label=disable \
-            -e "ANDA_REPLAY_GIT_COMMIT=$(git -C "$root" rev-parse HEAD)" \
-            -e "ANDA_REPLAY_GIT_CHANGES=$(git -C "$root" status --short --untracked-files=no)" \
+            -e "ANDA_REPLAY_GIT_COMMIT=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)" \
+            -e "ANDA_REPLAY_GIT_CHANGES=$(git -C "$root" status --short --untracked-files=no 2>/dev/null || true)" \
             -v "$root:/workspace" "$image" bash -ec "$setup" -- /workspace/scripts/replay-lab "$@"
         ;;
     benchmark)

@@ -206,8 +206,10 @@ def indexed_source(args):
     depth = optional(path / "depth.txt", 1, lambda row: path / row[0])
     poses = optional(pose_path, 7, numeric, required=args.pose_file is not None, discard_ambiguous=True)
     imu = optional(imu_path, 3 if accel_only else 6, numeric, required=args.imu_file is not None)
-    if intrinsics is None or len(intrinsics) != 4:
-        raise ValueError("La secuencia indexada requiere intrínsecos fx fy cx cy.")
+    if intrinsics is not None and len(intrinsics) != 4:
+        raise ValueError("La calibración requiere cuatro intrínsecos fx fy cx cy.")
+    if intrinsics is None and distortion is not None:
+        raise ValueError("--distortion requiere intrínsecos conocidos.")
     if depth and args.depth_scale is None and args.format == "indexed":
         raise ValueError("Indica --depth-scale (unidades por metro) para las imágenes de profundidad.")
     return rgb, depth, poses, imu, intrinsics, distortion
