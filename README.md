@@ -2,13 +2,18 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+- [Instalar, calibrar y ejecutar en Raspberry Pi 4 con Debian 13 ARM64 o Fedora](docs/RASPBERRY_PI.md)
+- [Versiones de Git, decisiones y resultados de verificación](docs/PORTABILITY.md)
+
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 
 Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.
 
 ```bash
-# 1. Compilar todo el workspace
+# 1. Construir la imagen, compilar y descargar los pesos INT8
+./scripts/anda image
 ./scripts/anda build
+./scripts/anda download-model
 
 # 2. Iniciar ANDA V0.2 con visor AR
 ./scripts/anda v0.2
@@ -103,31 +108,7 @@ El visor abre `/camera/image_raw`. Amplía la ventana para ver más detalle. Si 
 
 ## Calibración de la webcam (Fase 1C)
 
-El contenedor incluye `ros-jazzy-camera-calibration` y monta `calibration/` en `/workspace/calibration` con permisos de escritura para guardar la calibración de forma persistente. Las dimensiones físicas medidas están registradas en [calibration/patterns.yaml](calibration/patterns.yaml) (tablero `9x6` esquinas internas, cuadros de `0.025 m`; marcador ArUco `DICT_4X4_50`, ID `0`, `0.150 m`).
-
-En una terminal gráfica de KDE:
-
-```bash
-./scripts/anda image
-./scripts/anda build
-./scripts/anda camera --gui fps:=30
-```
-
-En una segunda terminal:
-
-```bash
-./scripts/anda calibrate
-```
-
-Mueve el tablero frente a la cámara variando posición y orientación (barras `X`, `Y`, `Size` y `Skew`) hasta que se habilite **CALIBRATE**, púlsalo para calcular los parámetros intrínsecos y pulsa **COMMIT** para guardar en `calibration/webcam.yaml` mediante el servicio `/camera/v4l2_camera/set_camera_info`.
-
-Para verificar que `CameraInfo` publica la calibración de forma persistente (incluso tras reiniciar la cámara):
-
-```bash
-./scripts/anda exec ros2 run anda_ar_camera check_stream --seconds 5
-```
-
-El campo `calibrated_camera_info` debe coincidir con `camera_info_count` (> 0).
+Asigna `ANDA_VIDEO_DEVICE` a la ruta de captura y `ANDA_CALIBRATION` a un nombre local por cámara y modo. Abre `./scripts/anda camera --gui` y ejecuta `./scripts/anda calibrate` en otra terminal. **COMMIT** guarda `calibration/local/<nombre>/camera.yaml`. Usa el mismo modo de captura y calibra de nuevo si cambias la resolución o el enfoque. [Procedimiento completo](docs/RASPBERRY_PI.md#4-calibrar-esa-webcam)
 
 ## Posicionamiento espacial ArUco (Fase 1D)
 
@@ -314,7 +295,7 @@ Estados en `/anda/occupancy_map` (`nav_msgs/msg/OccupancyGrid`, `6,0 × 6,0 m`, 
 - `ANDA_VIDEO_DEVICE` selecciona el dispositivo en Fedora. Acepta `/dev/video0` o un enlace persistente de `/dev/v4l/by-id/` terminado en `video-index0`.
 - El launch acepta `width`, `height`, `fps`, `pixel_format`, `output_encoding`, `frame_id` y `camera_info_url`. `./scripts/anda camera --show-args` muestra los valores iniciales.
 - El formato inicial de captura es `YUYV` y la publicación predeterminada es `rgb8`. El dominio es **43** y los nodos se ejecutan dentro del mismo contenedor sin red externa. Ejecuta los comandos ROS con `./scripts/anda exec`.
-- La cámara publica `/camera/image_raw` y `/camera/camera_info`. `camera.launch.py` carga automáticamente `file:///workspace/calibration/webcam.yaml`; mientras ese archivo no exista, espera `K[0] = 0` (`calibrated_camera_info: 0`). Si necesitas otra ruta, pasa `camera_info_url:=file:///workspace/calibration/otro.yaml`.
+- La cámara publica `/camera/image_raw` y `/camera/camera_info`. `camera.launch.py` carga automáticamente `file:///workspace/calibration/webcam.yaml`; mientras ese archivo no exista, espera `K[0] = 0` (`calibrated_camera_info: 0`). Con `ANDA_CALIBRATION`, el script carga la calibración local seleccionada.
 
 Si la cámara está ocupada, usa `fuser -v /dev/video0` y cierra la aplicación que la está usando. Si el visor falla, ejecuta el modo gráfico desde una terminal de la sesión KDE con `DISPLAY` y `xauth` disponibles. El script pasa al contenedor una cookie temporal y el socket de XWayland.
 

@@ -2,13 +2,79 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-image=localhost/anda-ros-ar:jazzy
-container=anda-ros-ar
+image=${ANDA_IMAGE:-localhost/anda-ros-ar:jazzy-portability}
+container=${ANDA_CONTAINER:-anda-ros-ar}
 setup='source /opt/ros/jazzy/setup.bash
 if [[ -f /workspace/install/local_setup.bash ]]; then
     source /workspace/install/local_setup.bash
 fi
 exec "$@"'
+
+camera_options() {
+    local requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0} device
+    if ! device=$(readlink -e -- "$requested_device") ||
+        [[ ! -c "$device" || ! -r "$device" || ! -w "$device" ]]; then
+        echo "No se puede acceder a $requested_device. Revisa ./scripts/anda cameras y los permisos." >&2
+        exit 1
+    fi
+    options=(--rm --network=none --runtime crun --group-add keep-groups
+        --security-opt label=disable --stop-signal SIGINT --device "$device:/dev/video0")
+}
+
+gui_options() {
+    local cookie
+    : "${DISPLAY:?Se requiere una sesión X11/XWayland (o usa --no-gui para V0.2)}"
+    auth_file=$(mktemp)
+    trap 'rm -f -- "$auth_file"' EXIT
+    cookie=$(xauth nlist "$DISPLAY")
+    if [[ -z "$cookie" ]]; then
+        echo 'No hay una cookie X11 para DISPLAY en la sesión actual.' >&2
+        exit 1
+    fi
+    # FamilyWild lets the cookie match the container's local hostname.
+    printf '%s\n' "$cookie" | sed 's/^..../ffff/' | xauth -f "$auth_file" nmerge -
+    options+=(-e DISPLAY -e XAUTHORITY=/tmp/anda.Xauthority
+        -e QT_X11_NO_MITSHM=1 -v /tmp/.X11-unix:/tmp/.X11-unix:ro
+        -v "$auth_file:/tmp/anda.Xauthority:ro")
+}
+
+calibration_options() {
+    local access=$1 name=${ANDA_CALIBRATION:-} arg dir
+    shift
+    if [[ -z "$name" ]]; then
+        if [[ -n "${ANDA_VIDEO_DEVICE:-}" || "${ANDA_PROFILE:-pc}" == pi4 ]]; then
+            for arg in "$@"; do
+                [[ "$arg" == camera_info_url:=* ]] && return 0
+            done
+            if [[ "$access" == ro ]]; then
+                echo 'Selecciona la calibración de esta cámara con ANDA_CALIBRATION.' >&2
+                exit 1
+            fi
+            launch_args+=(camera_info_url:=file:///tmp/anda-uncalibrated.yaml)
+        fi
+        return 0
+    fi
+    if [[ ! "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+        echo 'ANDA_CALIBRATION debe empezar por letra o número y usar solo letras, números, puntos, guiones o guiones bajos.' >&2
+        exit 2
+    fi
+    for arg in "$@"; do
+        if [[ "$arg" == camera_info_url:=* || "$arg" == video_device:=* ]]; then
+            echo 'Con ANDA_CALIBRATION, selecciona la cámara con ANDA_VIDEO_DEVICE y omite camera_info_url.' >&2
+            exit 2
+        fi
+    done
+    dir="$root/calibration/local/$name"
+    if [[ "$access" == rw ]]; then
+        mkdir -p -- "$dir"
+        options+=(-e ANDA_CALIBRATION_WRITABLE=1)
+    elif [[ ! -s "$dir/camera.yaml" ]]; then
+        echo "Falta $dir/camera.yaml. Ejecuta ./scripts/anda camera --gui y ./scripts/anda calibrate." >&2
+        exit 1
+    fi
+    options+=(-v "$dir:/anda-calibration:$access")
+    launch_args+=(camera_info_url:=file:///anda-calibration/camera.yaml)
+}
 
 case "${1:-}" in
     image)
@@ -18,20 +84,30 @@ case "${1:-}" in
         podman run --rm --network=none -v "$root:/workspace:Z" "$image" \
             bash -ec "$setup" -- colcon build --symlink-install --packages-select anda_ar_camera anda_ar_pose anda_ar_lines anda_ar_perception anda_ar_floor anda_ar_occupancy anda_ar_algorithm anda_ar_system anda_ar_v02
         ;;
+    verify)
+        if [[ ! -f "$root/install/local_setup.bash" || ! -f "$root/models/segformer-b0-ade20k-int8.onnx" ]]; then
+            echo 'Ejecuta ./scripts/anda build y ./scripts/anda download-model antes de verify.' >&2
+            exit 1
+        fi
+        exec podman run --rm --network=none -v "$root:/workspace:ro,z" "$image" \
+            bash -ec "$setup" -- python3 /workspace/scripts/verify_install.py
+        ;;
     download-model)
         shift
         exec python3 "$root/scripts/download_model.py" "$@"
         ;;
+    cameras)
+        v4l2-ctl --list-devices
+        for camera in /dev/v4l/by-id/* /dev/v4l/by-path/*; do
+            if [[ -e "$camera" ]]; then
+                printf '%s -> %s\n' "$camera" "$(readlink -e -- "$camera")"
+            fi
+        done
+        ;;
     camera|inspect)
         action=$1
         shift
-        requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
-        if ! device=$(readlink -e -- "$requested_device") ||
-            [[ ! -c "$device" || ! -r "$device" || ! -w "$device" ]]; then
-            echo "No se puede acceder al dispositivo de video $requested_device." >&2
-            exit 1
-        fi
-        options=(--rm --network=none --security-opt label=disable --device "$device:/dev/video0")
+        camera_options
         if [[ "$action" == inspect ]]; then
             exec podman run "${options[@]}" "$image" v4l2-ctl -d /dev/video0 --all --list-formats-ext
         fi
@@ -41,25 +117,13 @@ case "${1:-}" in
         fi
         if [[ "${1:-}" == --gui ]]; then
             shift
-            : "${DISPLAY:?Se requiere DISPLAY para abrir el visor X11/XWayland}"
-            auth_file=$(mktemp)
-            trap 'unlink "$auth_file"' EXIT
-            cookie=$(xauth nlist "$DISPLAY")
-            if [[ -z "$cookie" ]]; then
-                echo 'No hay una cookie X11 para DISPLAY en la sesión actual.' >&2
-                exit 1
-            fi
-            # FamilyWild lets the cookie match the container's local hostname.
-            printf '%s\n' "$cookie" | sed 's/^..../ffff/' | xauth -f "$auth_file" nmerge -
-            options+=(-e DISPLAY -e XAUTHORITY=/tmp/anda.Xauthority
-                -e QT_X11_NO_MITSHM=1 -v /tmp/.X11-unix:/tmp/.X11-unix:ro
-                -v "$auth_file:/tmp/anda.Xauthority:ro")
+            gui_options
         fi
-        mkdir -p "$root/calibration"
+        launch_args=()
+        calibration_options rw "$@"
         podman run "${options[@]}" --name "$container" \
             -v "$root:/workspace:ro" \
-            -v "$root/calibration:/workspace/calibration:rw" \
-            "$image" bash -ec "$setup" -- ros2 launch anda_ar_camera camera.launch.py "$@"
+            "$image" bash -ec "$setup" -- ros2 launch anda_ar_camera camera.launch.py "${launch_args[@]}" "$@"
         ;;
     viewer)
         topic=${2:-/camera/image_raw}
@@ -258,31 +322,12 @@ case "${1:-}" in
             echo 'No se encontró el modelo por defecto. Ejecuta ./scripts/anda download-model antes de iniciar ANDA V0.1.' >&2
             exit 1
         fi
-        requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
-        if ! device=$(readlink -e -- "$requested_device") ||
-            [[ ! -c "$device" || ! -r "$device" || ! -w "$device" ]]; then
-            echo "No se puede acceder al dispositivo de video $requested_device." >&2
-            exit 1
-        fi
-        options=(--rm --network=none --security-opt label=disable --device "$device:/dev/video0")
+        camera_options
         if [[ "$use_gui" == true ]]; then
-            : "${DISPLAY:?Se requiere DISPLAY para abrir el visor X11/XWayland (o usa --no-gui)}"
-            auth_file=$(mktemp)
-            trap 'unlink "$auth_file"' EXIT
-            cookie=$(xauth nlist "$DISPLAY")
-            if [[ -z "$cookie" ]]; then
-                echo 'No hay una cookie X11 para DISPLAY en la sesión actual.' >&2
-                exit 1
-            fi
-            printf '%s\n' "$cookie" | sed 's/^..../ffff/' | xauth -f "$auth_file" nmerge -
-            options+=(-e DISPLAY -e XAUTHORITY=/tmp/anda.Xauthority
-                -e QT_X11_NO_MITSHM=1 -v /tmp/.X11-unix:/tmp/.X11-unix:ro
-                -v "$auth_file:/tmp/anda.Xauthority:ro")
+            gui_options
         fi
-        mkdir -p "$root/calibration"
         podman run "${options[@]}" --name "$container" \
             -v "$root:/workspace:ro" \
-            -v "$root/calibration:/workspace/calibration:rw" \
             "$image" bash -ec "$setup" -- ros2 launch anda_ar_system anda_v01.launch.py "${launch_args[@]}"
         ;;
     v0.1-node)
@@ -323,59 +368,49 @@ case "${1:-}" in
             echo 'Ejecuta ./scripts/anda build antes de iniciar ANDA V0.2.' >&2
             exit 1
         fi
+        profile=${ANDA_PROFILE:-pc}
+        profile_args=()
+        case "$profile" in
+            pc) ;;
+            pi4)
+                profile_args=(fps:=15 perception_target_fps:=3.0 perception_threads:=2
+                    perception_input_width:=256 perception_input_height:=192 debug_fps:=3.0 gui:=false)
+                ;;
+            *)
+                echo "Perfil desconocido: $profile. Usa pc o pi4." >&2
+                exit 2
+                ;;
+        esac
         use_gui=true
         has_model_arg=false
         launch_args=()
-        for arg in "$@"; do
+        for arg in "${profile_args[@]}" "$@"; do
             case "$arg" in
-                --mirror) launch_args+=(mirror:=true) ;;
-                --debug) launch_args+=(debug:=true) ;;
-                --no-gui)
+                --mirror) arg=mirror:=true ;;
+                --debug) arg=debug:=true ;;
+                --gui|gui:=true)
+                    use_gui=true
+                    arg=gui:=true
+                    ;;
+                --no-gui|gui:=false)
                     use_gui=false
-                    launch_args+=(gui:=false)
+                    arg=gui:=false
                     ;;
-                gui:=false)
-                    use_gui=false
-                    launch_args+=("$arg")
-                    ;;
-                model_path:=*)
-                    has_model_arg=true
-                    launch_args+=("$arg")
-                    ;;
-                *)
-                    launch_args+=("$arg")
-                    ;;
+                model_path:=*) has_model_arg=true ;;
             esac
+            launch_args+=("$arg")
         done
         if [[ "$has_model_arg" == false && ! -f "$root/models/segformer-b0-ade20k-int8.onnx" ]]; then
-            echo 'No se encontró el modelo por defecto. Ejecuta ./scripts/anda download-model antes de iniciar ANDA V0.2.' >&2
+            echo 'No se encontró el modelo por defecto. Ejecuta ./scripts/anda download-model.' >&2
             exit 1
         fi
-        requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
-        if ! device=$(readlink -e -- "$requested_device") ||
-            [[ ! -c "$device" || ! -r "$device" || ! -w "$device" ]]; then
-            echo "No se puede acceder al dispositivo de video $requested_device." >&2
-            exit 1
-        fi
-        options=(--rm --network=none --security-opt label=disable --device "$device:/dev/video0")
+        camera_options
+        calibration_options ro "$@"
         if [[ "$use_gui" == true ]]; then
-            : "${DISPLAY:?Se requiere DISPLAY para abrir el visor X11/XWayland (o usa --no-gui)}"
-            auth_file=$(mktemp)
-            trap 'unlink "$auth_file"' EXIT
-            cookie=$(xauth nlist "$DISPLAY")
-            if [[ -z "$cookie" ]]; then
-                echo 'No hay una cookie X11 para DISPLAY en la sesión actual.' >&2
-                exit 1
-            fi
-            printf '%s\n' "$cookie" | sed 's/^..../ffff/' | xauth -f "$auth_file" nmerge -
-            options+=(-e DISPLAY -e XAUTHORITY=/tmp/anda.Xauthority
-                -e QT_X11_NO_MITSHM=1 -v /tmp/.X11-unix:/tmp/.X11-unix:ro
-                -v "$auth_file:/tmp/anda.Xauthority:ro")
+            gui_options
         fi
-        mkdir -p "$root/calibration"
         podman run "${options[@]}" --name "$container" \
             -v "$root:/workspace:ro" \
-            -v "$root/calibration:/workspace/calibration:rw" \
             "$image" bash -ec "$setup" -- ros2 launch anda_ar_v02 anda_v02.launch.py "${launch_args[@]}"
         ;;
     v0.2-node)
@@ -407,8 +442,10 @@ case "${1:-}" in
     stop)
         requested_device=${ANDA_VIDEO_DEVICE:-/dev/video0}
         if podman container exists "$container" >/dev/null 2>&1; then
-            podman stop -t 5 "$container" >/dev/null 2>&1 || true
-            podman rm -f "$container" >/dev/null 2>&1 || true
+            if ! podman stop --ignore -t 15 "$container" >/dev/null && podman container exists "$container"; then
+                exit 1
+            fi
+            podman rm --ignore "$container" >/dev/null
             echo "Contenedor $container detenido."
         else
             echo "El contenedor $container ya estaba detenido."
@@ -430,6 +467,10 @@ case "${1:-}" in
         fi
         if ! podman exec "$container" printenv DISPLAY >/dev/null 2>&1; then
             echo 'La cámara se inició sin soporte gráfico; reiníciala con ./scripts/anda camera --gui fps:=30.' >&2
+            exit 1
+        fi
+        if [[ $(podman exec "$container" printenv ANDA_CALIBRATION_WRITABLE || true) != 1 ]]; then
+            echo 'Reinicia camera --gui con ANDA_CALIBRATION para guardar en un archivo local.' >&2
             exit 1
         fi
         has_size=false
@@ -456,12 +497,28 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 run camera_calibration cameracalibrator "${args[@]}"
         ;;
+    benchmark)
+        shift
+        exec podman exec "$container" bash -ec "$setup" -- python3 /workspace/scripts/benchmark.py "$@"
+        ;;
+    stats)
+        podman stats --no-stream --format 'CPU {{.CPUPerc}} | RAM {{.MemUsage}} ({{.MemPerc}})' "$container"
+        found_sensor=false
+        for zone in /sys/class/thermal/thermal_zone*; do
+            [[ -r "$zone/temp" && -r "$zone/type" ]] || continue
+            awk -v sensor="$(cat "$zone/type")" 'NF { printf "%s %.1f °C\n", sensor, $1 / 1000 }' "$zone/temp"
+            found_sensor=true
+        done
+        if [[ "$found_sensor" == false ]]; then
+            echo 'Temperatura no disponible en las zonas térmicas del host.'
+        fi
+        ;;
     exec)
         shift
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|download-model [fp32|int8|all]|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|occupancy [argumentos ROS]|occupancy-pipeline [argumentos ROS]|v0.1 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.1-node [argumentos ROS]|v0.1-monitor|v0.1-reset|v0.2 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.2-node [argumentos ROS]|v0.2-monitor|v0.2-reset|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|occupancy-monitor|occupancy-reset|stop|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|verify|download-model [fp32|int8|all]|cameras|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|occupancy [argumentos ROS]|occupancy-pipeline [argumentos ROS]|v0.1 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.1-node [argumentos ROS]|v0.1-monitor|v0.1-reset|v0.2 [--mirror] [--debug] [--gui|--no-gui] [argumentos ROS]|v0.2-node [argumentos ROS]|v0.2-monitor|v0.2-reset|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|occupancy-monitor|occupancy-reset|benchmark [--seconds N]|stats|stop|exec COMANDO}' >&2
         exit 2
         ;;
 esac

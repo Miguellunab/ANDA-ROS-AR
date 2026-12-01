@@ -12,7 +12,7 @@ Desde la raíz del repositorio (en el host con conexión a internet):
 ./scripts/anda download-model all
 ```
 
-Esto ejecuta `scripts/download_model.py`, descarga los archivos desde `manifest.json` y verifica sus sumas `SHA-256`.
+Esto ejecuta `scripts/download_model.py`, descarga los archivos desde la revisión fijada en `manifest.json` y verifica sus sumas `SHA-256`.
 
 ## Modelo utilizado en Fase 2A
 

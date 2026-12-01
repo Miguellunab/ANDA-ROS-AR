@@ -13,6 +13,8 @@ def generate_launch_description():
         "fps": "30",
         "width": "640",
         "height": "480",
+        "pixel_format": "YUYV",
+        "camera_info_url": "file:///workspace/calibration/webcam.yaml",
         "gui": "true",
         "debug": "false",
         "mirror": "false",
@@ -30,6 +32,9 @@ def generate_launch_description():
         "strict_mask_clip": "true",
         "perception_target_fps": "6.0",
         "perception_threads": "3",
+        "perception_input_width": "320",
+        "perception_input_height": "256",
+        "debug_fps": "8.0",
         "model_path": "/workspace/models/segformer-b0-ade20k-int8.onnx",
     }
 
@@ -42,6 +47,8 @@ def generate_launch_description():
             "fps": LaunchConfiguration("fps"),
             "width": LaunchConfiguration("width"),
             "height": LaunchConfiguration("height"),
+            "pixel_format": LaunchConfiguration("pixel_format"),
+            "camera_info_url": LaunchConfiguration("camera_info_url"),
         }.items(),
     )
 
@@ -53,6 +60,8 @@ def generate_launch_description():
             "mirror": LaunchConfiguration("mirror"),
             "target_fps": LaunchConfiguration("perception_target_fps"),
             "intra_op_threads": LaunchConfiguration("perception_threads"),
+            "input_width": LaunchConfiguration("perception_input_width"),
+            "input_height": LaunchConfiguration("perception_input_height"),
             "model_path": LaunchConfiguration("model_path"),
         }.items(),
     )
@@ -64,6 +73,7 @@ def generate_launch_description():
         launch_arguments={
             "mirror": LaunchConfiguration("mirror"),
             "show_hud": LaunchConfiguration("show_hud"),
+            "debug_fps": LaunchConfiguration("debug_fps"),
             "camera_height_m": LaunchConfiguration("camera_height_m"),
             "camera_pitch_deg": LaunchConfiguration("camera_pitch_deg"),
             "camera_roll_deg": LaunchConfiguration("camera_roll_deg"),
