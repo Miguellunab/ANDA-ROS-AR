@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>anda_ar_algorithm</name>
+  <version>0.1.0</version>
+  <description>Planificador de marcas ancladas a un entorno métrico para ANDA.</description>
+  <maintainer email="anda@example.invalid">Equipo ANDA</maintainer>
+  <license>UNLICENSED</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
