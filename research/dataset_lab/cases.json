@@ -1,0 +1,177 @@
+{
+  "tum-floor": {
+    "source": "rgbd_dataset_freiburg1_floor",
+    "assets": [
+      [
+        "https://webshare.cvg.cit.tum.de/g/rgbd/dataset/freiburg1/rgbd_dataset_freiburg1_floor.tgz",
+        740000000
+      ]
+    ],
+    "import": [
+      "--format",
+      "tum",
+      "--tum-camera",
+      "freiburg1",
+      "--seconds",
+      "14"
+    ],
+    "floor_rois": [
+      [
+        0,
+        120,
+        241,
+        355,
+        435
+      ],
+      [
+        8,
+        95,
+        315,
+        365,
+        454
+      ]
+    ]
+  },
+  "tum-walking": {
+    "source": "rgbd_dataset_freiburg3_walking_static",
+    "assets": [
+      [
+        "https://webshare.cvg.cit.tum.de/g/rgbd/dataset/freiburg3/rgbd_dataset_freiburg3_walking_static.tgz",
+        480000000
+      ]
+    ],
+    "import": [
+      "--format",
+      "tum",
+      "--tum-camera",
+      "freiburg3",
+      "--start",
+      "3",
+      "--seconds",
+      "14"
+    ],
+    "floor_rois": [
+      [
+        6,
+        8,
+        357,
+        52,
+        468
+      ],
+      [
+        8,
+        8,
+        357,
+        52,
+        468
+      ],
+      [
+        6,
+        350,
+        441,
+        400,
+        478
+      ]
+    ]
+  },
+  "eth-light": {
+    "source": "desk_global_light_changes",
+    "assets": [
+      [
+        "https://www.eth3d.net/data/slam/datasets/desk_global_light_changes_mono.zip",
+        550000000
+      ],
+      [
+        "https://www.eth3d.net/data/slam/datasets/desk_global_light_changes_rgbd.zip",
+        225000000
+      ],
+      [
+        "https://www.eth3d.net/data/slam/datasets/desk_global_light_changes_imu.zip",
+        3000000
+      ]
+    ],
+    "import": [
+      "--format",
+      "eth3d",
+      "--start",
+      "23",
+      "--seconds",
+      "16"
+    ]
+  },
+  "citec": {
+    "source": "citec.mp4",
+    "assets": [
+      [
+        "https://upload.wikimedia.org/wikipedia/commons/2/25/Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+        40000000
+      ]
+    ],
+    "transcode": {
+      "seek": "45",
+      "duration": "14",
+      "filters": "fps=25",
+      "quality": "4"
+    },
+    "import": [
+      "--source-fps",
+      "25",
+      "--seconds",
+      "14"
+    ]
+  },
+  "riverside": {
+    "source": "riverside.mp4",
+    "assets": [
+      [
+        "https://upload.wikimedia.org/wikipedia/commons/e/e2/Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        15000000
+      ]
+    ],
+    "transcode": {
+      "seek": "5",
+      "duration": "14",
+      "filters": "scale=-2:640",
+      "quality": "3"
+    },
+    "import": [
+      "--seconds",
+      "12"
+    ]
+  },
+  "tum-turn": {
+    "source": "rgbd_dataset_freiburg2_pioneer_360",
+    "assets": [
+      [
+        "https://webshare.cvg.cit.tum.de/g/rgbd/dataset/freiburg2/rgbd_dataset_freiburg2_pioneer_360.tgz",
+        760000000
+      ]
+    ],
+    "import": [
+      "--format",
+      "tum",
+      "--tum-camera",
+      "freiburg2",
+      "--start",
+      "4",
+      "--seconds",
+      "15"
+    ],
+    "floor_rois": [
+      [
+        0,
+        80,
+        360,
+        405,
+        460
+      ],
+      [
+        4,
+        145,
+        325,
+        510,
+        460
+      ]
+    ]
+  }
+}

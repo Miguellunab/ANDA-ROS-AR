@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Prepara y ejecuta la matriz pública de ANDA Dataset Lab en el worktree."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import time
+from urllib.parse import urlparse
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOG = ROOT / "research/dataset_lab"
+WORK = Path(".dataset-lab")
+REPLAY = ["./scripts/anda", "replay"]
+CASE_FILE = CATALOG / "cases.json"
+
+
+def send(command):
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def prepare(name, case, checksums):
+    sources = ROOT / WORK / "sources"
+    raw = ROOT / WORK / "raw"
+    sources.mkdir(parents=True, exist_ok=True)
+    raw.mkdir(exist_ok=True)
+    bag = WORK / "bags" / name
+    if (ROOT / bag / "dataset.json").is_file():
+        return
+    archives = []
+    for url, ceiling in case["assets"]:
+        local = sources / Path(urlparse(url).path).name
+        pending = local.with_name(local.name + ".part")
+        if not local.is_file():
+            if shutil.disk_usage(sources).free < max(3 * ceiling, 1_000_000_000):
+                raise RuntimeError(f"Espacio insuficiente para preparar {name}.")
+            send(["curl", "-fLSs", "--retry", "2", "--max-time", "420", "--max-filesize", str(ceiling),
+                  "-o", str(pending), url])
+            pending.rename(local)
+        if local.stat().st_size > ceiling:
+            raise ValueError(f"{local.name} supera el límite del catálogo.")
+        expected = checksums.get(local.name)
+        if expected:
+            with local.open("rb") as file:
+                actual = hashlib.file_digest(file, "sha256").hexdigest()
+            if actual != expected:
+                raise ValueError(f"SHA-256 inesperado para {local.name}.")
+        archives.append(local)
+
+    if "transcode" in case:
+        source = WORK / "sources" / case["source"]
+        temporary = (ROOT / source).with_suffix(".part.mp4")
+        video = case["transcode"]
+        send(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-threads", "2", "-filter_threads", "1",
+              "-ss", video["seek"], "-i", str(archives[0]), "-t", video["duration"], "-vf", video["filters"], "-an",
+              "-c:v", "mpeg4", "-q:v", video["quality"], "-threads", "2", "-pix_fmt", "yuv420p", str(temporary)])
+        temporary.replace(ROOT / source)
+    else:
+        for archive in archives:
+            if archive.suffix == ".zip":
+                with zipfile.ZipFile(archive) as file:
+                    file.extractall(raw)
+            else:
+                with tarfile.open(archive, "r:gz") as file:
+                    file.extractall(raw, filter="data")
+        source = WORK / "raw" / case["source"]
+    send([*REPLAY, "import", source, bag, "--fps", "10", *case["import"]])
+
+
+def cpu_snapshot():
+    fields = Path("/proc/stat").read_text().splitlines()[0].split()
+    ticks = list(map(int, fields[1:9]))
+    pressure = Path("/proc/pressure/cpu").read_text().split()[1].partition("=")[2]
+    return sum(ticks), sum(ticks[3:5]), float(pressure)
+
+
+def other_processes(container_ids):
+    tasks = {}
+    for item in Path("/proc").glob("[0-9]*"):
+        try:
+            name, _, fields = (item / "stat").read_text().rpartition(")")
+            cmdline = (item / "cmdline").read_bytes().lower()
+            relevant = (b"antigravity" in cmdline or b"anda-ai-lab" in cmdline
+                        or "antigravity" in name.lower())
+            if not relevant and container_ids:
+                cgroup = (item / "cgroup").read_text()
+                relevant = any(container_id in cgroup for container_id in container_ids)
+            if relevant:
+                values = fields.split()
+                tasks[(item.name, values[19])] = int(values[11]) + int(values[12])
+        except (OSError, IndexError, ValueError):
+            continue
+    return tasks
+
+
+def ai_containers():
+    result = subprocess.run(["podman", "ps", "--format", "{{.ID}} {{.Names}} {{.Image}}"], capture_output=True)
+    return {
+        fields[0]: fields[1] for line in result.stdout.decode().splitlines()
+        if (fields := line.split()) and any(key in line.lower() for key in ("anda-ai-lab", "antigravity"))
+    }
+
+
+def measured(command, log):
+    baseline = cpu_snapshot()
+    containers = ai_containers()
+    old_tasks = other_processes(containers)
+    previous_time = time.monotonic()
+    hz = os.sysconf("SC_CLK_TCK")
+    samples = []
+    with subprocess.Popen(command, cwd=ROOT) as process:
+        while True:
+            try:
+                code = process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                code = None
+            now = time.monotonic()
+            current = cpu_snapshot()
+            containers.update(ai_containers())
+            current_tasks = other_processes(containers)
+            elapsed = max(now - previous_time, 0.001)
+            external_ticks = sum(max(0, ticks - old_tasks[pid]) for pid, ticks in current_tasks.items()
+                                 if pid in old_tasks)
+            tick_delta = current[0] - baseline[0]
+            if tick_delta > 0 and elapsed >= 0.5:
+                busy = 100 * (1 - (current[1] - baseline[1]) / tick_delta)
+                samples.append({"elapsed_s": round(elapsed, 2), "host_busy_pct": round(busy, 1),
+                                "cpu_psi_avg10_pct": current[2],
+                                "antigravity_cpu_cores": round(external_ticks / hz / elapsed, 2)})
+            previous_time, baseline, old_tasks = now, current, current_tasks
+            if code is not None:
+                break
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(json.dumps({"antigravity_containers_seen": sorted(containers.values()),
+                               "external_cpu_observed_ge_1_core": any(s["antigravity_cpu_cores"] >= 1 for s in samples),
+                               "cpu_pressure_observed_ge_20_pct": any(s["cpu_psi_avg10_pct"] >= 20 for s in samples),
+                               "samples": samples}, indent=2) + "\n", encoding="utf-8")
+    if code != 0:
+        raise subprocess.CalledProcessError(code, command)
+
+
+def run_case(name, case, args):
+    bag = WORK / "bags" / name
+    result = WORK / "results" / args.label / name
+    floor = WORK / "planes" / f"{name}.json"
+    if not (ROOT / bag / "dataset.json").is_file():
+        raise ValueError(f"Prepara primero el caso {name}.")
+    command = [*REPLAY, "compare", bag, "--out", result, "--domain", str(args.domain),
+               "--profiles", *args.profiles, "--rate", str(args.rate), "--reference-geometry"]
+    if args.video:
+        command.append("--video")
+    if (ROOT / result).exists():
+        raise ValueError(f"El resultado ya existe: {result}.")
+    measured(command, ROOT / result / "host_load.json")
+    evaluate = [*REPLAY, "evaluate", bag, result]
+    if rois := case.get("floor_rois"):
+        command = [*REPLAY, "floor-plane", bag, "--out", floor]
+        for roi in rois:
+            command.extend(["--roi", *map(str, roi)])
+        send(command)
+        evaluate.extend(["--floor", floor])
+    send(evaluate)
+
+
+def main():
+    cases = json.loads(CASE_FILE.read_text())
+    checksum_file = CATALOG / "sha256.json"
+    checksums = json.loads(checksum_file.read_text()) if checksum_file.is_file() else {}
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(dest="mode", required=True)
+    prep = commands.add_parser("prepare")
+    run = commands.add_parser("run")
+    run.add_argument("--label", required=True)
+    run.add_argument("--domain", type=int, default=87, choices=range(102), metavar="0–101")
+    run.add_argument("--profiles", nargs="+", default=["pc", "pi4", "quality"], choices=["pc", "pi4", "quality"])
+    run.add_argument("--rate", type=float, default=1.0)
+    run.add_argument("--video", action="store_true")
+    for command in (prep, run):
+        command.add_argument("cases", nargs="*", metavar="CASO", help=", ".join(cases))
+    args = cli.parse_args()
+    if unknown := set(args.cases) - cases.keys():
+        cli.error("Casos desconocidos: " + ", ".join(sorted(unknown)))
+    if args.mode == "run" and (not args.label or Path(args.label).name != args.label or args.label in (".", "..")):
+        cli.error("--label debe ser un nombre de directorio.")
+    for name in args.cases or cases:
+        print(f"Dataset Lab · {name}", flush=True)
+        if args.mode == "prepare":
+            prepare(name, cases[name], checksums)
+        else:
+            run_case(name, cases[name], args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"Dataset Lab: {exc}") from exc

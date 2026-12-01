@@ -1,0 +1,10 @@
+{
+  "Eyetracker_Walk_through_CITEC_Bielefeld.ogv": "d055c0bea545490830903373f78ad866042dcb05dab58055bbae00e4d2c82cce",
+  "Walking_along_a_rural_riverside_path_in_Japan_June2025.webm": "9fa5466ab57a5ef4868f3ac70b3bd2a3d03d1db2ce03bdf0eff15b1c8a0d6d5d",
+  "desk_global_light_changes_imu.zip": "8b9cd5ea31290e9bde67f87a8052c0454044a3d7e667f3349fd9ac0ff2ad5053",
+  "desk_global_light_changes_mono.zip": "556487708b3391a5073750c5c02fc4def2eda9e3dd4f0e01559be0fa72ffff31",
+  "desk_global_light_changes_rgbd.zip": "f8824c452b09713536fd0479dc3da82b71b1b0057aa4b10695540651b0626f63",
+  "rgbd_dataset_freiburg1_floor.tgz": "16f8e7f13e0fc3983711b5d9db8ee663c73a5e29225b64dbe5ccaa9257e082bb",
+  "rgbd_dataset_freiburg2_pioneer_360.tgz": "35bd9d764e29a52a90c166ae93fe648a1c540f636c5f690d87aca5f884e2c8ce",
+  "rgbd_dataset_freiburg3_walking_static.tgz": "8aca832bf01746aa95fcc0b15bf42d78ad3bb8edef672ba4cc94a404b194f6c1"
+}

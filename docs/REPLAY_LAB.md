@@ -170,6 +170,13 @@ reproducción conserva los headers y el orden de recepción. V0.2.2 sigue
 procesando cámara y calibración. La sincronización de relojes del
 dispositivo, el SDK y la fusión de pose e IMU quedan para esa integración.
 
+## Datos externos
+
+Dataset Lab añade importación de vídeo y secuencias indexadas,
+`--depth-topic` para profundidad opcional y métricas de referencia
+con `compare --reference-geometry` y `evaluate`.
+Consulta la [guía de Dataset Lab](DATASET_LAB.md).
+
 ## Verificación inicial
 
 - Compilación con `colcon build --symlink-install` en el contenedor Jazzy de
