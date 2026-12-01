@@ -7,3 +7,5 @@ __pycache__/
 /models/*.onnx
 /models/*.onnx.data
 /models/*.tmp
+
+/calibration/local/

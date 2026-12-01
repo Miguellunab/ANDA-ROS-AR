@@ -3,7 +3,7 @@
   "models": {
     "fp32": {
       "filename": "segformer-b0-ade20k-fp32.onnx",
-      "url": "https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model.onnx",
+      "url": "https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/d3e5499fa8701ff0453ca940a8dfeae39b2f1504/onnx/model.onnx",
       "sha256": "3e5c18a4be395f16646438d54c42377ddc202edfa33d5eced0c9506de75c44c2",
       "size_bytes": 15335446,
       "license": "NVIDIA Source Code License for SegFormer (non-commercial research/evaluation only)",
@@ -12,7 +12,7 @@
     },
     "int8": {
       "filename": "segformer-b0-ade20k-int8.onnx",
-      "url": "https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model_quantized.onnx",
+      "url": "https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/d3e5499fa8701ff0453ca940a8dfeae39b2f1504/onnx/model_quantized.onnx",
       "sha256": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb",
       "size_bytes": 4418863,
       "license": "NVIDIA Source Code License for SegFormer (non-commercial research/evaluation only)",

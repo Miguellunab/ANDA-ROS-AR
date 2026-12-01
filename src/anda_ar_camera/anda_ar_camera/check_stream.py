@@ -42,6 +42,13 @@ class StreamCheck(Node):
     def info(self, message):
         self.infos[header_key(message)] = (message.width, message.height, bool(message.k[0]))
 
+    def has_matching_calibration(self):
+        return any(
+            self.infos[key][:2] == dimensions[:2] and self.infos[key][2]
+            for key, dimensions in self.images.items()
+            if key in self.infos
+        )
+
     def report(self):
         intervals = [
             (current - previous) * 1000
@@ -77,6 +84,10 @@ class StreamCheck(Node):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=float, default=10.0)
+    parser.add_argument(
+        "--require-calibrated", action="store_true",
+        help="fail unless at least one calibrated CameraInfo matches an image stamp and size",
+    )
     args = parser.parse_args()
     if not 0 < args.seconds < float("inf"):
         parser.error("--seconds must be positive and finite")
@@ -95,6 +106,7 @@ def main():
                 or report["matched_header_and_size"] == 0
                 or report["zero_stamps"]
                 or report["non_increasing_stamps"]
+                or (args.require_calibrated and not node.has_matching_calibration())
             ):
                 raise SystemExit(1)
         finally:

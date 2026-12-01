@@ -1,8 +1,7 @@
-# Calibración persistente de la webcam
+# Calibración de cámaras
 
-Este directorio almacena de forma persistente los parámetros de calibración de la cámara física:
+- `patterns.yaml` contiene las dimensiones de los patrones usados en el proyecto.
+- `webcam.yaml` conserva la calibración de referencia del portátil a 640 × 480. Los lanzamientos históricos la pueden leer.
+- `local/<nombre>/camera.yaml` contiene los parámetros de un dispositivo y modo de captura. Git ignora `local/`. Usa un nombre distinto por webcam y modo, por ejemplo `pi4-logitech-yuyv-640x480`.
 
-- `patterns.yaml`: dimensiones medidas de los patrones impresos (tablero de ajedrez `9x6` de `0.025 m` y marcador ArUco `DICT_4X4_50` ID `0` de `0.150 m`).
-- `webcam.yaml`: archivo YAML de ROS (`CameraInfo`) generado al pulsar **COMMIT** en `camera_calibration`. `camera.launch.py` lo carga automáticamente mediante `file:///workspace/calibration/webcam.yaml`.
-
-La calibración es válida para la resolución y el modo de captura usados al generarla (por defecto `640x480`). Si cambias la resolución, vuelve a calibrar la cámara.
+Exporta `ANDA_VIDEO_DEVICE` con la ruta de captura y `ANDA_CALIBRATION` con el nombre elegido. `./scripts/anda camera --gui` habilita la escritura en ese directorio para **COMMIT**. `./scripts/anda v0.2` lo monta en solo lectura. Si cambias el ajuste de lente, el formato o la resolución, genera y verifica la calibración correspondiente. [Guía de calibración paso a paso](../docs/RASPBERRY_PI.md#4-calibrar-esa-webcam)
