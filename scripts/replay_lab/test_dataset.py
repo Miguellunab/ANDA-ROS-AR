@@ -97,6 +97,35 @@ def test_rgb_only_can_be_explicitly_approximate(tmp_path):
     assert manifest["k"][:6] == [64., 0., 31.5, 0., 64., 23.5]
 
 
+def test_mp4_import_preserves_external_variable_frame_timestamps(tmp_path):
+    video = tmp_path / "phone.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 25., (64, 48))
+    assert writer.isOpened()
+    try:
+        for value in (10, 50, 100):
+            writer.write(np.full((48, 64, 3), value, dtype=np.uint8))
+    finally:
+        writer.release()
+    pts = tmp_path / "pts.txt"
+    pts.write_text("0.005\n0.041\n0.113\n")
+    bag = tmp_path / "video"
+    args = parser().parse_args(["import", str(video), str(bag), "--video-timestamps", str(pts)])
+    manifest = import_dataset(args)
+    assert manifest["calibration"] == "approximate"
+    assert manifest["video_timestamps_supplied"]
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(bag)), rosbag2_py.ConverterOptions())
+    reader.set_filter(rosbag2_py.StorageFilter(topics=[IMAGE.topic]))
+    try:
+        stamps = []
+        while reader.has_next():
+            _, raw, _ = reader.read_next()
+            stamps.append(stamp_ns(deserialize_message(raw, IMAGE.message_type)))
+        assert stamps == [NS, NS + 36_000_000, NS + 108_000_000]
+    finally:
+        reader.close()
+
+
 def test_depth_plane_metrics_have_denominators_and_compensate_motion():
     class SyntheticReference:
         k = np.eye(3)
