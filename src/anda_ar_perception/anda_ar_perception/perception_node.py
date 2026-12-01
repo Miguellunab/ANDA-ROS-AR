@@ -20,6 +20,7 @@ from rcl_interfaces.msg import (
     SetParametersResult,
 )
 import rclpy
+from rclpy._rclpy_pybind11 import InvalidHandle, RCLError
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
@@ -203,6 +204,14 @@ class PerceptionNode(Node):
         return cv2.remap(frame_rgb, map1, map2, interpolation=cv2.INTER_LINEAR), True
 
     def _worker_loop(self) -> None:
+        try:
+            self._process_frames()
+        except (InvalidHandle, RCLError):
+            # SIGINT puede invalidar el contexto mientras se publica una inferencia.
+            if not self._stop_event.is_set() and self.context.ok():
+                raise
+
+    def _process_frames(self) -> None:
         last_seq_seen = 0
         last_proc_mono = 0.0
 
