@@ -29,6 +29,7 @@ def generate_launch_description():
         "color": ("#28dc28", str),
         "opacidad_pct": ("72.0", float),
         "mirror": ("false", bool),
+        "reference_geometry": ("false", bool),
         "show_hud": ("true", bool),
         "z_near_m": ("0.08", float),
         "subdivide_edges": ("4", int),

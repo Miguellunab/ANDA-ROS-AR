@@ -18,7 +18,7 @@ from anda_ar_perception.taxonomy import (
 from anda_ar_v02.adaptive_planner import AnchoredLine
 from anda_ar_v02.floor_memory import CELL_BLOCKED, CELL_SAFE_FLOOR, FloorMemoryGrid
 from anda_ar_v02.floor_tracker import TrackingSnapshot
-from anda_ar_v02.ground_geometry import project_ground_polygon
+from anda_ar_v02.ground_geometry import project_ground_points_to_px, project_ground_polygon
 
 _KERNEL_CACHE: Dict[Tuple[int, int], np.ndarray] = {}
 _BORDER_KERNEL = np.ones((3, 3), dtype=np.uint8)
@@ -139,6 +139,7 @@ def render_v02_augmented_frame(
     tracking_snap: Optional[TrackingSnapshot] = None,
     free_area_m2: float = 0.0,
     visible_boxes: Optional[list[Tuple[int, int, int, int]]] = None,
+    visible_geometry: Optional[list[dict]] = None,
 ) -> Tuple[np.ndarray, int]:
     """Dibuja las líneas ancladas recortadas estrictamente al suelo seguro y aplica HUD."""
     canvas = bgr.copy()
@@ -214,6 +215,21 @@ def render_v02_augmented_frame(
                 if mirror:
                     left = w - left - box_w
                 visible_boxes.append((left, top + y0, box_w, box_h))
+            if visible_geometry is not None:
+                # Fixed pixel lattice of the mask that will actually be blended, in raw camera axes.
+                y_offset, x_offset = (-y0) % 4, (-x0) % 4
+                ys_sample, xs_sample = np.nonzero(roi_mask[y_offset::4, x_offset::4])
+                pixels = np.column_stack((x0 + x_offset + xs_sample * 4, y0 + y_offset + ys_sample * 4))
+                uv, valid = project_ground_points_to_px(line.center_xy, H_g2n, K, D, z_near=z_near)
+                center = None
+                if valid[0]:
+                    u, v = (int(value) for value in np.rint(uv[0]))
+                    if x0 <= u < x1 and y0 <= v < y1 and roi_mask[v - y0, u - x0]:
+                        center = uv[0].round(3).tolist()
+                visible_geometry.append({
+                    "id": line.line_id, "created_s": round(line.created_s, 6),
+                    "center_px": center, "pixels": pixels.tolist(),
+                })
             alpha = base_alpha * float(np.clip(line.opacity, 0.0, 1.0))
             roi_canvas = canvas[y0:y1, x0:x1]
             fill_mask = roi_mask > 0

@@ -11,6 +11,7 @@ from rclpy.executors import ExternalShutdownException
 
 from .bag import Playback, add_topics, replay_node, selected_topics, spin_until
 from .compare import DEFAULT_MODEL, PROFILES, compare
+from .dataset import TUM_INTRINSICS, import_dataset
 from .report import combine
 from .synthetic import generate
 
@@ -22,6 +23,13 @@ def positive(value):
     return number
 
 
+def finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("se requiere un número finito")
+    return number
+
+
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(required=True, dest="command")
@@ -30,6 +38,25 @@ def parser():
     sample.add_argument("--scene", choices=("static", "motion"), default="static")
     sample.add_argument("--fps", type=positive, default=12.0)
     sample.add_argument("--seconds", type=positive, default=6.0)
+    ingest = commands.add_parser("import", help="importa vídeo, RGB, RGB-D y referencias a rosbag2")
+    ingest.add_argument("input", type=Path)
+    ingest.add_argument("bag", type=Path)
+    ingest.add_argument("--format", choices=("auto", "video", "indexed", "tum", "eth3d"), default="auto")
+    ingest.add_argument("--tum-camera", choices=TUM_INTRINSICS)
+    ingest.add_argument("--intrinsics", type=finite, nargs=4, metavar=("FX", "FY", "CX", "CY"))
+    ingest.add_argument("--distortion", type=finite, nargs=5, metavar=("K1", "K2", "P1", "P2", "K3"))
+    ingest.add_argument("--depth-scale", type=positive)
+    ingest.add_argument("--depth-tolerance-ms", type=positive, default=20.)
+    ingest.add_argument("--pose-file", type=Path)
+    ingest.add_argument("--imu-file", type=Path)
+    ingest.add_argument("--imu-format", choices=("gyro-accel", "accel"), default="gyro-accel")
+    ingest.add_argument("--world-frame", default="dataset_world")
+    ingest.add_argument("--imu-frame", default="dataset_imu")
+    ingest.add_argument("--start", type=finite, default=0.)
+    ingest.add_argument("--seconds", type=positive)
+    ingest.add_argument("--fps", type=positive, help="limita la cadencia conservando los timestamps de origen")
+    ingest.add_argument("--source-fps", type=positive, help="reconstruye los timestamps de vídeo CFR")
+    ingest.add_argument("--max-frames", type=int, default=600)
     play = commands.add_parser("play", help="reproduce un bag en los tópicos de ANDA")
     play.add_argument("--rate", type=positive, default=1.0)
     play.add_argument("--wait", type=positive, default=15.0, help="segundos de espera por suscriptores")
@@ -43,6 +70,8 @@ def parser():
     run.add_argument("--wait", type=positive, default=20.0)
     run.add_argument("--drain", type=positive, default=1.0)
     run.add_argument("--video", action="store_true")
+    run.add_argument("--reference-geometry", action="store_true",
+                     help="incluye centros y píxeles realmente aumentados para evaluación externa")
     run.add_argument("--video-fps", type=positive, help="cadencia del AVI; por defecto se estima a partir del bag")
     report = commands.add_parser("report", help="compara directorios de resultados del mismo bag")
     report.add_argument("results", nargs="+", type=Path)
@@ -64,6 +93,10 @@ def main():
         if args.command == "report":
             combine(args.results, args.out)
             print(f"Informe: {args.out / 'report.md'}")
+            return 0
+        if args.command == "import":
+            result = import_dataset(args)
+            print(f"{args.bag}: {result['counts']}, calibración {result['calibration']}.")
             return 0
         topics = selected_topics(args)
         if args.command == "compare":

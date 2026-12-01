@@ -23,11 +23,10 @@ class Stream:
 
 IMAGE = Stream("image", "/camera/image_raw", "sensor_msgs/msg/Image", Image)
 INFO = Stream("info", "/camera/camera_info", "sensor_msgs/msg/CameraInfo", CameraInfo)
-STREAMS = (
-    IMAGE, INFO,
-    Stream("pose", "/anda/replay/pose", "geometry_msgs/msg/PoseStamped", PoseStamped, False),
-    Stream("imu", "/anda/replay/imu", "sensor_msgs/msg/Imu", Imu, False),
-)
+POSE = Stream("pose", "/anda/replay/pose", "geometry_msgs/msg/PoseStamped", PoseStamped, False)
+IMU = Stream("imu", "/anda/replay/imu", "sensor_msgs/msg/Imu", Imu, False)
+DEPTH = Stream("depth", "/anda/replay/depth", "sensor_msgs/msg/Image", Image, False)
+STREAMS = (IMAGE, INFO, POSE, IMU, DEPTH)
 
 
 def add_topics(parser):

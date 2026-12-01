@@ -43,6 +43,7 @@ def generate_launch_description():
         "gui": "true",
         "debug": "false",
         "mirror": "false",
+        "reference_geometry": "false",
         "show_hud": "true",
         "camera_height_m": "1.20",
         "camera_pitch_deg": "30.0",
@@ -99,6 +100,7 @@ def generate_launch_description():
         launch_arguments={
             "mirror": LaunchConfiguration("mirror"),
             "show_hud": LaunchConfiguration("show_hud"),
+            "reference_geometry": LaunchConfiguration("reference_geometry"),
             "debug_fps": LaunchConfiguration("debug_fps"),
             "camera_height_m": LaunchConfiguration("camera_height_m"),
             "camera_pitch_deg": LaunchConfiguration("camera_pitch_deg"),
