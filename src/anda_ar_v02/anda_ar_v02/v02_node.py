@@ -233,6 +233,7 @@ class AndaV02Node(Node):
 
         sensor_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         info_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        aug_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
         metrics_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 
         self.create_subscription(Image, self.image_topic, self._on_image, sensor_qos)
@@ -241,7 +242,7 @@ class AndaV02Node(Node):
         self._segmentation_qos = info_qos
         self._segmentation_sub = None
 
-        self.aug_pub = self.create_publisher(Image, "/anda/image_augmented", info_qos)
+        self.aug_pub = self.create_publisher(Image, "/anda/image_augmented", aug_qos)
         self.debug_view_pub = self.create_publisher(Image, "/anda/debug_view", info_qos)
         self.memory_map_pub = self.create_publisher(Image, "/anda/v02_memory_map", info_qos)
         self.tracking_debug_pub = self.create_publisher(Image, "/anda/v02_tracking_debug", info_qos)
