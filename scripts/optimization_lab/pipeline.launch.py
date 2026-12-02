@@ -23,12 +23,18 @@ def create_nodes(context):
             path = Path(get_package_share_directory(backend["package"])) / "launch" / backend["launch"]
             nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(str(path)),
                                                  launch_arguments=backend.get("arguments", {}).items()))
+        elif config.get("opencv_threads"):
+            nodes.append(ExecuteProcess(
+                cmd=[sys.executable, "-m", "optimization_lab.tracker_node", plan["plan_path"], "--perception",
+                     "--ros-args", "--params-file", plan["perception_params"]],
+                output="screen",
+            ))
         else:
             nodes.append(Node(
                 package="anda_ar_perception", executable="perception_node", name="anda_ar_perception", output="screen",
                 parameters=[{**config["perception"], "model_path": config["model"]}],
             ))
-    if plan["inject_pose"] or plan["custom_tracker"]:
+    if plan["inject_pose"] or plan["custom_tracker"] or config.get("opencv_threads"):
         nodes.append(ExecuteProcess(
             cmd=[sys.executable, "-m", "optimization_lab.tracker_node", plan["plan_path"],
                  "--ros-args", "--params-file", plan["params_path"]],

@@ -11,11 +11,10 @@ from cv_bridge import CvBridge
 from rclpy.serialization import deserialize_message
 
 from replay_lab.bag import IMAGE
-from replay_lab.evaluate import evaluate_run
-from replay_lab.metrics import p95, percentage, stamp_ns
+from replay_lab.evaluate import evaluate_run, timeline
+from replay_lab.metrics import percentage, stamp_ns
 from replay_lab.reference import Plane, References
 from replay_lab.report import csv_rows
-from replay_lab.evaluate import timeline
 
 from optimization_lab.annotations import raster_mask, read_annotations, validate_masks
 from optimization_lab.common import NS, read_json
@@ -121,7 +120,7 @@ def overlay_counts(lines, reference):
     }
 
 
-def assess(evidence, rows, replay_csv, masks, split, output, exact):
+def assess(evidence, rows, replay_csv, masks, split, output, geometry_enabled):
     with replay_csv.open(newline="", encoding="utf-8") as file:
         replay_rows = list(csv.DictReader(file))
     if evidence.plane is None:
@@ -184,7 +183,7 @@ def assess(evidence, rows, replay_csv, masks, split, output, exact):
         "off_floor_overlay_pct": percentage(totals["overlay_nonfloor"], totals["overlay_checked"]),
         "obstacle_overlay_pct": percentage(totals["overlay_obstacle"], totals["overlay_checked"]),
         "negative_line_pct": percentage(totals["negative_line_frames"], totals["observable_lines"]) if split == "negative" else None,
-        "geometry_telemetry": not exact,
+        "geometry_telemetry": geometry_enabled,
     }
     csv_rows(output / "diagnostic_frames.csv", details)
     return details, metrics

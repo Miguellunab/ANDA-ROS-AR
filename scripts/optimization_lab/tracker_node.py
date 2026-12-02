@@ -7,6 +7,8 @@ import sys
 import numpy as np
 import rclpy
 
+import cv2
+
 from anda_ar_v02.floor_tracker import FloorTracker, TrackingSnapshot
 from anda_ar_v02.v02_node import AndaV02Node
 from replay_lab.metrics import stamp_ns
@@ -94,8 +96,15 @@ class LabNode(AndaV02Node):
 
 def main():
     plan = read_json(Path(sys.argv[1]))
+    threads = plan["config"].get("opencv_threads")
+    if threads is not None:
+        cv2.setNumThreads(threads)
+    if sys.argv[2] == "--perception":
+        from anda_ar_perception.perception_node import main as perception_main
+        perception_main(args=sys.argv[3:])
+        return
     rclpy.init(args=sys.argv[2:])
-    node = LabNode(plan)
+    node = LabNode(plan) if plan["inject_pose"] or plan["custom_tracker"] else AndaV02Node()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

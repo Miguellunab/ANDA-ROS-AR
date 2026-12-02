@@ -23,7 +23,7 @@ DEFAULTS = {"perception": PERCEPTION, "v02": V02, "tracker": TRACKER}
 def resolve(matrix, key):
     identifier(key)
     entry = matrix[key]
-    if matrix.get("baseline") != {} or set(entry) - {*DEFAULTS, "model", "backend"}:
+    if matrix.get("baseline") != {} or set(entry) - {*DEFAULTS, "model", "backend", "opencv_threads"}:
         raise ValueError("baseline debe ser {}. Revisa las claves perception, v02, tracker, model o backend.")
     config = {}
     for section, defaults in DEFAULTS.items():
@@ -46,7 +46,12 @@ def resolve(matrix, key):
             raise ValueError("Identifica al menos un archivo local en backend.artifacts.")
         if entry.get("perception") or "model" in entry:
             raise ValueError("El backend externo se configura mediante backend.arguments y backend.artifacts.")
+    threads = entry.get("opencv_threads")
+    if threads is not None and (backend or type(threads) is not int or not 1 <= threads <= 16):
+        raise ValueError("opencv_threads acepta un entero entre 1 y 16 con los nodos ANDA nativos.")
     config["backend"] = backend
+    if threads is not None:
+        config["opencv_threads"] = threads
     return config
 
 

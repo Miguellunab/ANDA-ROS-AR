@@ -1,5 +1,6 @@
 {
   "baseline": {},
+  "opencv-2": {"opencv_threads": 2},
   "confidence-065": {"perception": {"confidence_threshold": 0.65}},
   "tracker-strict": {"tracker": {"min_inliers": 18, "min_inlier_ratio": 0.45}},
   "mask-fast-expiry": {"v02": {"mask_timeout_ms": 450.0}},

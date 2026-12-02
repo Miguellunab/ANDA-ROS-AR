@@ -86,22 +86,27 @@ def identify_artifacts(config):
     return {path: sha256(ROOT / path) for path in paths}
 
 
-def launch_command(path, evidence, config, control, exact):
+def launch_command(path, evidence, config, control, request):
     inject_mask = "mask" in control
     inject_pose = "pose" in control
-    if exact:
+    if request["reference"]:
         return ["bash", "-ec", 'source /opt/anda-reference/install/local_setup.bash; exec "$@"', "v0.2.2",
                 "ros2", "launch", "anda_ar_v02", "anda_v02.launch.py", "profile:=pc", "gui:=false",
                 "start_camera:=false", "show_hud:=false", f"model_path:={ROOT / config['model']}"]
     params_path = path / "v02.yaml"
     params_path.write_text(yaml.safe_dump({
-        "anda_v02": {"ros__parameters": {**config["v02"], "reference_geometry": True, "show_hud": False}},
+        "anda_v02": {"ros__parameters": {**config["v02"], "reference_geometry": request["requested_load"] != "isolated", "show_hud": False}},
     }))
+    perception_params = path / "perception.yaml"
+    perception_params.write_text(yaml.safe_dump({"anda_ar_perception": {"ros__parameters": {
+        **config["perception"], "model_path": str(ROOT / config["model"]),
+    }}}))
     plan_path = path / "plan.json"
     write_json(plan_path, {
         "config": {**config, "model": str(ROOT / config["model"])},
         "custom_tracker": config["tracker"] != TRACKER, "inject_pose": inject_pose, "inject_mask": inject_mask,
-        "plan_path": str(plan_path), "params_path": str(params_path), "bag": str(evidence.bag),
+        "plan_path": str(plan_path), "params_path": str(params_path), "perception_params": str(perception_params),
+        "bag": str(evidence.bag),
         "plane": evidence.plane_payload,
     })
     return ["ros2", "launch", str(ROOT / "scripts/optimization_lab/pipeline.launch.py"), f"plan:={plan_path}"]
@@ -109,7 +114,7 @@ def launch_command(path, evidence, config, control, exact):
 
 def run_variant(folder, evidence, config, control, request):
     folder.mkdir(parents=True)
-    command = launch_command(folder, evidence, config, control, request["reference"])
+    command = launch_command(folder, evidence, config, control, request)
     inject_mask = "mask" in control
     video = Augmented(folder / "augmented_frames") if request["media"] else None
     environment = {**os.environ, "ROS_DOMAIN_ID": str(DOMAIN)}
@@ -144,7 +149,8 @@ def run_variant(folder, evidence, config, control, request):
         raise RuntimeError(f"No hay un conjunto de salidas ROS asociado. Revisa {folder / 'launch.log'}.")
     replay_csv = folder / "frames.csv"
     export_frames(replay_csv, rows)
-    details, quality = assess(evidence, rows, replay_csv, samples.masks, request["split"], folder, request["reference"])
+    details, quality = assess(evidence, rows, replay_csv, samples.masks, request["split"], folder,
+                              geometry_enabled=not request["reference"] and request["requested_load"] != "isolated")
     result = {**metrics, **quality, "oracle_masks_sent": samples.oracle_sent}
     write_json(folder / "metrics.json", result)
     return details, result, [timing_start, timing_end]
