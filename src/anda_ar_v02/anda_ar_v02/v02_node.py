@@ -29,7 +29,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from anda_ar_lines.proyeccion_ar import compute_frustum_tangents, parse_hex_color_bgr
-from anda_ar_perception.taxonomy import CLASS_FLOOR
+from anda_ar_perception.taxonomy import CLASS_FLOOR, CLASS_OBSTACLE, CLASS_PERSON
 from anda_ar_v02.adaptive_planner import AdaptiveLinePlanner, AnchoredLine, PlannerConfig
 from anda_ar_v02.floor_memory import FloorMemoryGrid
 from anda_ar_v02.floor_tracker import FloorTracker, TrackingSnapshot
@@ -96,6 +96,17 @@ class _SyncedPerceptionBundle:
     yaw_deg_seg: Optional[float]
     stamp_ns: int
     rx_mono: float
+    hard_blocked_u8: Optional[np.ndarray] = None
+
+
+def _build_hard_blocked_u8(raw_mask: np.ndarray, obs_dilate_px: int) -> np.ndarray:
+    hard = ((raw_mask == CLASS_OBSTACLE) | (raw_mask == CLASS_PERSON)).astype(np.uint8)
+    if obs_dilate_px > 0 and np.any(hard):
+        k = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * int(obs_dilate_px) + 1, 2 * int(obs_dilate_px) + 1),
+        )
+        hard = cv2.dilate(hard, k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    return np.where(hard > 0, np.uint8(255), np.uint8(0))
 
 
 class AndaV02Node(Node):
@@ -135,10 +146,10 @@ class AndaV02Node(Node):
         self.declare_parameter("adaptive_sizing", True)
 
         self.declare_parameter("mask_timeout_ms", 1200.0, _float_desc("Vigencia máxima de percepción en ms", 250.0, 10000.0))
-        self.declare_parameter("min_floor_ratio", 0.06, _float_desc("Proporción mínima de suelo visible", 0.01, 0.50))
-        self.declare_parameter("floor_erode_px", 4, _int_desc("Erosión de borde de suelo en px", 0, 20))
-        self.declare_parameter("obstacle_dilate_px", 4, _int_desc("Dilatación de obstáculos en px", 0, 20))
-        self.declare_parameter("unknown_dilate_px", 2, _int_desc("Dilatación de región desconocida en px", 0, 12))
+        self.declare_parameter("min_floor_ratio", 0.045, _float_desc("Proporción mínima de suelo visible", 0.01, 0.50))
+        self.declare_parameter("floor_erode_px", 3, _int_desc("Erosión de borde de suelo en px", 0, 20))
+        self.declare_parameter("obstacle_dilate_px", 3, _int_desc("Dilatación de obstáculos en px", 0, 20))
+        self.declare_parameter("unknown_dilate_px", 1, _int_desc("Dilatación de región desconocida en px", 0, 12))
         self.declare_parameter("strict_mask_clip", True)
         self.declare_parameter("cell_ttl_s", 8.0, _float_desc("Caducidad de celdas sin observar en s", 1.0, 60.0))
 
@@ -173,10 +184,10 @@ class AndaV02Node(Node):
         self.z_near_m = 0.08
         self.subdivide_edges = 4
         self.mask_timeout_ms = 1200.0
-        self.min_floor_ratio = 0.06
-        self.floor_erode_px = 4
-        self.obstacle_dilate_px = 4
-        self.unknown_dilate_px = 2
+        self.min_floor_ratio = 0.045
+        self.floor_erode_px = 3
+        self.obstacle_dilate_px = 3
+        self.unknown_dilate_px = 1
         self.strict_mask_clip = True
         self.cell_ttl_s = 8.0
 
@@ -256,7 +267,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.5 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.6 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -313,7 +324,7 @@ class AndaV02Node(Node):
         tgt_thick = float(cfg["grosor_cm"])
         p_cfg = PlannerConfig(
             target_length_m=tgt_len,
-            min_length_m=min(0.22, tgt_len),
+            min_length_m=min(0.18, tgt_len),
             max_length_m=max(1.00, tgt_len),
             target_thickness_cm=tgt_thick,
             min_thickness_cm=min(2.5, tgt_thick),
@@ -452,6 +463,7 @@ class AndaV02Node(Node):
                 unknown_dilate_px=unk_dilate,
             )
             floor_seed_u8 = np.where(safe_floor_bool, np.uint8(255), np.uint8(0))
+            hard_blocked_u8 = _build_hard_blocked_u8(mask, obs_dilate)
 
             with self._state_lock:
                 if generation != self._memory_generation:
@@ -480,6 +492,7 @@ class AndaV02Node(Node):
                     yaw_deg_seg=yaw_seg,
                     stamp_ns=stamp_ns,
                     rx_mono=rx_mono,
+                    hard_blocked_u8=hard_blocked_u8,
                 )
                 self._needs_plan_update = True
 
@@ -657,6 +670,7 @@ class AndaV02Node(Node):
                             unknown_dilate_px=self.unknown_dilate_px,
                         )
                         floor_seed_u8 = np.where(safe_floor_b, np.uint8(255), np.uint8(0))
+                        hard_blocked_u8 = _build_hard_blocked_u8(raw_mask, self.obstacle_dilate_px)
                         self.memory.update_from_semantic_mask(
                             raw_mask,
                             snap.H_g2n,
@@ -679,6 +693,7 @@ class AndaV02Node(Node):
                             yaw_deg_seg=snap.yaw_deg,
                             stamp_ns=raw_mask_stamp_ns,
                             rx_mono=raw_mask_rx_mono if raw_mask_rx_mono is not None else now_s,
+                            hard_blocked_u8=hard_blocked_u8,
                         )
                         self._synced_bundle = bundle
                         self._needs_plan_update = True
@@ -761,6 +776,31 @@ class AndaV02Node(Node):
                     K_inv=K_inv,
                     border_value=0 if self.strict_mask_clip else 255,
                 )
+                with self._state_lock:
+                    mem_floor_u8, mem_blocked_u8 = self.memory.project_memory_masks(
+                        snap.H_g2n, K, w, h, now_s, max_floor_age_s=1.2, K_inv=K_inv,
+                    )
+                if bundle.hard_blocked_u8 is not None:
+                    hard_blk_now = warp_binary_mask_between_frames(
+                        bundle.hard_blocked_u8,
+                        snap.H_g2n,
+                        bundle.H_n2g_seg,
+                        K,
+                        w,
+                        h,
+                        K_inv=K_inv,
+                        border_value=0,
+                    )
+                else:
+                    hard_blk_now = np.zeros((h, w), dtype=np.uint8)
+                mem_bridge = cv2.bitwise_and(mem_floor_u8, cv2.bitwise_not(mem_blocked_u8))
+                mem_bridge = cv2.bitwise_and(mem_bridge, cv2.bitwise_not(hard_blk_now))
+                feet_row = int(0.76 * h)
+                if feet_row < h:
+                    mem_bridge[feet_row:, :] = 0
+                safe_render_u8 = cv2.bitwise_or(safe_render_u8, mem_bridge)
+                safe_render_u8 = cv2.bitwise_and(safe_render_u8, cv2.bitwise_not(hard_blk_now))
+
                 # Protección adicional contra paralaje durante giros o desplazamientos rápidos entre inferencias
                 if bundle.cam_xy_seg is not None and bundle.yaw_deg_seg is not None and snap.yaw_deg is not None:
                     d_pos = float(np.linalg.norm(snap.cam_xy - bundle.cam_xy_seg))
@@ -773,7 +813,7 @@ class AndaV02Node(Node):
                             borderValue=0,
                         )
                 safe_render_mask = safe_render_u8
-                if int(cv2.countNonZero(safe_render_u8)) < int(0.01 * w * h):
+                if int(cv2.countNonZero(safe_render_u8)) < int(0.008 * w * h):
                     lines = []
 
                 if lines:
@@ -781,7 +821,7 @@ class AndaV02Node(Node):
                     status_detail = "relocalizado" if snap.state == "RELOCALIZED" else "ok"
                 else:
                     status_code = "no_safe_floor"
-                    status_detail = "sin_corredor_libre"
+                    status_detail = "sin_suelo_confiable"
 
         self._last_lines = lines
         self._last_safe_render_mask = safe_render_mask
@@ -870,11 +910,11 @@ class AndaV02Node(Node):
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.5 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.6 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.5 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.6 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -911,7 +951,7 @@ class AndaV02Node(Node):
         )
 
         payload = {
-            "version": "0.2.5",
+            "version": "0.2.6",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",
@@ -927,6 +967,7 @@ class AndaV02Node(Node):
             "cam_height_m": cam_height_m,
             "trajectory_id": getattr(self.planner, "active_trajectory_id", None),
             "planner_heading_deg": getattr(self.planner, "heading_deg", None),
+            "active_line_ids": getattr(self.planner, "active_line_ids", []),
             "planned_lines": len(self._last_lines),
             "visible_lines": self._last_visible_count,
             "discarded_frustum": (discard_stats or {}).get("discarded_frustum", 0),

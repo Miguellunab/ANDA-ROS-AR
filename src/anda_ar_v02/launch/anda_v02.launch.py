@@ -78,7 +78,7 @@ def generate_launch_description():
         "max_range_m": "4.20",
         "adaptive_sizing": "true",
         "mask_timeout_ms": "1200.0",
-        "min_floor_ratio": "0.06",
+        "min_floor_ratio": "0.045",
         "strict_mask_clip": "true",
         "subdivide_edges": "4",
         "debug_fps": "8.0",

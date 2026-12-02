@@ -31,6 +31,7 @@ from anda_ar_v02.ground_geometry import (
     project_homography_to_se3,
     refine_planar_pose_se3,
     regularize_homography_height,
+    regularize_homography_roll,
     undistort_points_norm,
     warp_mask_between_frames,
 )
@@ -681,3 +682,106 @@ def test_turn_realigns_after_empty_candidate_tick():
     assert planner.active_trajectory_id != traj_0
     assert len(l_after) >= 3
     assert abs(float(np.dot(l_after[0].normal_xy, fwd_45))) > 0.99
+
+
+def test_v026_memory_flicker_resilience_and_obstacle_exclusion():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, _ = build_initial_homography(1.20, 30.0)
+    mem = FloorMemoryGrid()
+
+    # Escena sin suelo -> project_memory_masks debe devolver 0 píxeles
+    pf0, pb0 = mem.project_memory_masks(H_g2n, K, w, h, now_s=1.0)
+    assert int(np.count_nonzero(pf0)) == 0 and int(np.count_nonzero(pb0)) == 0
+
+    # Confirmar suelo con 2 observaciones
+    mask_floor = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    mem.update_from_semantic_mask(mask_floor, H_g2n, K, D, now_s=1.0, floor_erode_px=2, obstacle_dilate_px=2)
+    mem.update_from_semantic_mask(mask_floor, H_g2n, K, D, now_s=1.1, floor_erode_px=2, obstacle_dilate_px=2)
+    probe = np.array([[0.0, 1.8]], dtype=np.float64)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+
+    # 1 frame puntual de CLASS_WALL o CLASS_UNKNOWN no borra el suelo confirmado
+    mask_wall_flicker = np.full((h, w), CLASS_WALL, dtype=np.uint8)
+    mem.update_from_semantic_mask(mask_wall_flicker, H_g2n, K, D, now_s=1.2, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+
+    mask_unk_flicker = np.full((h, w), CLASS_UNKNOWN, dtype=np.uint8)
+    mem.update_from_semantic_mask(mask_unk_flicker, H_g2n, K, D, now_s=1.3, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+
+    pf1, _ = mem.project_memory_masks(H_g2n, K, w, h, now_s=1.35, max_floor_age_s=1.2)
+    assert int(np.count_nonzero(pf1)) > 5000
+
+    # Un obstáculo real (CLASS_OBSTACLE / CLASS_PERSON) bloquea de inmediato
+    mask_obs = mask_floor.copy()
+    mask_obs[220:320, 260:380] = CLASS_OBSTACLE
+    mem.update_from_semantic_mask(mask_obs, H_g2n, K, D, now_s=1.4, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_BLOCKED
+
+
+def test_v026_row_independence_and_line_id_persistence():
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    # Pasillo inicial estrecho [-0.30, 0.30]
+    mem.floor_score[(gx >= -0.30) & (gx <= 0.30) & (gy >= 0.0) & (gy <= 3.5)] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, spacing_m=0.44, max_lines=6))
+    l0 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.0, structure_update=True)
+    assert len(l0) >= 4
+    ids_0 = {ln.row_index: (ln.line_id, ln.center_xy.copy(), ln.length_m) for ln in l0}
+
+    # Al ampliar el pasillo, la longitud crece progresivamente (<= 0.08 m en un paso) y se conserva ID/posición
+    mem.floor_score[(gx >= -1.2) & (gx <= 1.2) & (gy >= 0.0) & (gy <= 3.5)] = 0.95
+    l_wide = planner.update(np.array([0.0, 0.15]), np.array([0.0, 1.0]), mem, now_s=1.2, structure_update=True)
+    for ln in l_wide:
+        if ln.row_index in ids_0:
+            old_id, old_c, old_len = ids_0[ln.row_index]
+            assert ln.line_id == old_id
+            assert np.allclose(ln.center_xy, old_c, atol=1e-4)
+            assert ln.length_m - old_len <= 0.09
+
+    # Bloquear solo la fila 2 lateralmente -> las demás filas conservan su identidad y visibilidad
+    target_row = l_wide[1].row_index
+    y_row = l_wide[1].center_xy[1]
+    blk_mask = (np.abs(gx) <= 0.65) & (np.abs(gy - y_row) <= 0.10)
+    mem.blocked_score[blk_mask] = 0.95
+    mem.floor_score[blk_mask] = 0.0
+    l_after = planner.update(np.array([0.0, 0.15]), np.array([0.0, 1.0]), mem, now_s=1.3, structure_update=True)
+    assert all(ln.row_index != target_row for ln in l_after)
+    assert len(l_after) >= len(l_wide) - 1
+
+
+def test_v026_walking_heading_ignores_head_sway_and_roll_regularization():
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    mem.floor_score[(gx >= -1.5) & (gx <= 1.5) & (gy >= -0.5) & (gy <= 6.5)] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    # Caminata recta hacia +Y durante 0.6 s para consolidar dirección de marcha
+    for step in range(4):
+        planner.update(np.array([0.0, 0.12 * step]), np.array([0.0, 1.0]), mem, now_s=1.0 + 0.15 * step, structure_update=True)
+    traj_id = planner.active_trajectory_id
+
+    # Balanceo de cabeza de +-20° mientras sigue caminando recto hacia +Y -> no regenera ni gira
+    for idx, sway_deg in enumerate((20.0, -20.0, 18.0, -18.0)):
+        sway_fwd = np.array([math.sin(math.radians(sway_deg)), math.cos(math.radians(sway_deg))])
+        lines = planner.update(
+            np.array([0.0, 0.48 + 0.10 * (idx + 1)]), sway_fwd, mem, now_s=1.60 + 0.15 * idx, structure_update=True,
+        )
+        assert planner.active_trajectory_id == traj_id
+        assert abs(float(np.dot(lines[0].normal_xy, np.array([0.0, 1.0])))) > 0.999
+
+    # Regularización de alabeo (roll) preserva posición 3D y pitch mientras atenúa el roll excesivo
+    H_tilted, _ = _pose_homography(np.array([0.2, 0.5, 1.25]), yaw_deg=12.0, pitch_deg=36.0, roll_deg=24.0)
+    H_reg = regularize_homography_roll(H_tilted, ref_roll_deg=0.0, max_abs_roll_deg=10.0, blend=0.5)
+    assert H_reg is not None
+    p_reg, r_reg, h_reg = extract_camera_angles_deg(H_reg)
+    cam_t, _, fwd_t, _ = estimate_camera_ground_pose(H_tilted)
+    cam_r, _, fwd_r, _ = estimate_camera_ground_pose(H_reg)
+    assert abs(r_reg) < 19.0
+    assert abs(p_reg - 36.0) < 0.2
+    assert abs(h_reg - 1.25) < 1e-3
+    assert np.allclose(cam_t, cam_r, atol=1e-3)
+    assert np.allclose(fwd_t, fwd_r, atol=1e-3)
