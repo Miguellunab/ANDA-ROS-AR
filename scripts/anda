@@ -76,6 +76,37 @@ calibration_options() {
     launch_args+=(camera_info_url:=file:///anda-calibration/camera.yaml)
 }
 
+models_dir_options() {
+    local raw=${ANDA_MODELS_DIR:-} idx=0 container_dirs=() dir
+    [[ -z "$raw" ]] && return 0
+    IFS=':' read -r -a _dirs <<< "$raw"
+    for dir in "${_dirs[@]}"; do
+        [[ -z "$dir" ]] && continue
+        if [[ -d "$dir" ]]; then
+            options+=(-v "$dir:/anda-models-$idx:ro")
+            container_dirs+=("/anda-models-$idx")
+            idx=$((idx + 1))
+        fi
+    done
+    if [[ ${#container_dirs[@]} -gt 0 ]]; then
+        local joined
+        joined=$(IFS=:; echo "${container_dirs[*]}")
+        options+=(-e "ANDA_MODELS_DIR=$joined")
+    fi
+}
+
+has_custom_model_arg() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            model_path:=*|model_id:=*|perception_model:=*|perception_config_file:=*)
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
 case "${1:-}" in
     image)
         podman build -t "$image" "$root"
@@ -173,11 +204,9 @@ case "${1:-}" in
             exit 1
         fi
         has_model_arg=false
-        for arg in "$@"; do
-            if [[ "$arg" == model_path:=* ]]; then
-                has_model_arg=true
-            fi
-        done
+        if has_custom_model_arg "$@"; then
+            has_model_arg=true
+        fi
         if [[ "$has_model_arg" == false && ! -f "$root/models/segformer-b0-ade20k-int8.onnx" ]]; then
             echo 'No se encontró el modelo por defecto. Ejecuta ./scripts/anda download-model antes de iniciar perception.' >&2
             exit 1
@@ -397,7 +426,7 @@ case "${1:-}" in
                     use_gui=false
                     arg=gui:=false
                     ;;
-                model_path:=*) has_model_arg=true ;;
+                model_path:=*|model_id:=*|perception_model:=*|perception_config_file:=*) has_model_arg=true ;;
             esac
             launch_args+=("$arg")
         done
@@ -407,6 +436,7 @@ case "${1:-}" in
         fi
         camera_options
         calibration_options ro "$@"
+        models_dir_options
         if [[ "$use_gui" == true ]]; then
             gui_options
         fi
