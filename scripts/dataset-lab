@@ -204,7 +204,7 @@ def summarize(names, label, output):
     output.with_suffix(".json").write_text(json.dumps({"label": label, "cases": cases}, indent=2) + "\n",
                                             encoding="utf-8")
     with output.with_suffix(".csv").open("w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=("case", "profile", "mode", *fields))
+        writer = csv.DictWriter(file, fieldnames=("case", "profile", "mode", *fields), lineterminator="\n")
         writer.writeheader()
         writer.writerows(flat)
 

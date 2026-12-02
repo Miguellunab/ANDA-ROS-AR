@@ -12,7 +12,7 @@ en el bag. El modelo de segmentación es el INT8 de la rama base.
 
 ## Reproducir la matriz pública
 
-Desde la raíz de ANDA-ROS-AR, con Linux, Podman y FFmpeg:
+Desde la raíz de ANDA-ROS-AR, con Linux, Python 3.12+, Podman, curl y FFmpeg:
 
 ```bash
 ./scripts/anda image             # si la imagen Jazzy de ANDA aún falta
@@ -152,8 +152,8 @@ independiente `nx ny nz d` con normal orientada hacia arriba.
   externa. Se mide el error horizontal, de altura y de rumbo sin ajustar
   escala durante la corrida. Cerca de una orientación vertical se pierde
   observabilidad del rumbo.
-- **Posible invasión.** Se muestrean los píxeles realmente dibujados usando
-  una rejilla de 4 px. Un píxel es un candidato si la superficie medida
+- **Posible invasión.** Se muestrean los píxeles dibujados tras el recorte
+  semántico, antes del HUD, usando una rejilla de 4 px. Un píxel es un candidato si la superficie medida
   queda al menos 10 cm por encima del plano de suelo y 15 cm por delante de
   la intersección con ese plano. Se cuentan los puntos con profundidad
   válida y rayos entre 0,2 y 8 m. La cobertura y el tamaño de la muestra
