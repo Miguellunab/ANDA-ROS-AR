@@ -39,9 +39,20 @@ def build_perception_masks(
     floor_erode_px: int = 4,
     obstacle_dilate_px: int = 4,
     unknown_dilate_px: int = 2,
+    min_floor_component_ratio: float = 0.015,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Precalcula (safe_floor_bool, blocked_bool, safe_render_u8) una sola vez por máscara IA."""
+    """Precalcula (safe_floor_bool, blocked_bool, safe_render_u8) filtrando islas aisladas de suelo."""
     raw_floor = (mask_u8 == CLASS_FLOOR).astype(np.uint8)
+    h, w = raw_floor.shape[:2]
+    if min_floor_component_ratio > 0.0 and h * w >= 20000 and np.any(raw_floor):
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(raw_floor, connectivity=8)
+        min_area = max(250, int(float(min_floor_component_ratio) * h * w))
+        filtered = np.zeros_like(raw_floor)
+        for lbl in range(1, n_lbl):
+            if int(stats[lbl, cv2.CC_STAT_AREA]) >= min_area:
+                filtered[labels == lbl] = 1
+        raw_floor = filtered
+
     if floor_erode_px > 0:
         safe_floor = cv2.erode(
             raw_floor,

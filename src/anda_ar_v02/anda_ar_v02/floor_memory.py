@@ -29,9 +29,9 @@ class FloorMemoryGrid:
     def __init__(
         self,
         resolution_m: float = 0.05,
-        size_cells: int = 160,
-        origin_x: float = -4.0,
-        origin_y: float = -2.0,
+        size_cells: int = 200,
+        origin_x: float = -5.0,
+        origin_y: float = -2.5,
     ) -> None:
         self.resolution_m = float(resolution_m)
         self.size_cells = int(size_cells)
@@ -128,8 +128,8 @@ class FloorMemoryGrid:
         now_s: float,
         floor_erode_px: int = 5,
         obstacle_dilate_px: int = 4,
-        max_range_m: float = 4.5,
-        min_grazing_deg: float = 6.0,
+        max_range_m: float = 6.0,
+        min_grazing_deg: float = 4.5,
         safe_floor_img: Optional[np.ndarray] = None,
         blocked_img: Optional[np.ndarray] = None,
         frustum_bounds: Optional[Tuple[float, float, float, float]] = None,
@@ -230,8 +230,8 @@ class FloorMemoryGrid:
 
         if np.any(is_blk):
             rb, cb = rows[is_blk], cols[is_blk]
-            self.blocked_score[rb, cb] = np.minimum(1.0, self.blocked_score[rb, cb] + 0.80)
-            self.floor_score[rb, cb] *= 0.10
+            self.blocked_score[rb, cb] = np.minimum(1.0, self.blocked_score[rb, cb] + 0.90)
+            self.floor_score[rb, cb] *= 0.05
             b_cls = cls_vals[is_blk]
             valid_b = (b_cls == CLASS_WALL) | (b_cls == CLASS_OBSTACLE) | (b_cls == CLASS_PERSON)
             self.last_class[rb[valid_b], cb[valid_b]] = b_cls[valid_b]
@@ -242,7 +242,7 @@ class FloorMemoryGrid:
         if np.any(is_flr):
             rf, cf = rows[is_flr], cols[is_flr]
             self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.60)
-            self.blocked_score[rf, cf] *= 0.35
+            self.blocked_score[rf, cf] *= 0.55
             self.last_class[rf, cf] = CLASS_FLOOR
 
         is_unk = (~is_blk) & (~is_flr)
@@ -399,6 +399,27 @@ class FloorMemoryGrid:
             idx = end + 1
 
         return segments
+
+    def scan_corridor_grid(
+        self,
+        origin_xy: np.ndarray,
+        heading_xy: np.ndarray,
+        tangent_xy: np.ndarray,
+        s_values: np.ndarray,
+        u_values: np.ndarray,
+    ) -> np.ndarray:
+        """Consulta vectorizada de estados de celda (len(s_values), len(u_values)) en el marco del trayecto."""
+        o = np.asarray(origin_xy, dtype=np.float64).reshape(2)
+        h = np.asarray(heading_xy, dtype=np.float64).reshape(2)
+        t = np.asarray(tangent_xy, dtype=np.float64).reshape(2)
+        ss = np.asarray(s_values, dtype=np.float64).reshape(-1)
+        uu = np.asarray(u_values, dtype=np.float64).reshape(-1)
+        pts = (
+            o[None, None, :]
+            + ss[:, None, None] * h[None, None, :]
+            + uu[None, :, None] * t[None, None, :]
+        )
+        return self.classify_cells_xy(pts.reshape(-1, 2)).reshape(len(ss), len(uu))
 
     def summary(self) -> Dict[str, float]:
         if not self._summary_dirty and self._summary_cache is not None:

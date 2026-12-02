@@ -38,6 +38,7 @@ from anda_ar_v02.ground_geometry import (
     InitialCalibration,
     compute_frame_homography_px,
     estimate_camera_ground_pose,
+    extract_camera_angles_deg,
     warp_binary_mask_between_frames,
 )
 from anda_ar_v02.v02_renderer import (
@@ -122,6 +123,7 @@ class AndaV02Node(Node):
         self.declare_parameter("camera_height_m", 1.20, _float_desc("Altura estimada de la cámara en m", 0.25, 3.0))
         self.declare_parameter("camera_pitch_deg", 30.0, _float_desc("Inclinación hacia abajo en grados", 5.0, 85.0))
         self.declare_parameter("camera_roll_deg", 0.0, _float_desc("Alabeo inicial en grados", -45.0, 45.0))
+        self.declare_parameter("auto_pitch_estimation", True)
 
         self.declare_parameter("longitud_m", 0.80, _float_desc("Longitud transversal objetivo en m", 0.25, 2.5))
         self.declare_parameter("grosor_cm", 4.0, _float_desc("Grosor objetivo en cm", 2.0, 10.0))
@@ -155,10 +157,10 @@ class AndaV02Node(Node):
         self.debug_fps = float(self.get_parameter("debug_fps").value)
         self.plan_map_size_px = int(self.get_parameter("plan_map_size_px").value)
 
-        self.tracker = FloorTracker()
+        self.tracker = FloorTracker(auto_pitch_estimation=True)
         self.memory = FloorMemoryGrid()
         self.planner = AdaptiveLinePlanner()
-        self.homography_history = HomographyHistory(max_entries=120)
+        self.homography_history = HomographyHistory(max_entries=160)
 
         self.color_hex = "#28dc28"
         self.color_bgr = (40, 220, 40)
@@ -261,6 +263,7 @@ class AndaV02Node(Node):
             "camera_height_m",
             "camera_pitch_deg",
             "camera_roll_deg",
+            "auto_pitch_estimation",
             "longitud_m",
             "grosor_cm",
             "separacion_m",
@@ -296,6 +299,7 @@ class AndaV02Node(Node):
             camera_roll_deg=float(cfg["camera_roll_deg"]),
         )
         self.tracker.set_calibration(calib)
+        self.tracker.auto_pitch_estimation = bool(cfg["auto_pitch_estimation"])
         self.min_floor_ratio = float(cfg["min_floor_ratio"])
         self.tracker.min_floor_ratio = self.min_floor_ratio
 
@@ -415,7 +419,7 @@ class AndaV02Node(Node):
                 if K is None or self._calib_key is None or mask.shape != (self._calib_key[1], self._calib_key[0]):
                     continue
 
-                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=120.0)
+                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=250.0)
                 if synced is not None:
                     _, H_g2n_seg, H_n2g_seg = synced
                     self._ai_sync_hits += 1
@@ -424,10 +428,10 @@ class AndaV02Node(Node):
                     latest = self.homography_history.latest()
                     if (
                         latest is not None
-                        and (rx_mono - latest[1]) * 1000.0 <= 180.0
+                        and (rx_mono - latest[1]) * 1000.0 <= 260.0
                         and snap is not None
                         and snap.valid
-                        and median_flow < 1.5
+                        and median_flow < 2.0
                     ):
                         H_g2n_seg, H_n2g_seg = latest[2], latest[3]
                     else:
@@ -850,19 +854,27 @@ class AndaV02Node(Node):
         rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
         snap = self._last_snap
         cam_pos = None
+        cam_pitch_deg = None
+        cam_roll_deg = None
+        cam_height_m = None
         if snap is not None and snap.cam_xy is not None and snap.cam_height_m is not None:
             cam_pos = {
                 "x": round(float(snap.cam_xy[0]), 3),
                 "y": round(float(snap.cam_xy[1]), 3),
                 "z": round(float(snap.cam_height_m), 3),
             }
+            if snap.H_g2n is not None:
+                p_deg, r_deg, h_m = extract_camera_angles_deg(snap.H_g2n)
+                cam_pitch_deg = round(p_deg, 2)
+                cam_roll_deg = round(r_deg, 2)
+                cam_height_m = round(h_m, 3)
         avg_len_m = float(np.mean([ln.length_m for ln in self._last_lines])) if self._last_lines else 0.0
         avg_thick_cm = (
             float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines])) if self._last_lines else 0.0
         )
 
         payload = {
-            "version": "0.2.2",
+            "version": "0.2.3",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",
@@ -873,6 +885,11 @@ class AndaV02Node(Node):
             "keyframes": snap.keyframe_count if snap is not None else 0,
             "camera_position_m": cam_pos,
             "camera_yaw_deg": round(float(snap.yaw_deg), 1) if (snap is not None and snap.yaw_deg is not None) else None,
+            "cam_pitch_deg": cam_pitch_deg,
+            "cam_roll_deg": cam_roll_deg,
+            "cam_height_m": cam_height_m,
+            "trajectory_id": getattr(self.planner, "active_trajectory_id", None),
+            "planner_heading_deg": getattr(self.planner, "heading_deg", None),
             "planned_lines": len(self._last_lines),
             "visible_lines": self._last_visible_count,
             "visible_line_boxes_px": visible_boxes,

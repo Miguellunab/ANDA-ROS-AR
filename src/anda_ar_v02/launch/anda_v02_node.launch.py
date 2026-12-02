@@ -14,6 +14,7 @@ def generate_launch_description():
         "camera_height_m": ("1.20", float),
         "camera_pitch_deg": ("30.0", float),
         "camera_roll_deg": ("0.0", float),
+        "auto_pitch_estimation": ("true", bool),
         "longitud_m": ("0.80", float),
         "grosor_cm": ("4.0", float),
         "separacion_m": ("0.60", float),
