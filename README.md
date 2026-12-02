@@ -401,3 +401,7 @@ Consulta [Arquitectura](docs/ARCHITECTURE.md), [Coordinación](docs/COORDINATION
 ## Algoritmo de marcas ancladas (Fase 2E)
 
 El paquete `anda_ar_algorithm` reutiliza el corredor observado y el anclaje de Simulacion-ANDA. Recibe pose, ocupación y altura mediante interfaces Python y devuelve extremos 3D, IDs y opacidad. Para trabajar con el módulo aislado, consulta el [contrato y las pruebas de fase 2E](docs/PHASE_2E_ALGORITHM.md).
+
+### Banco Raspberry Pi 4 con USB y CSI
+
+La rama `development/pi4-hardware` integra Fast Pose como salida opcional sobre V0.2.6 y conserva la ejecución USB con el perfil `pi4`. El banco en el host captura USB y CSI de forma independiente o simultánea y permite calibrar, rectificar y medir profundidad offline en escenas estáticas. [Preparación, contratos y actualización](docs/PI4_HARDWARE.md)
