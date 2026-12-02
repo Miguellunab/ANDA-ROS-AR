@@ -142,6 +142,8 @@ def main():
     commands.add_parser("build")
     commands.add_parser("build-reference", help="compila un git archive intacto del commit 3ef3cb1")
     commands.add_parser("test")
+    refresh = commands.add_parser("report", help="recalcula métricas emparejadas de una corrida existente")
+    refresh.add_argument("label")
     prep = commands.add_parser("prepare", help="descarga y recorta el catálogo público verificado")
     prep.add_argument("cases", nargs="*")
     imp = commands.add_parser("import", help="ingresa un vídeo MP4/MOV de celular sin audio")
@@ -194,6 +196,8 @@ def main():
         (reference / "build_commit").write_text(git("rev-parse", "3ef3cb1") + "\n", encoding="utf-8")
     elif args.action == "test":
         execute(ros(["python3", "-m", "pytest", "-q", "scripts/optimization_lab", "scripts/replay_lab", "src"]))
+    elif args.action == "report":
+        execute(ros([*LAB, identifier(args.label), "--report-only"]))
     elif args.action == "prepare":
         prepare(args.cases)
     elif args.action == "import":

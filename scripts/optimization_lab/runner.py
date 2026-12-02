@@ -244,8 +244,15 @@ def run(label):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
+    parser.add_argument("--report-only", action="store_true")
     cv2.setNumThreads(1)
     try:
-        run(parser.parse_args().label)
+        args = parser.parse_args()
+        if args.report_only:
+            output = RUNS / identifier(args.label)
+            prior = read_json(output / "summary.json")
+            report(output, prior["request"], prior["runs"])
+        else:
+            run(args.label)
     except (ValueError, RuntimeError, OSError, KeyError) as exc:
         sys.exit(f"Optimization Lab: {exc}")
