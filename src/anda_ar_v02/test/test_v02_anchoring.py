@@ -24,8 +24,12 @@ from anda_ar_v02.ground_geometry import (
     InitialCalibration,
     build_initial_homography,
     estimate_camera_ground_pose,
+    estimate_initial_pitch_deg,
+    extract_camera_angles_deg,
     map_norm_to_ground,
     project_ground_points_to_px,
+    project_homography_to_se3,
+    refine_planar_pose_se3,
     undistort_points_norm,
     warp_mask_between_frames,
 )
@@ -408,3 +412,50 @@ def test_adaptive_wide_corridor_central_obstacle_and_continuous_turn():
     mask_unk = np.full((h, w), CLASS_UNKNOWN, dtype=np.uint8)
     mem_wide.update_from_semantic_mask(mask_unk, H_g2n, K, D, now_s=3.0)
     assert int(mem_wide.classify_cells_xy(probe_unk)[0]) != CLASS_FLOOR
+
+
+def test_se3_projection_refinement_and_auto_pitch():
+    K, D, w, h = _load_real_calibration()
+    H_true, _ = _pose_homography(np.array([0.12, -0.35, 1.15]), yaw_deg=-18.0, pitch_deg=22.0, roll_deg=6.0)
+    pitch_d, roll_d, height_m = extract_camera_angles_deg(H_true)
+    assert abs(pitch_d - 22.0) < 0.2
+    assert abs(roll_d - 6.0) < 0.2
+    assert abs(height_m - 1.15) < 1e-3
+
+    # Perturbar con cizalla y escala no rígida; project_homography_to_se3 + refine_planar_pose_se3 debe recuperar SE(3)
+    H_noisy = H_true.copy()
+    H_noisy[:, 0] *= 1.08
+    H_noisy[:, 1] += 0.09 * H_noisy[:, 0]
+    proj = project_homography_to_se3(H_noisy)
+    assert proj is not None
+    H_se3, R_se3, _ = proj
+    assert abs(float(np.linalg.det(R_se3)) - 1.0) < 1e-6
+    assert abs(float(np.dot(H_se3[:, 0], H_se3[:, 1]))) < 1e-6
+
+    g_pts = np.array([[-0.6, 1.2], [0.6, 1.2], [-0.8, 2.6], [0.8, 2.6], [0.0, 1.9], [0.3, 3.2]], dtype=np.float64)
+    uv_gt, ok_gt = project_ground_points_to_px(g_pts, H_true, K, D)
+    assert np.all(ok_gt)
+    refined = refine_planar_pose_se3(g_pts, uv_gt, K, D, H_se3)
+    assert refined is not None
+    H_ref, R_ref, _ = refined
+    assert abs(float(np.linalg.det(R_ref)) - 1.0) < 1e-6
+    uv_ref, ok_ref = project_ground_points_to_px(g_pts, H_ref, K, D)
+    assert np.all(ok_ref)
+    assert float(np.mean(np.linalg.norm(uv_ref - uv_gt, axis=1))) < 0.2
+
+    # Estimación automática de pitch desde máscara de suelo con horizonte visible
+    mask_low_pitch = np.full((h, w), CLASS_WALL, dtype=np.uint8)
+    mask_low_pitch[int(0.55 * h) :, :] = CLASS_FLOOR
+    p_low = estimate_initial_pitch_deg(mask_low_pitch, K, default_pitch_deg=30.0)
+    assert 10.0 <= p_low < 25.0
+
+    # Interpolación temporal en HomographyHistory dentro de ventana
+    H_a, _ = build_initial_homography(1.20, 20.0, 0.0)
+    H_b, _ = build_initial_homography(1.20, 30.0, 0.0)
+    hist = HomographyHistory(max_entries=10)
+    hist.add(100_000_000, 1.0, H_a, np.linalg.inv(H_a))
+    hist.add(200_000_000, 1.1, H_b, np.linalg.inv(H_b))
+    mid = hist.lookup(150_000_000, max_diff_ms=150.0)
+    assert mid is not None
+    p_mid, _, _ = extract_camera_angles_deg(mid[1])
+    assert 23.0 <= p_mid <= 27.0

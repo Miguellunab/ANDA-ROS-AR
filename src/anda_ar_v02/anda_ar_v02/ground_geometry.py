@@ -127,6 +127,164 @@ def invert_homography(H: np.ndarray) -> Optional[np.ndarray]:
     return H_inv
 
 
+def project_homography_to_se3(
+    H_g2n: Optional[np.ndarray],
+    ref_ground_xy: Optional[np.ndarray] = None,
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Proyecta una homografía 8-DOF suelo->cámara al grupo métrico rígido SE(3) (R ∈ SO(3), t ∈ R^3)."""
+    H = normalize_homography_g2n(H_g2n, ref_ground_xy=ref_ground_xy)
+    if H is None:
+        return None
+
+    h1 = H[:, 0]
+    h2 = H[:, 1]
+    h3 = H[:, 2]
+    n1 = float(np.linalg.norm(h1))
+    n2 = float(np.linalg.norm(h2))
+    if n1 < 1e-8 or n2 < 1e-8:
+        return None
+    scale = 0.5 * (n1 + n2)
+
+    r1 = h1 / n1
+    r2 = h2 / n2
+    r3 = np.cross(r1, r2)
+    M = np.column_stack([r1, r2, r3])
+    try:
+        U, _, Vt = np.linalg.svd(M)
+    except np.linalg.LinAlgError:
+        return None
+    R = U @ Vt
+    if float(np.linalg.det(R)) < 0.0:
+        U[:, -1] *= -1.0
+        R = U @ Vt
+
+    t = (h3 / scale).astype(np.float64)
+    H_se3 = np.column_stack([R[:, 0], R[:, 1], t]).astype(np.float64)
+    if not np.all(np.isfinite(H_se3)) or abs(float(np.linalg.det(H_se3))) <= 1e-10:
+        return None
+
+    if ref_ground_xy is not None and len(ref_ground_xy) > 0:
+        pts = np.asarray(ref_ground_xy, dtype=np.float64).reshape(-1, 2)
+        homog = np.column_stack([pts, np.ones(len(pts), dtype=np.float64)])
+        zc = (H_se3 @ homog.T)[2]
+        if float(np.median(zc)) < 0.0:
+            return None
+    else:
+        if float((H_se3 @ np.array([0.0, 1.5, 1.0], dtype=np.float64))[2]) < 0.0:
+            return None
+
+    return H_se3, R.astype(np.float64), t
+
+
+def refine_planar_pose_se3(
+    ground_xy: np.ndarray,
+    curr_px: np.ndarray,
+    K: np.ndarray,
+    D: Optional[np.ndarray],
+    H_init: np.ndarray,
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Refina la pose 6-DOF sobre el plano Z=0 mediante Levenberg-Marquardt (solvePnPRefineLM)."""
+    g_pts = np.asarray(ground_xy, dtype=np.float64).reshape(-1, 2)
+    px_pts = np.asarray(curr_px, dtype=np.float64).reshape(-1, 2)
+    if len(g_pts) < 4 or len(g_pts) != len(px_pts):
+        return None
+
+    proj = project_homography_to_se3(H_init, ref_ground_xy=g_pts)
+    if proj is None:
+        return None
+    _, R_init, t_init = proj
+
+    K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
+    D_arr = (
+        np.zeros(5, dtype=np.float64)
+        if D is None or len(D) == 0
+        else np.asarray(D, dtype=np.float64).reshape(-1)
+    )
+    pts_3d = np.column_stack([g_pts, np.zeros(len(g_pts), dtype=np.float64)]).astype(np.float64)
+
+    try:
+        rvec, _ = cv2.Rodrigues(R_init)
+        tvec = t_init.reshape(3, 1).astype(np.float64)
+        rvec_ref, tvec_ref = cv2.solvePnPRefineLM(
+            pts_3d,
+            px_pts,
+            K_arr,
+            D_arr,
+            rvec.copy(),
+            tvec.copy(),
+        )
+        R_ref, _ = cv2.Rodrigues(rvec_ref)
+        t_ref = tvec_ref.reshape(3).astype(np.float64)
+    except cv2.error:
+        return None
+
+    H_ref = np.column_stack([R_ref[:, 0], R_ref[:, 1], t_ref]).astype(np.float64)
+    if not np.all(np.isfinite(H_ref)) or abs(float(np.linalg.det(H_ref))) <= 1e-10:
+        return None
+
+    homog = np.column_stack([g_pts, np.ones(len(g_pts), dtype=np.float64)])
+    zc = (H_ref @ homog.T)[2]
+    if float(np.median(zc)) <= 0.05:
+        return None
+
+    return H_ref, R_ref.astype(np.float64), t_ref
+
+
+def extract_camera_angles_deg(H_g2n: np.ndarray) -> Tuple[float, float, float]:
+    """Extrae (pitch_deg, roll_deg, cam_height_m) desde una homografía suelo->cámara."""
+    proj = project_homography_to_se3(H_g2n)
+    if proj is None:
+        return 30.0, 0.0, 1.20
+    _, R, t = proj
+    cam_g = -R.T @ t
+    cam_h = float(abs(cam_g[2]))
+    sin_pitch = float(np.clip(-R[2, 2], -1.0, 1.0))
+    pitch_deg = math.degrees(math.asin(sin_pitch))
+    roll_deg = math.degrees(math.atan2(float(R[0, 2]), float(-R[1, 2])))
+    return pitch_deg, roll_deg, cam_h
+
+
+def estimate_initial_pitch_deg(
+    semantic_mask: Optional[np.ndarray],
+    K: np.ndarray,
+    default_pitch_deg: float = 30.0,
+    floor_class_id: int = 1,
+) -> float:
+    """Estima la inclinación inicial (pitch) desde el borde superior de la componente principal de suelo."""
+    if semantic_mask is None or semantic_mask.ndim != 2:
+        return float(default_pitch_deg)
+    h, w = semantic_mask.shape[:2]
+    if h < 16 or w < 16:
+        return float(default_pitch_deg)
+
+    floor_u8 = (semantic_mask == int(floor_class_id)).astype(np.uint8)
+    n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(floor_u8, connectivity=8)
+    min_area = max(300, int(0.05 * h * w))
+    chosen_mask = np.zeros((h, w), dtype=bool)
+    for lbl in range(1, n_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        top = int(stats[lbl, cv2.CC_STAT_TOP])
+        height_bb = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+        bottom = top + height_bb
+        if area >= min_area and bottom >= h // 2 and height_bb >= int(0.15 * h):
+            chosen_mask |= (labels == lbl)
+
+    ys = np.flatnonzero(np.any(chosen_mask, axis=1))
+    if len(ys) < max(10, int(0.15 * h)):
+        return float(default_pitch_deg)
+
+    v_top = float(np.percentile(ys, 4.0))
+    if v_top <= 0.06 * float(h):
+        return float(default_pitch_deg)
+
+    K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
+    fy = max(50.0, float(K_arr[1, 1]))
+    cy = float(K_arr[1, 2])
+    horizon_angle_deg = math.degrees(math.atan2(cy - v_top, fy))
+    pitch_est = float(np.clip(horizon_angle_deg + 10.5, 10.0, 42.0))
+    return pitch_est
+
+
 def undistort_points_norm(
     pts_px: np.ndarray,
     K: np.ndarray,
@@ -256,6 +414,7 @@ def estimate_camera_ground_pose(
     H_n2g: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, float, np.ndarray, float]:
     """Estima (cam_xy, cam_height_m, fwd_xy, yaw_deg) en el marco del suelo desde H_g2n."""
+    _ = H_n2g
     H = np.asarray(H_g2n, dtype=np.float64)
     h1 = H[:, 0]
     h2 = H[:, 1]
@@ -276,33 +435,14 @@ def estimate_camera_ground_pose(
     cam_xy = cam_g[:2].astype(np.float64)
     cam_height_m = float(abs(cam_g[2]))
 
-    fwd_xy: Optional[np.ndarray] = None
-    inv_h = H_n2g if H_n2g is not None else invert_homography(H)
-    if inv_h is not None:
-        # Proyecta dos puntos del eje central vertical de imagen (cercano y más lejano)
-        for y_far, y_near in ((0.08, 0.25), (0.20, 0.35), (-0.05, 0.15)):
-            probe_n = np.array([[0.0, y_near], [0.0, y_far]], dtype=np.float64)
-            probe_g, ok = map_norm_to_ground(probe_n, inv_h)
-            if bool(ok[0] and ok[1]):
-                vec = probe_g[1] - probe_g[0]
-                # Verificar que el rayo cercano apunte hacia adelante respecto al plano
-                p_near_cam = H @ np.array([probe_g[0, 0], probe_g[0, 1], 1.0], dtype=np.float64)
-                p_far_cam = H @ np.array([probe_g[1, 0], probe_g[1, 1], 1.0], dtype=np.float64)
-                if p_near_cam[2] > 0.05 and p_far_cam[2] > 0.05:
-                    nrm = float(np.linalg.norm(vec))
-                    if nrm > 1e-4:
-                        fwd_xy = vec / nrm
-                        break
-
-    if fwd_xy is None:
-        # Fallback usando el eje óptico +Z_c proyectado en el plano del suelo (X_g, Y_g)
-        z_cam_in_g = R.T @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
-        cand = z_cam_in_g[:2]
-        if float(np.linalg.norm(cand)) < 0.15:
-            y_cam_in_g = R.T @ np.array([0.0, -1.0, 0.0], dtype=np.float64)
-            cand = y_cam_in_g[:2]
-        nrm = float(np.linalg.norm(cand))
-        fwd_xy = (cand / nrm) if nrm > 1e-6 else np.array([0.0, 1.0], dtype=np.float64)
+    # Proyección directa del eje óptico +Z_c sobre el plano del suelo (X_g, Y_g)
+    z_cam_in_g = R[2, :]
+    cand = z_cam_in_g[:2]
+    if float(np.linalg.norm(cand)) < 0.18:
+        # Si la cámara mira casi verticalmente hacia abajo, usar el borde superior (-Y_c)
+        cand = -R[1, :2]
+    nrm = float(np.linalg.norm(cand))
+    fwd_xy = (cand / nrm) if nrm > 1e-6 else np.array([0.0, 1.0], dtype=np.float64)
 
     yaw_deg = math.degrees(math.atan2(float(fwd_xy[1]), float(fwd_xy[0])))
     return cam_xy, cam_height_m, fwd_xy.astype(np.float64), yaw_deg
@@ -462,15 +602,35 @@ class HomographyHistory:
     ) -> Optional[Tuple[int, np.ndarray, np.ndarray]]:
         if not self._entries:
             return None
-        best_entry = None
-        best_diff_ns = None
         target = int(target_stamp_ns)
         max_ns = int(float(max_diff_ms) * 1_000_000.0)
+
+        before = None
+        after = None
+        best_entry = None
+        best_diff_ns = None
         for stamp_ns, _mono_s, H_g2n, H_n2g in self._entries:
             diff = abs(stamp_ns - target)
             if best_diff_ns is None or diff < best_diff_ns:
                 best_diff_ns = diff
                 best_entry = (stamp_ns, H_g2n, H_n2g)
+            if stamp_ns <= target and (before is None or stamp_ns > before[0]):
+                before = (stamp_ns, H_g2n, H_n2g)
+            if stamp_ns >= target and (after is None or stamp_ns < after[0]):
+                after = (stamp_ns, H_g2n, H_n2g)
+
+        if before is not None and after is not None and before[0] < target < after[0]:
+            span = after[0] - before[0]
+            if span <= max_ns:
+                alpha = float(target - before[0]) / float(span)
+                H_blend = (1.0 - alpha) * before[1] + alpha * after[1]
+                proj = project_homography_to_se3(H_blend)
+                if proj is not None:
+                    H_se3, _, _ = proj
+                    H_inv = invert_homography(H_se3)
+                    if H_inv is not None:
+                        return target, H_se3, H_inv
+
         if best_entry is None or best_diff_ns is None or best_diff_ns > max_ns:
             return None
         return best_entry

@@ -21,10 +21,14 @@ from anda_ar_v02.ground_geometry import (
     InitialCalibration,
     build_initial_homography,
     estimate_camera_ground_pose,
+    estimate_initial_pitch_deg,
+    extract_camera_angles_deg,
     invert_homography,
     map_norm_to_ground,
     normalize_homography_g2n,
     project_ground_points_to_px,
+    project_homography_to_se3,
+    refine_planar_pose_se3,
     sample_mask_via_homography,
     undistort_points_norm,
 )
@@ -87,9 +91,10 @@ class FloorTracker:
         replenish_threshold: int = 65,
         floor_erode_px: int = 6,
         min_floor_ratio: float = 0.06,
-        reinit_timeout_s: float = 0.65,
+        reinit_timeout_s: float = 0.25,
         max_keyframes: int = 8,
         track_scale: float = 0.5,
+        auto_pitch_estimation: bool = False,
     ) -> None:
         self.calibration = calibration or InitialCalibration()
         self.max_features = int(max_features)
@@ -101,14 +106,15 @@ class FloorTracker:
         self.min_floor_ratio = float(min_floor_ratio)
         self.reinit_timeout_s = float(reinit_timeout_s)
         self.track_scale = float(np.clip(track_scale, 0.25, 1.0))
+        self.auto_pitch_estimation = bool(auto_pitch_estimation)
 
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         self._orb = cv2.ORB_create(nfeatures=280, fastThreshold=12)
         self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
         self._lk_params = dict(
-            winSize=(15, 15),
-            maxLevel=2,
-            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 15, 0.02),
+            winSize=(21, 21),
+            maxLevel=3,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.02),
         )
 
         self._state: str = "INIT"
@@ -125,6 +131,7 @@ class FloorTracker:
         self._lost_frame_counter: int = 0
         self._consecutive_floor_masks = 0
         self._last_init_mask_id: Optional[int] = None
+        self._last_median_flow_px: float = 0.0
 
     def set_calibration(self, calibration: InitialCalibration) -> None:
         self.calibration = calibration
@@ -144,12 +151,16 @@ class FloorTracker:
         self._lost_frame_counter = 0
         self._consecutive_floor_masks = 0
         self._last_init_mask_id = None
+        self._last_median_flow_px = 0.0
 
     def _preprocess(self, gray: np.ndarray) -> Tuple[np.ndarray, float]:
         if gray.ndim == 3:
             gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
         h, w = gray.shape[:2]
-        eff_scale = self.track_scale if (w >= 400 and self.track_scale < 0.99) else 1.0
+        min_dim = min(w, h)
+        eff_scale = self.track_scale if (w >= 400 and h >= 300 and self.track_scale < 0.99) else 1.0
+        if eff_scale < 0.99 and min_dim * eff_scale < 180:
+            eff_scale = min(1.0, 180.0 / float(max(1, min_dim)))
         if eff_scale < 0.99:
             tw = max(160, int(round(w * eff_scale)))
             th = max(120, int(round(h * eff_scale)))
@@ -177,12 +188,24 @@ class FloorTracker:
         if floor_ratio < self.min_floor_ratio:
             return None, floor_ratio
 
+        # Descartar islas diminutas aisladas (< 1.5% del frame) para no sembrar en falsos positivos
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(raw_floor, connectivity=8)
+        min_comp_area = max(250, int(0.015 * width * height))
+        filtered = np.zeros_like(raw_floor)
+        kept_any = False
+        for lbl in range(1, n_lbl):
+            if int(stats[lbl, cv2.CC_STAT_AREA]) >= min_comp_area:
+                filtered[labels == lbl] = 1
+                kept_any = True
+        if not kept_any:
+            return None, floor_ratio
+
         for erode_r in (self.floor_erode_px, max(2, self.floor_erode_px // 2), 1):
             if erode_r > 0:
                 k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_r + 1, 2 * erode_r + 1))
-                seed = cv2.erode(raw_floor, k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+                seed = cv2.erode(filtered, k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
             else:
-                seed = raw_floor.copy()
+                seed = filtered.copy()
             b = min(border_px, min(width, height) // 8)
             if b > 0:
                 seed[:b, :] = 0
@@ -237,20 +260,63 @@ class FloorTracker:
                 if 0 <= x < tw and 0 <= y < th:
                     cv2.circle(mask, (x, y), r, 0, -1)
 
-        corners = cv2.goodFeaturesToTrack(
-            gray_clahe,
-            maxCorners=int(max_count),
-            qualityLevel=0.007,
-            minDistance=float(scaled_dist),
-            mask=mask,
-            blockSize=5 if eff_scale < 0.99 else 7,
-            useHarrisDetector=False,
-        )
-        if corners is None or len(corners) == 0:
+        # Bucketing espacial 4x3 sobre la máscara de suelo para evitar puntos concentrados
+        cols_b, rows_b = 4, 3
+        cell_w = max(1, tw // cols_b)
+        cell_h = max(1, th // rows_b)
+        active_buckets = []
+        for br in range(rows_b):
+            y0 = br * cell_h
+            y1 = th if br == rows_b - 1 else (br + 1) * cell_h
+            for bc in range(cols_b):
+                x0 = bc * cell_w
+                x1 = tw if bc == cols_b - 1 else (bc + 1) * cell_w
+                if np.count_nonzero(mask[y0:y1, x0:x1]) >= 40:
+                    active_buckets.append((x0, y0, x1, y1))
+
+        picked: List[np.ndarray] = []
+        block_sz = 5 if eff_scale < 0.99 else 7
+        if active_buckets:
+            per_bucket = max(4, int(math.ceil(float(max_count) / float(len(active_buckets)))))
+            for x0, y0, x1, y1 in active_buckets:
+                sub_mask = mask[y0:y1, x0:x1]
+                c_sub = cv2.goodFeaturesToTrack(
+                    gray_clahe[y0:y1, x0:x1],
+                    maxCorners=per_bucket,
+                    qualityLevel=0.004,
+                    minDistance=float(scaled_dist),
+                    mask=sub_mask,
+                    blockSize=block_sz,
+                    useHarrisDetector=False,
+                )
+                if c_sub is not None and len(c_sub) > 0:
+                    pts_b = c_sub.reshape(-1, 2)
+                    pts_b[:, 0] += float(x0)
+                    pts_b[:, 1] += float(y0)
+                    picked.append(pts_b)
+                    for px, py in pts_b:
+                        cv2.circle(mask, (int(round(px)), int(round(py))), max(4, scaled_dist), 0, -1)
+
+        gathered = np.vstack(picked) if picked else np.empty((0, 2), dtype=np.float32)
+        if len(gathered) < max_count:
+            rem = int(max_count) - len(gathered)
+            extra = cv2.goodFeaturesToTrack(
+                gray_clahe,
+                maxCorners=rem,
+                qualityLevel=0.004,
+                minDistance=float(scaled_dist),
+                mask=mask,
+                blockSize=block_sz,
+                useHarrisDetector=False,
+            )
+            if extra is not None and len(extra) > 0:
+                gathered = np.vstack([gathered, extra.reshape(-1, 2)]) if len(gathered) > 0 else extra.reshape(-1, 2)
+
+        if len(gathered) == 0:
             return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float64)
 
         inv_scale = np.float32(1.0 / max(1e-6, eff_scale))
-        pts_px = corners.reshape(-1, 2).astype(np.float32) * inv_scale
+        pts_px = gathered[:max_count].astype(np.float32) * inv_scale
         pts_norm = undistort_points_norm(pts_px, K, D)
         g_xy, ok = map_norm_to_ground(pts_norm, H_n2g)
         if not np.any(ok):
@@ -360,25 +426,48 @@ class FloorTracker:
         if not self._check_spatial_spread(curr_norm[inliers]):
             return False, "geometria_degenerada", None, None, inliers, 999.0
 
-        H_norm = normalize_homography_g2n(H_raw, ground_xy[inliers])
-        if H_norm is None:
+        H_se3_proj = project_homography_to_se3(H_raw, ground_xy[inliers])
+        if H_se3_proj is None:
             return False, "homografia_invalida", None, None, inliers, 999.0
+        H_se3, _, _ = H_se3_proj
 
-        uv_proj, valid_proj = project_ground_points_to_px(ground_xy[inliers], H_norm, K, D)
-        if int(np.count_nonzero(valid_proj)) < min_inliers_req:
-            return False, "proyeccion_invalida", None, None, inliers, 999.0
+        H_norm = None
+        uv_proj = None
+        reproj_err_px = 999.0
 
-        errs = np.linalg.norm(uv_proj[valid_proj] - curr_px[inliers][valid_proj], axis=1)
-        reproj_err_px = float(np.mean(errs)) if len(errs) > 0 else 999.0
-        if not math.isfinite(reproj_err_px) or reproj_err_px > 6.5:
+        lm_res = refine_planar_pose_se3(ground_xy[inliers], curr_px[inliers], K, D, H_se3)
+        if lm_res is not None:
+            H_lm, _, _ = lm_res
+            uv_lm, ok_lm = project_ground_points_to_px(ground_xy[inliers], H_lm, K, D)
+            if int(np.count_nonzero(ok_lm)) >= min_inliers_req:
+                err_lm = float(np.mean(np.linalg.norm(uv_lm[ok_lm] - curr_px[inliers][ok_lm], axis=1)))
+                if math.isfinite(err_lm) and err_lm <= 7.0:
+                    H_norm = H_lm
+                    uv_proj = uv_lm
+                    reproj_err_px = err_lm
+
+        if H_norm is None:
+            uv_se3, ok_se3 = project_ground_points_to_px(ground_xy[inliers], H_se3, K, D)
+            if int(np.count_nonzero(ok_se3)) >= min_inliers_req:
+                err_se3 = float(np.mean(np.linalg.norm(uv_se3[ok_se3] - curr_px[inliers][ok_se3], axis=1)))
+                if math.isfinite(err_se3) and err_se3 <= 7.0:
+                    H_norm = H_se3
+                    uv_proj = uv_se3
+                    reproj_err_px = err_se3
+
+        if H_norm is None or uv_proj is None:
             return False, "error_reproyeccion_alto", None, None, inliers, reproj_err_px
 
+        _pitch_c, roll_curr, cam_h_curr = extract_camera_angles_deg(H_norm)
+        if abs(roll_curr) > 35.0:
+            return False, "alabeo_fuera_rango", None, None, inliers, reproj_err_px
+
         if H_prev is not None:
-            # Comprobar continuidad respecto al flujo medido y estabilidad de escala
+            # Comprobar continuidad respecto al flujo medido, escala, altura y alabeo
             uv_prev_h, ok_prev = project_ground_points_to_px(ground_xy[inliers], H_prev, K, D)
             if int(np.count_nonzero(ok_prev)) >= max(4, min_inliers_req // 2):
                 jump = float(np.median(np.linalg.norm(uv_proj[ok_prev] - uv_prev_h[ok_prev], axis=1)))
-                if jump > 22.0 + 2.8 * median_flow_px:
+                if jump > 26.0 + 3.0 * median_flow_px:
                     return False, "salto_no_fisico", None, None, inliers, reproj_err_px
 
             s_curr = 0.5 * (float(np.linalg.norm(H_norm[:, 0])) + float(np.linalg.norm(H_norm[:, 1])))
@@ -387,14 +476,21 @@ class FloorTracker:
             if s_curr / max(1e-9, s_prev) > 3.5 or s_prev / max(1e-9, s_curr) > 3.5 or ratio_h > 4.0 or ratio_h < 0.25:
                 return False, "cambio_escala_brusco", None, None, inliers, reproj_err_px
 
-        # Amortiguar micro-vibración cuando la cámara está prácticamente quieta
-        if H_prev is not None and median_flow_px < 1.0:
-            H_cand = normalize_homography_g2n(0.75 * H_norm + 0.25 * H_prev, ground_xy[inliers])
-            if H_cand is not None:
+            _pitch_p, roll_prev, cam_h_prev = extract_camera_angles_deg(H_prev)
+            if abs(cam_h_curr - cam_h_prev) / max(0.15, cam_h_prev) > 0.35:
+                return False, "salto_altura", None, None, inliers, reproj_err_px
+            if abs(_angle_diff_deg(roll_curr, roll_prev)) > 18.0:
+                return False, "salto_alabeo", None, None, inliers, reproj_err_px
+
+        # Amortiguar micro-vibración en SE(3) cuando la cámara está prácticamente quieta
+        if H_prev is not None and median_flow_px < 1.2:
+            blend_proj = project_homography_to_se3(0.75 * H_norm + 0.25 * H_prev, ground_xy[inliers])
+            if blend_proj is not None:
+                H_cand = blend_proj[0]
                 uv_c, ok_c = project_ground_points_to_px(ground_xy[inliers], H_cand, K, D)
                 if np.all(ok_c):
                     err_c = float(np.mean(np.linalg.norm(uv_c - curr_px[inliers], axis=1)))
-                    if err_c <= max(6.0, reproj_err_px + 1.0):
+                    if err_c <= max(6.5, reproj_err_px + 1.0):
                         H_norm = H_cand
                         reproj_err_px = err_c
 
@@ -403,7 +499,7 @@ class FloorTracker:
             return False, "homografia_singular", None, None, inliers, reproj_err_px
 
         _, cam_h, _, _ = estimate_camera_ground_pose(H_norm, H_inv)
-        if not (0.20 <= cam_h <= 4.5):
+        if not (0.22 <= cam_h <= 3.5):
             return False, "altura_fuera_rango", None, None, inliers, reproj_err_px
 
         return True, "ok", H_norm, H_inv, inliers, reproj_err_px
@@ -429,9 +525,18 @@ class FloorTracker:
         if seed_mask is None:
             return None
 
+        init_pitch = self.calibration.camera_pitch_deg
+        if self.auto_pitch_estimation and semantic_mask is not None:
+            init_pitch = estimate_initial_pitch_deg(
+                semantic_mask,
+                K,
+                default_pitch_deg=self.calibration.camera_pitch_deg,
+                floor_class_id=CLASS_FLOOR,
+            )
+
         H_g2n_0, H_n2g_0 = build_initial_homography(
             self.calibration.camera_height_m,
-            self.calibration.camera_pitch_deg,
+            init_pitch,
             self.calibration.camera_roll_deg,
         )
         pts_px, g_xy = self._detect_ground_features(
@@ -783,7 +888,8 @@ class FloorTracker:
             & (p1_flat[:, 1] >= 4.0)
             & (p1_flat[:, 1] < float(full_h - 4))
         )
-        max_fb_px = 1.8 if eff_scale < 0.99 else 1.5
+        max_fb_base = 2.2 if eff_scale < 0.99 else 2.0
+        max_fb_px = min(3.8, max(max_fb_base, 1.8 + 0.08 * self._last_median_flow_px))
         good_lk = (st_f.ravel() == 1) & (st_b.ravel() == 1) & (fb_err <= max_fb_px) & in_bounds
 
         if np.any(good_lk):
@@ -793,7 +899,6 @@ class FloorTracker:
                     (cls_vals == CLASS_WALL)
                     | (cls_vals == CLASS_OBSTACLE)
                     | (cls_vals == CLASS_PERSON)
-                    | (cls_vals == CLASS_UNKNOWN)
                 )
                 good_lk &= ~blocked_cls
             elif warped_mask_for_filter is not None:
@@ -806,11 +911,24 @@ class FloorTracker:
                         (cls_vals == CLASS_WALL)
                         | (cls_vals == CLASS_OBSTACLE)
                         | (cls_vals == CLASS_PERSON)
-                        | (cls_vals == CLASS_UNKNOWN)
                     )
                     good_lk &= ~blocked_cls
 
         if int(np.count_nonzero(good_lk)) < self.min_inliers:
+            rescue = self._try_relocalize(
+                gray_clahe,
+                gray_full,
+                semantic_mask_for_seed,
+                K,
+                D,
+                now_s,
+                full_w=full_w,
+                full_h=full_h,
+                eff_scale=eff_scale,
+                precomputed_seed_mask=precomputed_seed_mask,
+            )
+            if rescue is not None:
+                return rescue
             return self._lost_snapshot("flujo_insuficiente", gray_clahe, now_s, eff_scale=eff_scale)
 
         prev_kept = p0_flat[good_lk]
@@ -829,6 +947,20 @@ class FloorTracker:
             median_flow_px=median_flow,
         )
         if not ok or H_g2n is None or H_n2g is None:
+            rescue = self._try_relocalize(
+                gray_clahe,
+                gray_full,
+                semantic_mask_for_seed,
+                K,
+                D,
+                now_s,
+                full_w=full_w,
+                full_h=full_h,
+                eff_scale=eff_scale,
+                precomputed_seed_mask=precomputed_seed_mask,
+            )
+            if rescue is not None:
+                return rescue
             return self._lost_snapshot(reason, gray_clahe, now_s, eff_scale=eff_scale)
 
         active_px_in = curr_kept[inliers].astype(np.float32)
@@ -886,6 +1018,7 @@ class FloorTracker:
         self._active_ground_xy = active_g_in
         self._H_g2n = H_g2n
         self._H_n2g = H_n2g
+        self._last_median_flow_px = median_flow
 
         conf = min(1.0, (num_inliers / 45.0) * inlier_ratio)
         return TrackingSnapshot(
