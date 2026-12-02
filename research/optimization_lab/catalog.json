@@ -1,0 +1,126 @@
+{
+  "citec-lobby": {
+    "split": "tune",
+    "group": "citec-bielefeld",
+    "start_s": 66,
+    "seconds": 17,
+    "fps": 10,
+    "file": "Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/2/25/Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+    "page": "https://commons.wikimedia.org/wiki/File:Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+    "credit": "Rüdiger Müller (Rm1911)",
+    "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "max_bytes": 40000000,
+    "sha256": "d055c0bea545490830903373f78ad866042dcb05dab58055bbae00e4d2c82cce",
+    "tags": [
+      "primera persona",
+      "pasillo",
+      "giro",
+      "personas",
+      "muebles",
+      "contraluz"
+    ]
+  },
+  "riverside-path": {
+    "split": "tune",
+    "group": "japan-riverside",
+    "start_s": 5,
+    "seconds": 12,
+    "fps": 10,
+    "file": "Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+    "page": "https://commons.wikimedia.org/wiki/File:Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+    "credit": "Shironsilentpond",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "max_bytes": 15000000,
+    "sha256": "9fa5466ab57a5ef4868f3ac70b3bd2a3d03d1db2ce03bdf0eff15b1c8a0d6d5d",
+    "tags": [
+      "primera persona",
+      "exterior",
+      "calzada estrecha",
+      "cono"
+    ]
+  },
+  "zurich-alley": {
+    "split": "holdout",
+    "group": "zurich-spiegelgasse",
+    "start_s": 30,
+    "seconds": 14,
+    "fps": 10,
+    "file": "Spiegelgasse.ogv",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/5/56/Spiegelgasse.ogv",
+    "page": "https://commons.wikimedia.org/wiki/File:Spiegelgasse.ogv",
+    "credit": "Albinfo",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "max_bytes": 82000000,
+    "sha256": "db2d5ac45b7ecadb99dd3e84366817dca7c56ee30968b31aece7d8c3740d04d0",
+    "tags": [
+      "primera persona",
+      "calle",
+      "adoquines",
+      "giro",
+      "peatones",
+      "vehículo"
+    ]
+  },
+  "metro-light": {
+    "split": "holdout",
+    "group": "moscow-krasnoselskaya",
+    "start_s": 11,
+    "seconds": 13,
+    "fps": 10,
+    "file": "Moscow_metro_Krasnoselskaya_vestibule_corridor_2023-03.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/e7/Moscow_metro_Krasnoselskaya_vestibule_corridor_2023-03.webm",
+    "page": "https://commons.wikimedia.org/wiki/File:Moscow_metro_Krasnoselskaya_vestibule_corridor_2023-03.webm",
+    "credit": "Svetlov Artem",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "max_bytes": 83000000,
+    "sha256": "5e374de7d2db4c69682e6a25df38d78cf61bd2c6f25d3592d9aebfff123314cb",
+    "tags": [
+      "primera persona",
+      "pasillo",
+      "escaleras",
+      "personas",
+      "interior-exterior",
+      "timewarp"
+    ]
+  },
+  "rock-face": {
+    "split": "negative",
+    "group": "corbera-ridge",
+    "start_s": 39,
+    "seconds": 12,
+    "fps": 10,
+    "file": "Trail_running_in_Spain.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/8/8b/Trail_running_in_Spain.webm",
+    "page": "https://commons.wikimedia.org/wiki/File:Trail_running_in_Spain.webm",
+    "credit": "Mad Jack",
+    "license": "https://creativecommons.org/licenses/by/3.0/",
+    "max_bytes": 125000000,
+    "sha256": "47a8e83eb52371b4c5e21e81c9340bdb93efb9fb3db9365d4550cb70da8b5c47",
+    "tags": [
+      "primera persona",
+      "roca cercana",
+      "sin plano transitable"
+    ]
+  },
+  "water-only": {
+    "split": "negative",
+    "group": "white-volta-water",
+    "start_s": 13,
+    "seconds": 8,
+    "fps": 10,
+    "file": "Water_waves.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/c/ce/Water_waves.webm",
+    "page": "https://commons.wikimedia.org/wiki/File:Water_waves.webm",
+    "credit": "Munkaila Sulemana",
+    "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "max_bytes": 15000000,
+    "sha256": "ab510c22d10737ca5a4448e48da094154d2bc3684d2b433b74502fee2ded8fd2",
+    "tags": [
+      "agua",
+      "giro",
+      "sin plano transitable"
+    ]
+  }
+}

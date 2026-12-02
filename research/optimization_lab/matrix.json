@@ -1,0 +1,9 @@
+{
+  "baseline": {},
+  "confidence-065": {"perception": {"confidence_threshold": 0.65}},
+  "tracker-strict": {"tracker": {"min_inliers": 18, "min_inlier_ratio": 0.45}},
+  "mask-fast-expiry": {"v02": {"mask_timeout_ms": 450.0}},
+  "short-lines": {"v02": {"longitud_m": 0.55}},
+  "fixed-lines": {"v02": {"longitud_m": 0.55, "adaptive_sizing": false}},
+  "low-update": {"perception": {"target_fps": 5.0}, "v02": {"cell_ttl_s": 4.0}}
+}

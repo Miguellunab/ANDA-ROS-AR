@@ -1,0 +1,60 @@
+"""Configuraciones de ensayo y validación de la separación por recorrido."""
+
+from optimization_lab.common import identifier
+
+PERCEPTION = {
+    "target_fps": 10.0, "input_width": 256, "input_height": 192, "intra_op_threads": 2,
+    "confidence_threshold": 0.50, "temporal_alpha": 0.0,
+}
+TRACKER = {
+    "max_features": 120, "min_init_features": 16, "min_inliers": 12, "min_inlier_ratio": 0.35,
+    "replenish_threshold": 65, "reinit_timeout_s": 0.65, "max_keyframes": 8, "track_scale": 0.5,
+}
+V02 = {
+    "camera_height_m": 1.20, "camera_pitch_deg": 30.0, "camera_roll_deg": 0.0,
+    "longitud_m": 0.80, "grosor_cm": 4.0, "separacion_m": 0.60, "cantidad": 6,
+    "adaptive_sizing": True, "mask_timeout_ms": 1200.0, "min_floor_ratio": 0.06,
+    "floor_erode_px": 4, "obstacle_dilate_px": 4, "unknown_dilate_px": 2,
+    "strict_mask_clip": True, "subdivide_edges": 4, "cell_ttl_s": 8.0, "debug_fps": 8.0,
+}
+DEFAULTS = {"perception": PERCEPTION, "v02": V02, "tracker": TRACKER}
+
+
+def resolve(matrix, key):
+    identifier(key)
+    entry = matrix[key]
+    if matrix.get("baseline") != {} or set(entry) - {*DEFAULTS, "model", "backend"}:
+        raise ValueError("baseline debe ser {}. Revisa las claves perception, v02, tracker, model o backend.")
+    config = {}
+    for section, defaults in DEFAULTS.items():
+        changes = entry.get(section, {})
+        if unknown := set(changes) - defaults.keys():
+            raise ValueError(f"Parámetros desconocidos en {section}: {sorted(unknown)}")
+        config[section] = {**defaults, **changes}
+        for name, value in changes.items():
+            if type(value) is not type(defaults[name]):
+                raise ValueError(f"{section}.{name} requiere {type(defaults[name]).__name__}.")
+    config["model"] = entry.get("model", "models/segformer-b0-ade20k-int8.onnx")
+    backend = entry.get("backend")
+    if backend:
+        for field in ("package", "launch"):
+            if not backend.get(field) or "/" in backend[field]:
+                raise ValueError(f"backend.{field} requiere un nombre ROS local.")
+        if not all(isinstance(value, str) for value in backend.get("arguments", {}).values()):
+            raise ValueError("Los argumentos del backend deben ser cadenas.")
+        if not backend.get("artifacts"):
+            raise ValueError("Identifica al menos un archivo local en backend.artifacts.")
+        if entry.get("perception") or "model" in entry:
+            raise ValueError("El backend externo se configura mediante backend.arguments y backend.artifacts.")
+    config["backend"] = backend
+    return config
+
+
+def check_groups(cases):
+    groups = {}
+    for case in cases:
+        if case["split"] == "diagnostic":
+            continue
+        group = case["group"]
+        if groups.setdefault(group, case["split"]) != case["split"]:
+            raise ValueError(f"El recorrido {group} aparece en más de un split de evaluación.")
