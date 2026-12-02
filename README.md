@@ -2,6 +2,20 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.2.4 · Guía cercana de marcha, persistencia de corredor y estabilidad temporal
+
+La rama `development/v0.2.4` refina la asistencia a la marcha sobre V0.2.3 con líneas cercanas y separación natural (`separacion_m=0.42`, `cantidad=5`, `start_dist_m=0.28`, `max_range_m=3.20`), regularización suave de altura y pitch monocular, primera línea transversal a la dirección inmediata de marcha, persistencia e histéresis del corredor activo (evitando saltos laterales en `riverside-path`), mayor estabilidad ante giros de cabeza y comparativas sincronizadas a velocidad real (`1x` y `0.5x`).
+
+```bash
+./scripts/anda build
+./scripts/anda verify
+ANDA_PROFILE=pc ./scripts/anda v0.2.4
+# Evaluación comparativa V0.2.3 vs V0.2.4 a velocidad real (1x y 0.5x):
+python3 research/v024/evaluate_v024.py
+```
+
+Consulta [la guía de ANDA V0.2.4](docs/ANDA_V02_4.md).
+
 ## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
 
 La rama `development/v0.2.3` mejora el comportamiento visual y matemático de las líneas de asistencia sobre suelo real integrando la percepción multimodelo (`SegFormer-B0 INT8` seguro por defecto, `SeaFormer-Tiny` y `TopFormer-Small`) y la evaluación sobre secuencias reales de Optimization Lab:
