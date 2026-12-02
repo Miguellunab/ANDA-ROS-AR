@@ -2,6 +2,21 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## Experimento de proyección rápida
+
+La rama `research/fast-pose-provider` añade una proyección experimental de
+las líneas ancladas con giroscopio y corrección visual. El fixture de Replay
+Lab reproduce giros, retrasos de percepción y pérdidas de seguimiento en
+ROS 2 Jazzy.
+
+```bash
+./scripts/anda build
+./scripts/anda replay fast-pose --out .replay-lab/resultado-pose --bag .replay-lab/fast-pose
+```
+
+Consulta el [contrato de sensores, las pruebas y el launch sin hardware](docs/FAST_POSE_PROVIDER.md).
+Genera un ZIP del commit actual con `./scripts/archive-fast-pose`.
+
 ## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
 
 La rama `development/v0.2.3` mejora el comportamiento visual y matemático de las líneas de asistencia sobre suelo real integrando la percepción multimodelo (`SegFormer-B0 INT8` seguro por defecto, `SeaFormer-Tiny` y `TopFormer-Small`) y la evaluación sobre secuencias reales de Optimization Lab:
