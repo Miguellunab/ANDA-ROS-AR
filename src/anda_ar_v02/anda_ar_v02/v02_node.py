@@ -163,6 +163,7 @@ class AndaV02Node(Node):
         self.declare_parameter("subdivide_edges", 4, _int_desc("Subdivisiones por borde", 1, 24))
         self.declare_parameter("debug_fps", 6.0, _float_desc("Frecuencia de debug_view", 1.0, 30.0))
         self.declare_parameter("plan_map_size_px", 480, _int_desc("Tamaño del mapa superior en px", 320, 800))
+        self.declare_parameter("publish_diag_masks", False)
 
         self.image_topic = str(self.get_parameter("image_topic").value)
         self.camera_info_topic = str(self.get_parameter("camera_info_topic").value)
@@ -170,6 +171,7 @@ class AndaV02Node(Node):
         self.segmentation_image_topic = str(self.get_parameter("segmentation_image_topic").value)
         self.debug_fps = float(self.get_parameter("debug_fps").value)
         self.plan_map_size_px = int(self.get_parameter("plan_map_size_px").value)
+        self.publish_diag_masks = bool(self.get_parameter("publish_diag_masks").value)
 
         self.tracker = FloorTracker(auto_pitch_estimation=True)
         self.memory = FloorMemoryGrid()
@@ -222,6 +224,8 @@ class AndaV02Node(Node):
         self._last_plan_cam_xy: Optional[np.ndarray] = None
         self._last_plan_yaw_deg: Optional[float] = None
         self._needs_plan_update: bool = False
+        self._last_structure_updated: bool = False
+        self._world_reset_count: int = 0
 
         self._ai_sync_hits: int = 0
         self._ai_sync_misses: int = 0
@@ -258,6 +262,7 @@ class AndaV02Node(Node):
         self.debug_view_pub = self.create_publisher(Image, "/anda/debug_view", info_qos)
         self.memory_map_pub = self.create_publisher(Image, "/anda/v02_memory_map", info_qos)
         self.tracking_debug_pub = self.create_publisher(Image, "/anda/v02_tracking_debug", info_qos)
+        self.mem_floor_pub = self.create_publisher(Image, "/anda/v02_mem_floor_mask", info_qos)
         self.metrics_pub = self.create_publisher(String, "/anda/v02_metrics", metrics_qos)
 
         self.reset_srv = self.create_service(Trigger, "/anda/reset_v02", self._on_reset)
@@ -267,7 +272,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.6 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.7 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -438,7 +443,7 @@ class AndaV02Node(Node):
                 if K is None or self._calib_key is None or mask.shape != (self._calib_key[1], self._calib_key[0]):
                     continue
 
-                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=250.0)
+                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=300.0)
                 if synced is not None:
                     _, H_g2n_seg, H_n2g_seg = synced
                     self._ai_sync_hits += 1
@@ -447,10 +452,10 @@ class AndaV02Node(Node):
                     latest = self.homography_history.latest()
                     if (
                         latest is not None
-                        and (rx_mono - latest[1]) * 1000.0 <= 260.0
+                        and (rx_mono - latest[1]) * 1000.0 <= 180.0
                         and snap is not None
                         and snap.valid
-                        and median_flow < 2.0
+                        and median_flow < 6.0
                     ):
                         H_g2n_seg, H_n2g_seg = latest[2], latest[3]
                     else:
@@ -464,24 +469,24 @@ class AndaV02Node(Node):
             )
             floor_seed_u8 = np.where(safe_floor_bool, np.uint8(255), np.uint8(0))
             hard_blocked_u8 = _build_hard_blocked_u8(mask, obs_dilate)
+            mem_proj = self.memory.compute_mask_projection(
+                mask,
+                H_g2n_seg,
+                K,
+                D,
+                floor_erode_px=floor_erode,
+                obstacle_dilate_px=obs_dilate,
+                safe_floor_img=safe_floor_bool,
+                blocked_img=blocked_bool,
+                frustum_bounds=frustum,
+            )
+            cam_xy_seg, _, _, yaw_seg = estimate_camera_ground_pose(H_g2n_seg, H_n2g_seg)
 
             with self._state_lock:
                 if generation != self._memory_generation:
                     continue
-                self.memory.update_from_semantic_mask(
-                    mask,
-                    H_g2n_seg,
-                    K,
-                    D,
-                    rx_mono,
-                    floor_erode_px=floor_erode,
-                    obstacle_dilate_px=obs_dilate,
-                    safe_floor_img=safe_floor_bool,
-                    blocked_img=blocked_bool,
-                    frustum_bounds=frustum,
-                )
+                self.memory.apply_mask_projection(mem_proj, rx_mono)
                 self.memory.decay(rx_mono, cell_ttl_s=cell_ttl)
-                cam_xy_seg, _, _, yaw_seg = estimate_camera_ground_pose(H_g2n_seg, H_n2g_seg)
                 self._synced_bundle = _SyncedPerceptionBundle(
                     raw_mask=mask,
                     safe_seg_u8=safe_seg_u8,
@@ -505,6 +510,7 @@ class AndaV02Node(Node):
 
     def _reset_memory_locked(self) -> None:
         self._memory_generation += 1
+        self._world_reset_count += 1
         self._pending_mask_item = None
         self._mask_event.clear()
         self.memory.reset()
@@ -648,6 +654,7 @@ class AndaV02Node(Node):
                 self._last_valid_H_g2n = None
                 self._last_valid_H_n2g = None
                 self._last_snap = snap
+                self._last_structure_updated = False
             status_code = "init" if snap.state == "INIT" else "lost"
             status_detail = snap.reason
         else:
@@ -699,12 +706,13 @@ class AndaV02Node(Node):
                         self._needs_plan_update = True
 
                 moved_enough = self._last_plan_cam_xy is None or (
-                    float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.06
+                    float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.035
                 )
                 rotated_enough = self._last_plan_yaw_deg is None or (
-                    _angle_diff_deg(snap.yaw_deg or 0.0, self._last_plan_yaw_deg) >= 8.0
+                    _angle_diff_deg(snap.yaw_deg or 0.0, self._last_plan_yaw_deg) >= 5.0
                 )
                 do_structure = self._needs_plan_update or moved_enough or rotated_enough or self.planner.has_pending_heading
+                self._last_structure_updated = bool(do_structure)
 
                 if do_structure:
                     self.memory.maybe_recenter(snap.cam_xy)
@@ -795,6 +803,13 @@ class AndaV02Node(Node):
                     hard_blk_now = np.zeros((h, w), dtype=np.uint8)
                 mem_bridge = cv2.bitwise_and(mem_floor_u8, cv2.bitwise_not(mem_blocked_u8))
                 mem_bridge = cv2.bitwise_and(mem_bridge, cv2.bitwise_not(hard_blk_now))
+                if self.publish_diag_masks and self.mem_floor_pub.get_subscription_count() > 0:
+                    diag_mem = np.zeros((h, w), dtype=np.uint8)
+                    diag_mem[mem_bridge > 0] = 255
+                    diag_mem[(mem_blocked_u8 > 0) | (hard_blk_now > 0)] = 128
+                    dm_msg = self.bridge.cv2_to_imgmsg(diag_mem, encoding="mono8")
+                    dm_msg.header = msg.header
+                    self.mem_floor_pub.publish(dm_msg)
                 feet_row = int(0.76 * h)
                 if feet_row < h:
                     mem_bridge[feet_row:, :] = 0
@@ -910,11 +925,11 @@ class AndaV02Node(Node):
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.6 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.7 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.6 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.7 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -945,15 +960,30 @@ class AndaV02Node(Node):
                 cam_pitch_deg = round(p_deg, 2)
                 cam_roll_deg = round(r_deg, 2)
                 cam_height_m = round(h_m, 3)
-        avg_len_m = float(np.mean([ln.length_m for ln in self._last_lines])) if self._last_lines else 0.0
+        avg_len_m = float(np.mean([ln.length_m for ln in self._last_lines if hasattr(ln, "length_m")])) if self._last_lines and hasattr(self._last_lines[0], "length_m") else 0.0
         avg_thick_cm = (
-            float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines])) if self._last_lines else 0.0
+            float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines if hasattr(ln, "thickness_m")]))
+            if self._last_lines and hasattr(self._last_lines[0], "thickness_m")
+            else 0.0
         )
+        active_line_instances = [
+            {
+                "id": int(ln.line_id),
+                "created_s": round(float(ln.created_s), 3),
+                "cx": round(float(ln.center_xy[0]), 4),
+                "cy": round(float(ln.center_xy[1]), 4),
+                "len_m": round(float(ln.length_m), 3),
+            }
+            for ln in self._last_lines
+            if isinstance(ln, AnchoredLine) and ln.state == "active"
+        ]
 
         payload = {
-            "version": "0.2.6",
+            "version": "0.2.7",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
+            "world_reset_count": self._world_reset_count,
+            "structure_updated": self._last_structure_updated,
             "tracking_state": snap.state if snap is not None else "INIT",
             "tracking_valid": bool(snap is not None and snap.valid),
             "inliers": snap.num_inliers if snap is not None else 0,
@@ -968,6 +998,7 @@ class AndaV02Node(Node):
             "trajectory_id": getattr(self.planner, "active_trajectory_id", None),
             "planner_heading_deg": getattr(self.planner, "heading_deg", None),
             "active_line_ids": getattr(self.planner, "active_line_ids", []),
+            "active_line_instances": active_line_instances,
             "planned_lines": len(self._last_lines),
             "visible_lines": self._last_visible_count,
             "discarded_frustum": (discard_stats or {}).get("discarded_frustum", 0),
