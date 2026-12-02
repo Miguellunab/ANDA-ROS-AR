@@ -1,0 +1,16 @@
+case,split,control,config,visible_lines_pct,visible_toggle_pct,tracking_lost_pct,line_drift_m_p95,occluded_pixel_pct,obstacle_overlay_pct,negative_line_pct,augmented_fps,augmented_latency_p95_ms,floor_iou_pct,mean_visible_lines,mean_length_m,mean_reproj_err_px,trajectory_switches
+riverside-path,tune,normal,V0.2.2,81.08,0.96,0.0,,,,,9.31,48.14,75.27,2.79,0.591,1.19,0
+riverside-path,tune,normal,seaformer_384,36.44,24.14,14.41,,,0.0,,9.94,43.87,99.64,1.86,0.718,1.12,0
+riverside-path,tune,normal,topformer_fp32,91.53,10.34,2.54,,,0.0,,9.68,49.79,79.34,4.5,0.656,1.15,0
+zurich-alley,holdout,normal,V0.2.2,39.85,3.12,41.35,,,,,9.56,49.5,97.44,0.4,0.612,1.01,0
+zurich-alley,holdout,normal,seaformer_384,61.48,9.16,17.78,,,0.0,,9.34,46.95,99.32,0.98,0.732,1.21,1
+zurich-alley,holdout,normal,topformer_fp32,61.36,9.52,22.73,,,0.0,,9.33,55.7,98.02,1.04,0.698,1.12,1
+tum-moving-floor,diagnostic,normal,V0.2.2,78.68,3.01,4.41,,,,,9.72,41.82,91.95,1.98,0.674,1.04,0
+tum-moving-floor,diagnostic,normal,seaformer_384,73.19,7.3,0.72,0.118,0.02,0.02,,9.91,44.32,95.58,2.36,0.839,1.23,10
+tum-moving-floor,diagnostic,normal,topformer_fp32,90.55,4.1,0.0,0.19,0.0,0.0,,9.6,50.22,94.47,3.17,0.851,1.24,8
+tum-turn,diagnostic,normal,V0.2.2,78.87,3.68,4.93,,,,,9.57,55.4,95.72,2.37,0.592,0.92,0
+tum-turn,diagnostic,normal,seaformer_384,96.48,4.41,2.11,1.162,1.41,1.91,,9.42,42.12,96.81,5.18,0.949,1.04,9
+tum-turn,diagnostic,normal,topformer_fp32,82.19,11.81,2.05,0.537,0.37,0.84,,9.66,41.63,96.4,3.92,0.923,1.03,14
+water-only,negative,normal,V0.2.2,9.09,9.33,58.44,,,,9.09,9.87,45.71,,0.39,0.571,0.4,0
+water-only,negative,normal,seaformer_384,18.57,7.58,2.86,,,,18.57,9.12,53.52,,0.87,0.69,1.7,1
+water-only,negative,normal,topformer_fp32,17.33,16.9,52.0,,,,17.33,9.02,59.57,,0.92,0.838,1.08,0

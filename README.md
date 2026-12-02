@@ -2,6 +2,25 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
+
+La rama `development/v0.2.3` mejora el comportamiento visual y matemático de las líneas de asistencia sobre suelo real integrando la percepción multimodelo (`SegFormer-B0 INT8` seguro por defecto, `SeaFormer-Tiny` y `TopFormer-Small`) y la evaluación sobre secuencias reales de Optimization Lab:
+
+- **Trayecto virtual conectado (`GroundTrajectory`)**: genera líneas normales al rumbo con fase longitudinal fija y programación dinámica sobre el corredor libre conectado.
+- **Seguridad semántica y geometría robusta**: vetos de agua, barro, superficies elevadas y oscuridad, filtrado anti-astillas tras recorte, estimación automática de inclinación (`auto_pitch_estimation=true`) y rescate ORB previo a `LOST`.
+
+```bash
+./scripts/anda build
+./scripts/anda verify
+ANDA_PROFILE=pc ./scripts/anda v0.2.2
+# Con preset alternativo de percepción:
+ANDA_PROFILE=pc ./scripts/anda v0.2.2 perception_config_file:=/workspace/config/perception/seaformer_tiny_fp32_384x288.yaml
+# Pruebas comparativas de Optimization Lab:
+./scripts/optimization-lab test
+```
+
+Consulta [la guía de ANDA V0.2.3](docs/ANDA_V02_3.md) y [el informe cuantitativo](research/v023/REPORT.md).
+
 ## ANDA V0.2.2 · Seguimiento optimizado y portabilidad
 
 La rama `development/v0.2.2` combina las optimizaciones de V0.2.1 con la instalación ARM64, la calibración por cámara y las herramientas de medición de la rama Raspberry Pi.
