@@ -8,9 +8,9 @@
   },
   "v025_cand": {
     "perception": {
-      "target_fps": 8.5,
-      "confidence_threshold": 0.48,
-      "floor_confidence_threshold": 0.52
+      "target_fps": 9.0,
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.55
     }
   }
 }

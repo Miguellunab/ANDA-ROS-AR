@@ -1,0 +1,13 @@
+case,split,control,config,visible_lines_pct,visible_toggle_pct,tracking_lost_pct,line_drift_m_p95,occluded_pixel_pct,obstacle_overlay_pct,negative_line_pct,augmented_fps,augmented_latency_p95_ms,floor_iou_pct,mean_visible_lines,mean_length_m,mean_reproj_err_px,cam_height_min_m,cam_height_max_m,trajectory_switches,missing_output_pct,top_hidden_reasons
+lab-benchmark-01,tune,normal,V0.2.4,3.08,0.66,37.43,,,,,19.74,71.7,,0.1,0.459,1.38,1.027,1.976,0,34.21,"sin_corredor_libre:667, esperando_relocalizacion:395, cizalla_excesiva:10, esperando_suelo_texturizado:6"
+lab-benchmark-01,tune,normal,V0.2.5,37.9,3.37,32.26,,,,,27.65,72.28,,1.43,0.434,1.37,0.713,1.563,4,8.93,"esperando_relocalizacion:429, sin_corredor_libre:406, alabeo_fuera_rango:11, ok:8"
+tum-turn,diagnostic,normal,V0.2.4,48.87,16.67,2.26,0.274,0.0,0.0,,8.09,83.61,90.85,1.39,0.73,1.06,0.787,1.2,7,20.13,"ok:52, sin_corredor_libre:11, esperando_segformer:2, esperando_relocalizacion:2"
+tum-turn,diagnostic,normal,V0.2.5,72.6,16.08,0.0,0.215,0.0,0.0,,9.62,59.47,91.86,3.49,0.914,1.12,1.104,1.216,8,5.37,"sin_corredor_libre:35, esperando_segformer:4, ok:1"
+riverside-path,tune,normal,V0.2.4,82.14,8.33,2.38,,,,,6.66,143.06,,3.43,0.629,1.15,0.66,1.2,0,36.67,"sin_corredor_libre:6, esperando_segformer:3, ok:2, esperando_mascara_sincronizada:2"
+riverside-path,tune,normal,V0.2.5,82.91,13.91,11.11,,,0.0,,9.78,87.41,76.88,3.28,0.514,1.25,0.66,1.202,0,4.17,"altura_fuera_rango:7, esperando_relocalizacion:6, sin_corredor_libre:4, esperando_segformer:2"
+metro-light,holdout,normal,V0.2.4,37.78,40.3,58.89,,,,,6.06,164.57,99.86,1.13,0.644,0.55,0.743,1.2,0,40.77,"esperando_relocalizacion:32, flujo_insuficiente:13, pocos_inliers:3, esperando_segformer:2"
+metro-light,holdout,normal,V0.2.5,35.48,33.61,62.1,,,,,9.7,91.95,99.67,1.69,0.73,1.04,0.788,1.609,0,5.38,"esperando_relocalizacion:54, flujo_insuficiente:14, cizalla_excesiva:4, pocos_inliers:3"
+water-only,negative,normal,V0.2.4,0.0,0.0,0.0,,,,0.0,7.66,17.68,,0.0,0.0,,,,0,28.75,"esperando_suelo_texturizado:66, esperando_segformer:2"
+water-only,negative,normal,V0.2.5,0.0,0.0,0.0,,,,0.0,9.73,13.54,,0.0,0.0,,,,0,6.25,"esperando_suelo_texturizado:75, esperando_segformer:2"
+rock-face,negative,normal,V0.2.4,0.0,0.0,0.0,,,,0.0,7.43,15.0,,0.0,0.0,,,,0,26.67,"esperando_suelo_texturizado:93, esperando_segformer:3"
+rock-face,negative,normal,V0.2.5,0.0,0.0,0.0,,,,0.0,9.04,14.76,,0.0,0.0,,,,0,12.5,"esperando_suelo_texturizado:105, esperando_segformer:2"

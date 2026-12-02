@@ -72,10 +72,10 @@ def generate_launch_description():
         "auto_pitch_estimation": "true",
         "longitud_m": "0.72",
         "grosor_cm": "3.5",
-        "separacion_m": "0.42",
-        "cantidad": "5",
+        "separacion_m": "0.44",
+        "cantidad": "6",
         "start_dist_m": "0.28",
-        "max_range_m": "3.20",
+        "max_range_m": "4.20",
         "adaptive_sizing": "true",
         "mask_timeout_ms": "1200.0",
         "min_floor_ratio": "0.06",
@@ -88,12 +88,12 @@ def generate_launch_description():
     }
 
     perception_adaptive = {
-        "perception_target_fps": ("10.0", "-1.0", False),
+        "perception_target_fps": ("9.0", "-1.0", False),
         "perception_input_width": ("256", "0", True),
         "perception_input_height": ("192", "0", True),
         "perception_threads": ("2", "0", False),
         "perception_confidence_threshold": ("0.50", "-1.0", False),
-        "perception_floor_confidence_threshold": ("0.58", "-1.0", False),
+        "perception_floor_confidence_threshold": ("0.55", "-1.0", False),
         "perception_temporal_alpha": ("0.0", "-1.0", False),
         "model_path": ("/workspace/models/segformer-b0-ade20k-int8.onnx", "", True),
     }

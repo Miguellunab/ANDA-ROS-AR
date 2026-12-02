@@ -34,10 +34,10 @@ class PlannerConfig:
     safety_margin_m: float = 0.06
     unknown_margin_m: float = 0.03
     longitudinal_margin_m: float = 0.04
-    heading_deadzone_deg: float = 15.0
-    heading_confirm_ms: float = 160.0
-    fast_turn_deg: float = 24.0
-    fast_turn_confirm_ms: float = 80.0
+    heading_deadzone_deg: float = 16.0
+    heading_confirm_ms: float = 210.0
+    fast_turn_deg: float = 28.0
+    fast_turn_confirm_ms: float = 95.0
     fade_in_ms: float = 80.0
     fade_out_ms: float = 140.0
     row_grace_s: float = 0.24

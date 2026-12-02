@@ -270,29 +270,32 @@ def estimate_initial_pitch_deg(
             chosen_mask |= (labels == lbl)
 
     bot_ctr_floor = float(
-        np.mean(floor_u8[int(0.84 * h) :, int(0.35 * w) : int(0.65 * w)])
+        np.mean(floor_u8[int(0.82 * h) :, int(0.25 * w) : int(0.75 * w)])
     ) if (h >= 16 and w >= 16) else 1.0
+    ys_raw = np.flatnonzero(np.any(chosen_mask, axis=1))
+    has_raw_ys = len(ys_raw) >= max(10, int(0.15 * h))
+    v_top_raw = float(np.percentile(ys_raw, 4.0)) if has_raw_ys else float(h)
     portrait_feet_view = (h > w) and (
-        (bot_ctr_floor < 0.60 and bool(np.any(floor_u8[int(0.75 * h) :, :])))
-        or (len(np.flatnonzero(np.any(chosen_mask, axis=1))) >= max(10, int(0.15 * h)) and float(np.percentile(np.flatnonzero(np.any(chosen_mask, axis=1)), 4.0)) <= 0.30 * float(h))
+        (bot_ctr_floor < 0.72 and bool(np.any(floor_u8[int(0.75 * h) :, :])))
+        or (has_raw_ys and v_top_raw <= 0.42 * float(h) and float(np.percentile(ys_raw, 96.0)) >= 0.75 * float(h))
     )
 
-    ys = np.flatnonzero(np.any(chosen_mask, axis=1))
-    if len(ys) < max(10, int(0.15 * h)):
+    ys = ys_raw
+    if not has_raw_ys:
         if portrait_feet_view:
             return float(max(44.0, default_pitch_deg))
         return float(default_pitch_deg)
 
-    v_top = float(np.percentile(ys, 4.0))
+    v_top = v_top_raw
     v_bot = float(np.percentile(ys, 96.0))
     K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
     fy = max(50.0, float(K_arr[1, 1]))
     cy = float(K_arr[1, 2])
     horizon_angle_deg = math.degrees(math.atan2(cy - v_top, fy))
     if portrait_feet_view and v_bot >= 0.75 * float(h):
-        if v_top <= 0.30 * float(h):
+        if v_top <= 0.35 * float(h):
             # En cámara vertical mirando hacia los pies, el borde superior del suelo suele ser pared/mueble cercano (~3-4 m)
-            offset_deg = 12.0 + 6.0 * max(0.0, 1.0 - v_top / (0.30 * float(h)))
+            offset_deg = 12.0 + 6.0 * max(0.0, 1.0 - v_top / (0.35 * float(h)))
             return float(np.clip(horizon_angle_deg + offset_deg, 38.0, 54.0))
         # Si muebles cercanos ocultan el suelo superior pero el suelo llega hasta los pies, v_top no es horizonte
         return float(max(44.0, default_pitch_deg))

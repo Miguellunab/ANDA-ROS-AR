@@ -2,6 +2,20 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.2.5 · Espacios abiertos, orientación vertical real y ANDA Benchmark 01
+
+La rama `development/v0.2.5` adapta percepción vertical sin deformación (`192x256` en modelos dinámicos), estimación de pitch para cámara portátil con pies visibles, rescate rígido `SE(3)` sobre suelo blanco con poca textura y planificación directa en espacios abiertos despejados (`separacion_m=0.44`, `cantidad=6`, `max_range_m=4.20`, `near_body_clearance_m=0.90`). Evaluada sobre **ANDA Benchmark 01** (`lab-benchmark-01`, `50.83 s` reales) junto con `tum-turn`, `riverside-path`, `metro-light`, `water-only` y `rock-face`.
+
+```bash
+./scripts/anda build
+./scripts/anda verify
+ANDA_PROFILE=pc ./scripts/anda v0.2.5
+# Campaña comparativa V0.2.4 vs V0.2.5:
+python3 research/v025/evaluate_v025.py --matrix research/v025/matrix_v025.json
+```
+
+Consulta [la guía e informe de ANDA V0.2.5](docs/ANDA_V02_5.md) y los [resúmenes cuantitativos](research/v025/summary.csv).
+
 ## ANDA V0.2.4 · Guía cercana de marcha, persistencia de corredor y estabilidad temporal
 
 La rama `development/v0.2.4` refina la asistencia a la marcha sobre V0.2.3 con líneas cercanas y separación natural (`separacion_m=0.42`, `cantidad=5`, `start_dist_m=0.28`, `max_range_m=3.20`), regularización suave de altura y pitch monocular, primera línea transversal a la dirección inmediata de marcha, persistencia e histéresis del corredor activo (evitando saltos laterales en `riverside-path`), mayor estabilidad ante giros de cabeza y comparativas sincronizadas a velocidad real (`1x` y `0.5x`).

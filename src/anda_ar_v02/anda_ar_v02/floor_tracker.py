@@ -495,7 +495,7 @@ class FloorTracker:
         _, cam_h, _, _ = estimate_camera_ground_pose(H_norm, H_inv)
         h_ref = max(0.25, float(self.calibration.camera_height_m))
         h_lo = max(0.35, 0.55 * h_ref)
-        h_hi = min(3.2, 1.45 * h_ref)
+        h_hi = min(3.2, 1.55 * h_ref)
         if not (h_lo <= cam_h <= h_hi):
             return False, "altura_fuera_rango", None, None, reproj_err_px
 
