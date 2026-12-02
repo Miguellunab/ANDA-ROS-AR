@@ -16,6 +16,18 @@ python3 research/v024/evaluate_v024.py
 
 Consulta [la guía de ANDA V0.2.4](docs/ANDA_V02_4.md).
 
+### Orientación rápida experimental
+
+`fast_pose:=true` habilita la reproyección de líneas ya ancladas usando giro y pose visual reciente. Está desactivada por defecto. Para verificarla en ROS 2 Jazzy sin hardware:
+
+```bash
+./scripts/anda build
+mkdir -p .replay-lab
+./scripts/anda replay fast-pose --out .replay-lab/resultado-pose --bag .replay-lab/fast-pose
+```
+
+Consulta [la configuración de la ruta rápida, el replay y las limitaciones físicas](docs/FAST_POSE_PROVIDER.md).
+
 ## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
 
 La rama `development/v0.2.3` mejora el comportamiento visual y matemático de las líneas de asistencia sobre suelo real integrando la percepción multimodelo (`SegFormer-B0 INT8` seguro por defecto, `SeaFormer-Tiny` y `TopFormer-Small`) y la evaluación sobre secuencias reales de Optimization Lab:
