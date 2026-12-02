@@ -117,14 +117,22 @@ def report(output, request, runs):
         if control != "normal" and normal:
             controls.append({"case": case, "control": control, "config": config,
                              "paired": dict(paired_frames(output, normal, runs_for_control))})
+    absolute = [{"case": run["case"], "control": run["control"], "config": run["config"],
+                 "repeat": run.get("repeat"), "negative_line_frames": run["metrics"]["negative_line_frames"],
+                 "observable_lines": run["metrics"].get("observable_lines")}
+                for run in runs if run["metrics"].get("negative_line_frames", 0) > 0]
     write_json(output / "summary.json", {"request": request, "runs": runs, "medians": rows,
-                                         "comparisons": comparisons, "control_comparisons": controls})
+                                         "comparisons": comparisons, "control_comparisons": controls,
+                                         "absolute_negative_alerts": absolute})
     csv_rows(output / "summary.csv", rows)
     table = markdown_table(["Caso", "Control", "Configuración", *FIELDS.values()],
                            [[row["case"], row["control"], row["config"], *[row.get(k) for k in FIELDS]]
                             for row in rows])
     flags = [f"- {c['case']} / {c['control']} / {c['config']} · {', '.join(c['review'])}"
              for c in comparisons if c["review"]]
+    flags += [f"- {a['case']} / {a['config']} / r{a['repeat']} · "
+              f"{a['negative_line_frames']}/{a['observable_lines']} fotogramas negativos con líneas"
+              for a in absolute]
     checks = []
     if controls:
         checks = ["", "## Pares de control con profundidad válida", "",

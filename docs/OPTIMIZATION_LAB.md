@@ -4,7 +4,7 @@ Optimization Lab reproduce vídeo grabado por ROS 2 Jazzy y mide el comportamien
 
 ## Preparación
 
-Desde la raíz del worktree, con Podman, Python 3.11+, FFmpeg y curl en el host:
+Ejecuta estos comandos desde la raíz del worktree con Podman, Python 3.11+, FFmpeg y curl en el host.
 
 ```bash
 ./scripts/optimization-lab build
@@ -97,7 +97,7 @@ Si una línea viola el borde u ocupa una persona, revisa primero el mismo sello 
 
 `matrix.json` acepta `perception`, `tracker` y `v02` con parámetros explícitos. Para el nodo nativo de SegFormer se puede indicar `model` y variar umbral, tamaño de entrada, hilos ONNX, frecuencia y suavizado. `tracker` expone inliers, umbral de arranque, escala y recuperación. `v02` expone vigencia de la máscara, persistencia de celdas, erosión/dilatación, longitud, grosor, cantidad y adaptación. `opencv_threads` prueba un límite local en los dos procesos nativos.
 
-Cuando esté disponible la implementación de Antigravity, compílala en el overlay utilizado por el laboratorio y declara su launch y hashes de artefactos mediante `backend`:
+Cuando esté disponible la implementación de Antigravity, compílala en el overlay utilizado por el laboratorio y declara su launch y hashes de artefactos mediante `backend`.
 
 ```json
 {

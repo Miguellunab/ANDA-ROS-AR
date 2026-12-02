@@ -90,3 +90,12 @@ def test_report_flags_visibility_and_safety_even_if_fps_improves(tmp_path):
     assert set(delta["review"]) == {"negative_line_pct", "visible_lines_pct"}
     assert delta["deltas"]["augmented_fps"] == 20
     assert "line_drift_m_p95" in delta["unmeasured"]
+
+
+def test_negative_evidence_alerts_for_baseline_alone(tmp_path):
+    run = {"case": "water", "control": "normal", "config": "baseline", "repeat": 1,
+           "metrics": {"negative_line_frames": 2, "observable_lines": 10, "negative_line_pct": 20.0}}
+    report(tmp_path, {"split": "negative"}, [run])
+    result = json.loads((tmp_path / "summary.json").read_text())
+    assert result["absolute_negative_alerts"][0]["negative_line_frames"] == 2
+    assert "2/10" in (tmp_path / "report.md").read_text()
