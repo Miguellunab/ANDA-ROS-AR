@@ -606,7 +606,7 @@ class AndaV02Node(Node):
             exact_mask_pose = None
             if (
                 fast is not None and fast.lines and bundle is not None
-                and bundle.stamp_ns == raw_mask_stamp_ns
+                and bundle.raw_mask is raw_mask and bundle.stamp_ns == raw_mask_stamp_ns
                 and self._latest_raw_mask_frame == fast.camera_frame
             ):
                 exact_mask_pose = self.homography_history.lookup(bundle.stamp_ns, max_diff_ms=0.0)

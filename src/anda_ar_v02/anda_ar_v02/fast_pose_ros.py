@@ -102,7 +102,10 @@ class FastPosePath:
         return prepare_projection(self.provider, scene, stamp_ns, self.camera_frame, self.warp), scene
 
     def publish(self, msg, bgr, stamp_ns, now_s, started_s, *, bundle, exact_mask_pose):
-        result, scene = self._project(bgr, stamp_ns, now_s, bundle, exact_mask_pose)
+        try:
+            result, scene = self._project(bgr, stamp_ns, now_s, bundle, exact_mask_pose)
+        except (cv2.error, np.linalg.LinAlgError):
+            result, scene = Projection("invalid_projection"), None
         self.last_image_ns = stamp_ns
 
         painted = result.safe_mask is not None

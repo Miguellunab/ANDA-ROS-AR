@@ -88,7 +88,16 @@ def main():
         "frame": "usb_optical_rectified", "units": "m", "calibration": str(args.calibration),
     }
     if not args.rectify_only:
-        d, valid = disparity(*rectified, *valid_regions, args.num_disparities)
+        sign = int(np.sign(-cal["cameras"]["csi"]["P_rect"][0][3]))
+        if sign == 0:
+            raise ValueError("La calibración carece de línea base horizontal")
+        if sign < 0:
+            d, valid = disparity(
+                *(np.fliplr(array) for array in (*rectified, *valid_regions)), args.num_disparities,
+            )
+            d, valid = -np.fliplr(d), np.fliplr(valid).copy()
+        else:
+            d, valid = disparity(*rectified, *valid_regions, args.num_disparities)
         xyz = cv2.reprojectImageTo3D(np.where(valid, d, 0), np.array(cal["Q"], dtype=np.float64))
         z = xyz[:, :, 2]
         valid &= np.isfinite(z) & (z > 0)

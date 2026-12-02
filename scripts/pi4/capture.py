@@ -38,10 +38,11 @@ def usb_camera(args):
         }
         if actual["fourcc"] != args.usb_fourcc:
             raise ValueError(f"V4L2 negoció el formato {actual['fourcc']!r}")
-        if abs(actual["reported_fps"] - args.usb_fps) > 0.5:
+        if not math.isfinite(actual["reported_fps"]) or abs(actual["reported_fps"] - args.usb_fps) > 0.5:
             raise ValueError(f"V4L2 negoció {actual['reported_fps']} FPS")
 
         control_cmd = ["v4l2-ctl", "--device", args.usb_device]
+        actual["requested_controls"] = args.usb_controls
         if args.usb_controls:
             subprocess.run([*control_cmd, "--set-ctrl", args.usb_controls], check=True)
 
@@ -179,7 +180,7 @@ def main():
     if not (0 < args.seconds <= 30 and 0 <= args.shots <= 24
             and 0 < args.save_every <= 30 and 0 < args.pair_ms <= 500):
         parser.error("Límites de banco: 30 s, 24 PNG por cámara y 500 ms de tolerancia de recepción")
-    if args.shots * sum(np.prod(size) for size in (args.usb_size, args.csi_size)) * 3 > 192 * 1024**2:
+    if args.shots * sum(math.prod(size) for size in (args.usb_size, args.csi_size)) * 3 > 192 * 1024**2:
         parser.error("Reduce la resolución o el número de PNG para acotar la RAM")
     for s, fps, roi in ((args.usb_size, args.usb_fps, args.usb_roi), (args.csi_size, args.csi_fps, args.csi_roi)):
         if min(s) <= 0 or not (math.isfinite(fps) and fps > 0):

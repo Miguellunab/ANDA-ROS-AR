@@ -25,7 +25,10 @@ def load_capture(directory):
 def mode(camera):
     keys = ("device", "camera", "size", "fourcc", "sensor", "output", "requested_fps")
     result = {key: camera[key] for key in keys if key in camera}
-    lens = camera.get("requested_controls", {}).get("LensPosition")
+    controls = camera.get("requested_controls")
+    if isinstance(controls, str):
+        result["usb_focus_controls"] = sorted(item for item in controls.split(",") if "focus" in item)
+    lens = controls.get("LensPosition") if isinstance(controls, dict) else None
     if lens is not None:
         result["csi_lens_position"] = lens
     return result
@@ -179,15 +182,14 @@ def stereo(args, pattern, grid):
         [grid] * len(us), us, cs, sa @ Ka, Da, sb @ Kb, Db, canvas, flags=cv2.CALIB_FIX_INTRINSIC,
     )
     baseline = float(np.linalg.norm(T))
-    if not np.isfinite(T).all() or baseline < 0.001 or rms > args.max_rms_px:
+    if not np.isfinite(T).all() or not np.isfinite(rms) or baseline < 0.001 or rms > args.max_rms_px:
         raise ValueError(f"Calibración inválida. Baseline={baseline:.4f} m, RMS={rms:.3f} px")
     Ra, Rb, Pa, Pb, Q, *rois = cv2.stereoRectify(
         sa @ Ka, Da, sb @ Kb, Db, canvas, R, T, flags=cv2.CALIB_ZERO_DISPARITY,
         alpha=0, newImageSize=canvas,
     )
-    # El matcher offline presupone USB a la izquierda y disparidad positiva.
-    if Pb[0, 3] >= 0 or abs(Pb[1, 3]) > 1e-9:
-        raise ValueError("Rectificación sin disparidad horizontal positiva. Verifica que USB esté a la izquierda de CSI")
+    if abs(Pb[0, 3]) < 1e-9 or abs(Pb[1, 3]) > 1e-9:
+        raise ValueError("La evaluación offline requiere una línea base predominantemente horizontal")
 
     view_metrics = []
     for directory, ua, cb in zip(used, usb, csi):
