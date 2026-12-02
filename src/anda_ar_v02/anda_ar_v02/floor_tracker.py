@@ -30,6 +30,7 @@ from anda_ar_v02.ground_geometry import (
     project_homography_to_se3,
     refine_planar_pose_se3,
     regularize_homography_height,
+    regularize_homography_roll,
     sample_mask_via_homography,
     undistort_points_norm,
 )
@@ -86,13 +87,13 @@ class FloorTracker:
         self,
         calibration: Optional[InitialCalibration] = None,
         max_features: int = 120,
-        min_init_features: int = 16,
+        min_init_features: int = 12,
         min_inliers: int = 12,
         min_inlier_ratio: float = 0.35,
         replenish_threshold: int = 65,
-        floor_erode_px: int = 6,
-        min_floor_ratio: float = 0.06,
-        reinit_timeout_s: float = 0.25,
+        floor_erode_px: int = 3,
+        min_floor_ratio: float = 0.045,
+        reinit_timeout_s: float = 0.15,
         max_keyframes: int = 12,
         track_scale: float = 0.5,
         auto_pitch_estimation: bool = False,
@@ -176,7 +177,7 @@ class FloorTracker:
         semantic_mask: Optional[np.ndarray],
         width: int,
         height: int,
-        border_px: int = 12,
+        border_px: int = 6,
     ) -> Tuple[Optional[np.ndarray], float]:
         if semantic_mask is None:
             return None, 0.0
@@ -190,9 +191,9 @@ class FloorTracker:
         if floor_ratio < self.min_floor_ratio:
             return None, floor_ratio
 
-        # Descartar islas diminutas aisladas (< 1.5% del frame) para no sembrar en falsos positivos
+        # Descartar islas diminutas aisladas (< 1.0% del frame) para no sembrar en falsos positivos
         n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(raw_floor, connectivity=8)
-        min_comp_area = max(250, int(0.015 * width * height))
+        min_comp_area = max(200, int(0.010 * width * height))
         filtered = np.zeros_like(raw_floor)
         kept_any = False
         for lbl in range(1, n_lbl):
@@ -214,7 +215,7 @@ class FloorTracker:
                 seed[-b:, :] = 0
                 seed[:, :b] = 0
                 seed[:, -b:] = 0
-            if int(np.count_nonzero(seed)) >= 300:
+            if int(np.count_nonzero(seed)) >= 180:
                 return (seed * 255).astype(np.uint8), floor_ratio
 
         return None, floor_ratio
@@ -442,7 +443,7 @@ class FloorTracker:
             return False, "error_reproyeccion_alto", None, None, reproj_err_px
 
         _pitch_c, roll_curr, cam_h_curr = extract_camera_angles_deg(H_cand)
-        if abs(roll_curr) > 35.0:
+        if abs(roll_curr) > 30.0:
             return False, "alabeo_fuera_rango", None, None, reproj_err_px
 
         if H_prev is not None:
@@ -478,6 +479,7 @@ class FloorTracker:
         H_reg = regularize_homography_height(
             H_norm,
             self.calibration.camera_height_m,
+            blend=0.35,
             ref_ground_xy=ground_in,
         )
         if H_reg is not None:
@@ -487,6 +489,21 @@ class FloorTracker:
                 if err_reg <= max(6.0, reproj_err_px + 1.4):
                     H_norm = H_reg
                     reproj_err_px = err_reg
+
+        H_roll = regularize_homography_roll(
+            H_norm,
+            ref_roll_deg=self.calibration.camera_roll_deg,
+            max_abs_roll_deg=8.0,
+            blend=0.35,
+            ref_ground_xy=ground_in,
+        )
+        if H_roll is not None:
+            uv_roll, ok_roll = project_ground_points_to_px(ground_in, H_roll, K, D)
+            if np.all(ok_roll):
+                err_roll = float(np.mean(np.linalg.norm(uv_roll - px_in, axis=1)))
+                if err_roll <= max(6.5, reproj_err_px + 1.8):
+                    H_norm = H_roll
+                    reproj_err_px = err_roll
 
         H_inv = invert_homography(H_norm)
         if H_inv is None:
@@ -547,10 +564,31 @@ class FloorTracker:
 
         g_in = ground_xy[inliers]
         px_in = curr_px[inliers]
+        n1_8 = float(np.linalg.norm(H_norm[:, 0]))
+        n2_8 = float(np.linalg.norm(H_norm[:, 1]))
+        col_ratio_8 = max(n1_8 / max(1e-8, n2_8), n2_8 / max(1e-8, n1_8))
+        col_cos_8 = abs(float(np.dot(H_norm[:, 0] / max(1e-8, n1_8), H_norm[:, 1] / max(1e-8, n2_8))))
+        _, roll_8, cam_h_8 = extract_camera_angles_deg(H_norm)
+        h_ref = max(0.25, float(self.calibration.camera_height_m))
+
         ok, reason, H_out, H_inv, reproj_err = self._validate_homography_candidate(
             H_norm, g_in, px_in, K, D, eff_min_req, H_prev, median_flow_px,
         )
         if ok:
+            if (
+                col_ratio_8 > 1.15
+                or col_cos_8 > 0.10
+                or abs(roll_8) > 12.0
+                or cam_h_8 < 0.85 * h_ref
+                or cam_h_8 > 1.20 * h_ref
+            ):
+                se3_pro = refine_planar_pose_se3(g_in, px_in, K, D, H_prev if H_prev is not None else H_norm)
+                if se3_pro is not None:
+                    ok_pro, _, H_out_pro, H_inv_pro, err_pro = self._validate_homography_candidate(
+                        se3_pro[0], g_in, px_in, K, D, eff_min_req, H_prev, median_flow_px,
+                    )
+                    if ok_pro and err_pro <= max(5.5, reproj_err + 1.2):
+                        return True, "ok_se3_pro", H_out_pro, H_inv_pro, inliers, err_pro
             return True, reason, H_out, H_inv, inliers, reproj_err
 
         # Rescate rígido SE(3) ante cizalla o deriva de escala 8-DOF en pasillos estrechos/verticales
@@ -571,6 +609,19 @@ class FloorTracker:
                 )
                 if ok_se3:
                     return True, "ok_se3", H_out_se3, H_inv_se3, inliers, err_se3
+                H_se3_roll = regularize_homography_roll(
+                    se3[0],
+                    ref_roll_deg=self.calibration.camera_roll_deg,
+                    max_abs_roll_deg=12.0,
+                    blend=0.5,
+                    ref_ground_xy=g_in,
+                )
+                if H_se3_roll is not None:
+                    ok_sr, _, H_out_sr, H_inv_sr, err_sr = self._validate_homography_candidate(
+                        H_se3_roll, g_in, px_in, K, D, eff_min_req, H_prev, median_flow_px,
+                    )
+                    if ok_sr:
+                        return True, "ok_se3_roll", H_out_sr, H_inv_sr, inliers, err_sr
 
         return False, reason, None, None, inliers, reproj_err
 

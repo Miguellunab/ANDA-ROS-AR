@@ -347,6 +347,55 @@ def regularize_homography_height(
     return H_reg
 
 
+def regularize_homography_roll(
+    H_g2n: Optional[np.ndarray],
+    ref_roll_deg: float = 0.0,
+    max_abs_roll_deg: float = 10.0,
+    blend: float = 0.25,
+    ref_ground_xy: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """Atenúa suavemente la deriva de alabeo (roll) preservando pitch, yaw y posición 3D."""
+    proj = project_homography_to_se3(H_g2n, ref_ground_xy=ref_ground_xy)
+    if proj is None:
+        return None
+    H_se3, R, t = proj
+    _, roll_deg, _ = extract_camera_angles_deg(H_se3)
+    diff = (roll_deg - float(ref_roll_deg) + 180.0) % 360.0 - 180.0
+    max_roll = max(0.5, float(max_abs_roll_deg))
+    if abs(diff) <= max_roll:
+        return None
+
+    target_diff = float(np.clip(diff, -max_roll, max_roll))
+    dphi = math.radians(float(np.clip(blend, 0.0, 1.0)) * (target_diff - diff))
+    c, s = math.cos(dphi), math.sin(dphi)
+    R_z = np.array(
+        [
+            [c, -s, 0.0],
+            [s, c, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    R_new = R_z @ R
+    cam_g = -R.T @ t
+    t_new = (-R_new @ cam_g).astype(np.float64)
+    H_reg = np.column_stack([R_new[:, 0], R_new[:, 1], t_new]).astype(np.float64)
+    if not np.all(np.isfinite(H_reg)) or abs(float(np.linalg.det(H_reg))) <= 1e-10:
+        return None
+
+    if ref_ground_xy is not None and len(ref_ground_xy) > 0:
+        pts = np.asarray(ref_ground_xy, dtype=np.float64).reshape(-1, 2)
+        homog = np.column_stack([pts, np.ones(len(pts), dtype=np.float64)])
+        zc = (H_reg @ homog.T)[2]
+        if float(np.median(zc)) <= 0.05:
+            return None
+    else:
+        if float((H_reg @ np.array([0.0, 1.5, 1.0], dtype=np.float64))[2]) <= 0.05:
+            return None
+
+    return H_reg
+
+
 def undistort_points_norm(
     pts_px: np.ndarray,
     K: np.ndarray,

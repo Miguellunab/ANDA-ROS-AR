@@ -44,6 +44,8 @@ class FloorMemoryGrid:
         self.blocked_score = np.zeros(shape, dtype=np.float32)
         self.last_class = np.full(shape, CLASS_UNKNOWN, dtype=np.uint8)
         self.last_seen_s = np.zeros(shape, dtype=np.float64)
+        self.floor_confirmed_s = np.zeros(shape, dtype=np.float64)
+        self.wall_hits = np.zeros(shape, dtype=np.uint8)
         self._summary_cache: Optional[Dict[str, float]] = None
         self._summary_dirty: bool = True
         self._update_grid_coords()
@@ -64,6 +66,8 @@ class FloorMemoryGrid:
         self.blocked_score.fill(0.0)
         self.last_class.fill(CLASS_UNKNOWN)
         self.last_seen_s.fill(0.0)
+        self.floor_confirmed_s.fill(0.0)
+        self.wall_hits.fill(0)
         self._summary_dirty = True
         self._update_grid_coords()
 
@@ -95,6 +99,8 @@ class FloorMemoryGrid:
         new_blocked = np.zeros((n, n), dtype=np.float32)
         new_cls = np.full((n, n), CLASS_UNKNOWN, dtype=np.uint8)
         new_seen = np.zeros((n, n), dtype=np.float64)
+        new_conf = np.zeros((n, n), dtype=np.float64)
+        new_hits = np.zeros((n, n), dtype=np.uint8)
 
         src_x0 = max(0, dx_cells)
         src_x1 = min(n, n + dx_cells)
@@ -111,11 +117,15 @@ class FloorMemoryGrid:
             new_blocked[dst_y0:dst_y1, dst_x0:dst_x1] = self.blocked_score[src_y0:src_y1, src_x0:src_x1]
             new_cls[dst_y0:dst_y1, dst_x0:dst_x1] = self.last_class[src_y0:src_y1, src_x0:src_x1]
             new_seen[dst_y0:dst_y1, dst_x0:dst_x1] = self.last_seen_s[src_y0:src_y1, src_x0:src_x1]
+            new_conf[dst_y0:dst_y1, dst_x0:dst_x1] = self.floor_confirmed_s[src_y0:src_y1, src_x0:src_x1]
+            new_hits[dst_y0:dst_y1, dst_x0:dst_x1] = self.wall_hits[src_y0:src_y1, src_x0:src_x1]
 
         self.floor_score = new_floor
         self.blocked_score = new_blocked
         self.last_class = new_cls
         self.last_seen_s = new_seen
+        self.floor_confirmed_s = new_conf
+        self.wall_hits = new_hits
         self._summary_dirty = True
         self._update_grid_coords()
         return True
@@ -236,27 +246,60 @@ class FloorMemoryGrid:
         if np.any(is_blk):
             rb, cb = rows[is_blk], cols[is_blk]
             b_cls = cls_vals[is_blk]
-            is_wall_on_floor = (b_cls == CLASS_WALL) & (self.floor_score[rb, cb] >= 0.65)
-            self.blocked_score[rb, cb] = np.minimum(
-                1.0, self.blocked_score[rb, cb] + np.where(is_wall_on_floor, 0.65, 0.90)
-            )
-            self.floor_score[rb, cb] *= np.where(is_wall_on_floor, 0.45, 0.05)
-            valid_b = (b_cls == CLASS_WALL) | (b_cls == CLASS_OBSTACLE) | (b_cls == CLASS_PERSON)
-            self.last_class[rb[valid_b], cb[valid_b]] = b_cls[valid_b]
-            unk_b = ~valid_b
-            if np.any(unk_b):
-                self.last_class[rb[unk_b], cb[unk_b]] = CLASS_OBSTACLE
+            is_hard_obs = (b_cls == CLASS_OBSTACLE) | (b_cls == CLASS_PERSON)
+            if np.any(is_hard_obs):
+                rh, ch = rb[is_hard_obs], cb[is_hard_obs]
+                self.blocked_score[rh, ch] = np.minimum(1.0, self.blocked_score[rh, ch] + 0.85)
+                self.floor_score[rh, ch] *= 0.08
+                self.wall_hits[rh, ch] = 0
+                self.last_class[rh, ch] = b_cls[is_hard_obs]
+
+            is_soft_wall = ~is_hard_obs
+            if np.any(is_soft_wall):
+                rs, cs = rb[is_soft_wall], cb[is_soft_wall]
+                w_cls = b_cls[is_soft_wall]
+                recently_confirmed = (
+                    (self.floor_score[rs, cs] >= 0.65)
+                    & (self.floor_confirmed_s[rs, cs] > 0.0)
+                    & ((float(now_s) - self.floor_confirmed_s[rs, cs]) <= 4.0)
+                )
+                if np.any(recently_confirmed):
+                    r_rec, c_rec = rs[recently_confirmed], cs[recently_confirmed]
+                    hits = np.minimum(10, self.wall_hits[r_rec, c_rec].astype(np.int32) + 1).astype(np.uint8)
+                    self.wall_hits[r_rec, c_rec] = hits
+                    first_hit = hits == 1
+                    self.blocked_score[r_rec, c_rec] = np.minimum(
+                        1.0, self.blocked_score[r_rec, c_rec] + np.where(first_hit, 0.18, 0.55)
+                    )
+                    self.floor_score[r_rec, c_rec] *= np.where(first_hit, 0.82, 0.35)
+                if np.any(~recently_confirmed):
+                    r_new, c_new = rs[~recently_confirmed], cs[~recently_confirmed]
+                    self.blocked_score[r_new, c_new] = np.minimum(1.0, self.blocked_score[r_new, c_new] + 0.80)
+                    self.floor_score[r_new, c_new] *= 0.15
+                    self.wall_hits[r_new, c_new] = 0
+                valid_w = w_cls == CLASS_WALL
+                if np.any(valid_w):
+                    self.last_class[rs[valid_w], cs[valid_w]] = CLASS_WALL
+                if np.any(~valid_w):
+                    self.last_class[rs[~valid_w], cs[~valid_w]] = CLASS_OBSTACLE
 
         if np.any(is_flr):
             rf, cf = rows[is_flr], cols[is_flr]
-            self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.60)
-            self.blocked_score[rf, cf] *= 0.45
+            self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.65)
+            self.blocked_score[rf, cf] *= 0.35
+            self.wall_hits[rf, cf] = 0
             self.last_class[rf, cf] = CLASS_FLOOR
+            self.floor_confirmed_s[rf, cf] = float(now_s)
 
         is_unk = (~is_blk) & (~is_flr)
         if np.any(is_unk):
             ru, cu = rows[is_unk], cols[is_unk]
-            self.floor_score[ru, cu] *= 0.50
+            strong_recent = (
+                (self.floor_score[ru, cu] >= 0.75)
+                & (self.floor_confirmed_s[ru, cu] > 0.0)
+                & ((float(now_s) - self.floor_confirmed_s[ru, cu]) <= 1.5)
+            )
+            self.floor_score[ru, cu] *= np.where(strong_recent, 0.78, 0.55)
 
         self.last_seen_s[rows, cols] = float(now_s)
         self._summary_dirty = True
@@ -274,8 +317,8 @@ class FloorMemoryGrid:
     def state_grid(self) -> np.ndarray:
         """Devuelve matriz uint8 (size_cells, size_cells) con CELL_UNKNOWN/CELL_SAFE_FLOOR/CELL_BLOCKED."""
         out = np.full((self.size_cells, self.size_cells), CELL_UNKNOWN, dtype=np.uint8)
-        blocked = self.blocked_score >= 0.30
-        safe = (~blocked) & (self.floor_score >= 0.55)
+        blocked = self.blocked_score >= 0.35
+        safe = (~blocked) & (self.floor_score >= 0.50)
         out[safe] = CELL_SAFE_FLOOR
         out[blocked] = CELL_BLOCKED
         return out
@@ -294,13 +337,71 @@ class FloorMemoryGrid:
             return out
 
         ri, ci = rows[inside], cols[inside]
-        blk = self.blocked_score[ri, ci] >= 0.30
-        flr = (~blk) & (self.floor_score[ri, ci] >= 0.55)
+        blk = self.blocked_score[ri, ci] >= 0.35
+        flr = (~blk) & (self.floor_score[ri, ci] >= 0.50)
         res = np.full(len(ri), CELL_UNKNOWN, dtype=np.uint8)
         res[flr] = CELL_SAFE_FLOOR
         res[blk] = CELL_BLOCKED
         out[inside] = res
         return out
+
+    def project_memory_masks(
+        self,
+        H_g2n: np.ndarray,
+        K: np.ndarray,
+        width: int,
+        height: int,
+        now_s: float,
+        max_floor_age_s: float = 1.2,
+        K_inv: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Proyecta máscaras de suelo recientemente confirmado y celdas bloqueadas a coordenadas de imagen."""
+        _ = K_inv
+        w, h = int(width), int(height)
+        empty = np.zeros((h, w), dtype=np.uint8)
+        if w <= 0 or h <= 0 or H_g2n is None or K is None:
+            return empty, empty
+
+        blocked_mask = self.blocked_score >= 0.35
+        confirmed_floor = (
+            (~blocked_mask)
+            & (self.floor_score >= 0.55)
+            & (self.floor_confirmed_s > 0.0)
+            & ((float(now_s) - self.floor_confirmed_s) <= float(max_floor_age_s))
+        )
+        if not np.any(confirmed_floor) and not np.any(blocked_mask):
+            return empty, empty
+
+        res = self.resolution_m
+        M_cell2g = np.array(
+            [
+                [res, 0.0, self.origin_x + 0.5 * res],
+                [0.0, res, self.origin_y + 0.5 * res],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        H_mem2px = np.asarray(K, dtype=np.float64).reshape(3, 3) @ np.asarray(H_g2n, dtype=np.float64) @ M_cell2g
+        if not np.all(np.isfinite(H_mem2px)) or abs(float(np.linalg.det(H_mem2px))) < 1e-12:
+            return empty, empty
+
+        if np.any(confirmed_floor):
+            flr_u8 = np.where(confirmed_floor, np.uint8(255), np.uint8(0))
+            proj_floor = cv2.warpPerspective(
+                flr_u8, H_mem2px, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+            )
+        else:
+            proj_floor = empty
+
+        if np.any(blocked_mask):
+            blk_u8 = np.where(blocked_mask, np.uint8(255), np.uint8(0))
+            proj_blocked = cv2.warpPerspective(
+                blk_u8, H_mem2px, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+            )
+        else:
+            proj_blocked = empty.copy() if proj_floor is empty else np.zeros((h, w), dtype=np.uint8)
+
+        return proj_floor, proj_blocked
 
     def measure_lateral_corridor(
         self,
