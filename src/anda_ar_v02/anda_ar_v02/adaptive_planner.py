@@ -28,12 +28,13 @@ class PlannerConfig:
     safety_margin_m: float = 0.06
     unknown_margin_m: float = 0.03
     longitudinal_margin_m: float = 0.04
-    heading_deadzone_deg: float = 9.0
-    heading_confirm_ms: float = 140.0
-    fast_turn_deg: float = 32.0
+    heading_deadzone_deg: float = 11.0
+    heading_confirm_ms: float = 150.0
+    fast_turn_deg: float = 30.0
     fast_turn_confirm_ms: float = 75.0
     fade_in_ms: float = 120.0
     fade_out_ms: float = 140.0
+    row_grace_s: float = 0.25
     adaptive_sizing: bool = True
 
 
@@ -324,10 +325,10 @@ class AdaptiveLinePlanner:
 
             s_m = float(s_values[r])
             if prev_span is None:
-                # Antes de iniciar: permitir zona ciega cercana de la cámara salvo obstáculo directo
+                # Antes de iniciar: permitir zona ciega cercana de la cámara salvo obstáculo sólido directo
                 near_axis = [
                     iv for iv in intervals
-                    if iv[0] - 0.65 <= u_cam <= iv[1] + 0.65
+                    if iv[0] - 0.95 <= u_cam <= iv[1] + 0.95
                 ]
                 if near_axis:
                     best_iv = min(
@@ -343,7 +344,7 @@ class AdaptiveLinePlanner:
                     path.append((r, s_m, best_iv[0], best_iv[1], u_c))
                     missed_after_start = 0
                 else:
-                    if np.any(blk_row & center_mask) or (s_m - s_cam) > 2.8:
+                    if (np.any(center_mask) and float(np.mean(blk_row[center_mask])) >= 0.70) or (s_m - s_cam) > 3.6:
                         break
                     continue
             else:
@@ -540,6 +541,40 @@ class AdaptiveLinePlanner:
                 kept_retiring.append(line)
         self._retiring_lines = kept_retiring
 
+    def _merge_with_grace(
+        self,
+        traj: GroundTrajectory,
+        new_rows: Dict[int, AnchoredLine],
+        cam_xy: np.ndarray,
+        memory: FloorMemoryGrid,
+        now_s: float,
+    ) -> None:
+        """Mantiene temporalmente filas activas no bloqueadas para evitar parpadeo ante ruido de máscara."""
+        cfg = self.config
+        spacing = max(0.20, cfg.spacing_m)
+        s_cam, _ = traj.world_to_local(cam_xy)
+        dropped: List[AnchoredLine] = []
+
+        for r, ln in traj.lines_by_row.items():
+            if r in new_rows:
+                continue
+            s_k = float(r) * spacing
+            within_range = (s_cam + 0.18) <= s_k <= (s_cam + cfg.max_range_m)
+            within_grace = (float(now_s) - ln.last_valid_s) <= cfg.row_grace_s
+            if within_range and within_grace and len(new_rows) < cfg.max_lines:
+                offs = np.array(
+                    [-ln.half_left_m, -0.5 * ln.half_left_m, 0.0, 0.5 * ln.half_right_m, ln.half_right_m],
+                    dtype=np.float64,
+                )
+                pts = ln.center_xy[None, :] + offs[:, None] * ln.tangent_xy[None, :]
+                if not np.any(memory.classify_cells_xy(pts) == CELL_BLOCKED):
+                    new_rows[r] = ln
+                    continue
+            dropped.append(ln)
+
+        self._retire_lines(dropped, fast=True)
+        traj.lines_by_row = new_rows
+
     def _collect_lines(self) -> List[AnchoredLine]:
         active = (
             [self._active_traj.lines_by_row[k] for k in sorted(self._active_traj.lines_by_row)]
@@ -585,16 +620,11 @@ class AdaptiveLinePlanner:
                 cand_traj.lines_by_row = cand_rows
                 self._active_traj = cand_traj
             else:
-                # Mantener trayecto vigente si el giro aún no tiene corredor seguro válido
                 new_rows = self._plan_trajectory_rows(self._active_traj, cam_xy, memory, now_s, reuse_existing=True)
-                dropped = [ln for r, ln in self._active_traj.lines_by_row.items() if r not in new_rows]
-                self._retire_lines(dropped, fast=True)
-                self._active_traj.lines_by_row = new_rows
+                self._merge_with_grace(self._active_traj, new_rows, cam_xy, memory, now_s)
         else:
             new_rows = self._plan_trajectory_rows(self._active_traj, cam_xy, memory, now_s, reuse_existing=True)
-            dropped = [ln for r, ln in self._active_traj.lines_by_row.items() if r not in new_rows]
-            self._retire_lines(dropped, fast=True)
-            self._active_traj.lines_by_row = new_rows
+            self._merge_with_grace(self._active_traj, new_rows, cam_xy, memory, now_s)
 
         self._step_opacities(dt_s)
         return self._collect_lines()

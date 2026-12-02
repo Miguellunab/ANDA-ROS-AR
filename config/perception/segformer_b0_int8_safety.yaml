@@ -19,5 +19,5 @@ postprocess:
   max_prob_width: 160
   max_prob_height: 120
   confidence_threshold: 0.50
-  floor_confidence_threshold: 0.60
+  floor_confidence_threshold: 0.58
   temporal_alpha: 0.0

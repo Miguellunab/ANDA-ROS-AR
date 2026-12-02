@@ -281,7 +281,7 @@ def estimate_initial_pitch_deg(
     fy = max(50.0, float(K_arr[1, 1]))
     cy = float(K_arr[1, 2])
     horizon_angle_deg = math.degrees(math.atan2(cy - v_top, fy))
-    pitch_est = float(np.clip(horizon_angle_deg + 10.5, 10.0, 42.0))
+    pitch_est = float(np.clip(horizon_angle_deg + 10.5, 14.0, 36.0))
     return pitch_est
 
 

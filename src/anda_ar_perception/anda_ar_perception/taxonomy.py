@@ -123,6 +123,9 @@ ADE20K_ELEVATED_SURFACE_IDS = frozenset({
 
 ADE20K_WATER_INDEX = np.array(sorted(ADE20K_WATER_IDS), dtype=np.int64)
 ADE20K_ELEVATED_SURFACE_INDEX = np.array(sorted(ADE20K_ELEVATED_SURFACE_IDS), dtype=np.int64)
+ADE20K_SAND_ID = 46
+ADE20K_SAND_EARTH_INDEX = np.array([13, 46], dtype=np.int64)      # earth, sand
+ADE20K_ROCK_MOUNTAIN_INDEX = np.array([16, 34], dtype=np.int64)  # mountain, rock
 
 
 def build_ade20k_to_anda_lut() -> np.ndarray:

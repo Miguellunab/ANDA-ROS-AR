@@ -244,11 +244,11 @@ def render_v02_augmented_frame(
             else:
                 comp_h = 0
 
-            if clipped_px < 24 or comp_h < 2:
+            if clipped_px < 20 or comp_h < 2:
                 if discard_stats is not None:
                     discard_stats["discarded_small_area"] += 1
                 continue
-            if clipped_px < int(0.40 * raw_px):
+            if clipped_px < int(0.30 * raw_px):
                 if discard_stats is not None:
                     discard_stats["discarded_mask_clip"] += 1
                 continue

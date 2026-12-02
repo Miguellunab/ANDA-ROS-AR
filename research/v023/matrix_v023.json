@@ -1,0 +1,42 @@
+{
+  "baseline": {},
+  "segformer_safety": {
+    "perception": {
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.58
+    }
+  },
+  "seaformer_384": {
+    "perception": {
+      "model_id": "seaformer_tiny_fp32",
+      "input_width": 384,
+      "input_height": 288,
+      "intra_op_threads": 2,
+      "target_fps": 10.0,
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.58
+    }
+  },
+  "topformer_fp32": {
+    "perception": {
+      "model_id": "topformer_small_fp32",
+      "input_width": 320,
+      "input_height": 256,
+      "intra_op_threads": 2,
+      "target_fps": 10.0,
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.0
+    }
+  },
+  "topformer_int8": {
+    "perception": {
+      "model_id": "topformer_small_int8_qdq",
+      "input_width": 320,
+      "input_height": 256,
+      "intra_op_threads": 2,
+      "target_fps": 10.0,
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.0
+    }
+  }
+}

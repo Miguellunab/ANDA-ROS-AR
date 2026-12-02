@@ -426,36 +426,27 @@ class FloorTracker:
         if not self._check_spatial_spread(curr_norm[inliers]):
             return False, "geometria_degenerada", None, None, inliers, 999.0
 
-        H_se3_proj = project_homography_to_se3(H_raw, ground_xy[inliers])
-        if H_se3_proj is None:
-            return False, "homografia_invalida", None, None, inliers, 999.0
-        H_se3, _, _ = H_se3_proj
-
-        H_norm = None
-        uv_proj = None
-        reproj_err_px = 999.0
-
-        lm_res = refine_planar_pose_se3(ground_xy[inliers], curr_px[inliers], K, D, H_se3)
-        if lm_res is not None:
-            H_lm, _, _ = lm_res
-            uv_lm, ok_lm = project_ground_points_to_px(ground_xy[inliers], H_lm, K, D)
-            if int(np.count_nonzero(ok_lm)) >= min_inliers_req:
-                err_lm = float(np.mean(np.linalg.norm(uv_lm[ok_lm] - curr_px[inliers][ok_lm], axis=1)))
-                if math.isfinite(err_lm) and err_lm <= 7.0:
-                    H_norm = H_lm
-                    uv_proj = uv_lm
-                    reproj_err_px = err_lm
-
+        H_norm = normalize_homography_g2n(H_raw, ground_xy[inliers])
         if H_norm is None:
-            uv_se3, ok_se3 = project_ground_points_to_px(ground_xy[inliers], H_se3, K, D)
-            if int(np.count_nonzero(ok_se3)) >= min_inliers_req:
-                err_se3 = float(np.mean(np.linalg.norm(uv_se3[ok_se3] - curr_px[inliers][ok_se3], axis=1)))
-                if math.isfinite(err_se3) and err_se3 <= 7.0:
-                    H_norm = H_se3
-                    uv_proj = uv_se3
-                    reproj_err_px = err_se3
+            return False, "homografia_invalida", None, None, inliers, 999.0
 
-        if H_norm is None or uv_proj is None:
+        # Validar ortogonalidad aproximada de columnas (evita cizalla extrema sin imponer intrínsecos rígidos)
+        n1 = float(np.linalg.norm(H_norm[:, 0]))
+        n2 = float(np.linalg.norm(H_norm[:, 1]))
+        if n1 < 1e-8 or n2 < 1e-8:
+            return False, "homografia_invalida", None, None, inliers, 999.0
+        col_ratio = max(n1 / n2, n2 / n1)
+        col_cos = abs(float(np.dot(H_norm[:, 0] / n1, H_norm[:, 1] / n2)))
+        if col_ratio > 1.85 or col_cos > 0.45:
+            return False, "cizalla_excesiva", None, None, inliers, 999.0
+
+        uv_proj, valid_proj = project_ground_points_to_px(ground_xy[inliers], H_norm, K, D)
+        if int(np.count_nonzero(valid_proj)) < min_inliers_req:
+            return False, "proyeccion_invalida", None, None, inliers, 999.0
+
+        errs = np.linalg.norm(uv_proj[valid_proj] - curr_px[inliers][valid_proj], axis=1)
+        reproj_err_px = float(np.mean(errs)) if len(errs) > 0 else 999.0
+        if not math.isfinite(reproj_err_px) or reproj_err_px > 6.5:
             return False, "error_reproyeccion_alto", None, None, inliers, reproj_err_px
 
         _pitch_c, roll_curr, cam_h_curr = extract_camera_angles_deg(H_norm)
@@ -470,7 +461,7 @@ class FloorTracker:
                 if jump > 26.0 + 3.0 * median_flow_px:
                     return False, "salto_no_fisico", None, None, inliers, reproj_err_px
 
-            s_curr = 0.5 * (float(np.linalg.norm(H_norm[:, 0])) + float(np.linalg.norm(H_norm[:, 1])))
+            s_curr = 0.5 * (n1 + n2)
             s_prev = 0.5 * (float(np.linalg.norm(H_prev[:, 0])) + float(np.linalg.norm(H_prev[:, 1])))
             ratio_h = abs(float(np.linalg.det(H_norm[:2, :2]))) / max(1e-9, abs(float(np.linalg.det(H_prev[:2, :2]))))
             if s_curr / max(1e-9, s_prev) > 3.5 or s_prev / max(1e-9, s_curr) > 3.5 or ratio_h > 4.0 or ratio_h < 0.25:
@@ -482,15 +473,14 @@ class FloorTracker:
             if abs(_angle_diff_deg(roll_curr, roll_prev)) > 18.0:
                 return False, "salto_alabeo", None, None, inliers, reproj_err_px
 
-        # Amortiguar micro-vibración en SE(3) cuando la cámara está prácticamente quieta
+        # Amortiguar micro-vibración cuando la cámara está prácticamente quieta
         if H_prev is not None and median_flow_px < 1.2:
-            blend_proj = project_homography_to_se3(0.75 * H_norm + 0.25 * H_prev, ground_xy[inliers])
-            if blend_proj is not None:
-                H_cand = blend_proj[0]
+            H_cand = normalize_homography_g2n(0.75 * H_norm + 0.25 * H_prev, ground_xy[inliers])
+            if H_cand is not None:
                 uv_c, ok_c = project_ground_points_to_px(ground_xy[inliers], H_cand, K, D)
                 if np.all(ok_c):
                     err_c = float(np.mean(np.linalg.norm(uv_c - curr_px[inliers], axis=1)))
-                    if err_c <= max(6.5, reproj_err_px + 1.0):
+                    if err_c <= max(6.0, reproj_err_px + 1.0):
                         H_norm = H_cand
                         reproj_err_px = err_c
 
@@ -499,7 +489,7 @@ class FloorTracker:
             return False, "homografia_singular", None, None, inliers, reproj_err_px
 
         _, cam_h, _, _ = estimate_camera_ground_pose(H_norm, H_inv)
-        if not (0.22 <= cam_h <= 3.5):
+        if not (0.22 <= cam_h <= 3.8):
             return False, "altura_fuera_rango", None, None, inliers, reproj_err_px
 
         return True, "ok", H_norm, H_inv, inliers, reproj_err_px

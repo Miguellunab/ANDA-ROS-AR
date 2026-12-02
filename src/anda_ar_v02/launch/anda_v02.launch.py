@@ -91,7 +91,7 @@ def generate_launch_description():
         "perception_input_height": ("192", "0", True),
         "perception_threads": ("2", "0", False),
         "perception_confidence_threshold": ("0.50", "-1.0", False),
-        "perception_floor_confidence_threshold": ("0.0", "-1.0", False),
+        "perception_floor_confidence_threshold": ("0.58", "-1.0", False),
         "perception_temporal_alpha": ("0.0", "-1.0", False),
         "model_path": ("/workspace/models/segformer-b0-ade20k-int8.onnx", "", True),
     }
