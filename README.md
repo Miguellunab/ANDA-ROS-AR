@@ -29,6 +29,24 @@ Usa `--no-gui` para pruebas sin visor o `--gui --debug` para abrir también el d
 - [Decisiones y verificaciones de portabilidad](docs/PORTABILITY.md)
 - [Cambios de seguimiento, memoria y planificación en V0.2.1](docs/ANDA_V02_1.md)
 
+## Percepción multi-modelo intercambiable (`research/multi-model-perception`)
+
+Esta rama incorpora un motor de segmentación configurable en `anda_ar_perception` (`model_id`, `perception_config_file`, `models_dir`, `ANDA_MODELS_DIR` y `floor_confidence_threshold`) para intercambiar sin modificar el seguimiento ni el planificador de V0.2.2 entre:
+
+- `segformer_b0_int8` *(referencia por defecto)* y `segformer_b0_fp32`
+- `topformer_small_int8_qdq` y `topformer_small_fp32`
+- `seaformer_tiny_fp32`
+
+```bash
+# Ejemplo usando un preset YAML y los pesos locales de AI Lab en solo lectura:
+ANDA_MODELS_DIR=/home/miguel/Documentos/anda-ai-lab/research/ai_lab/onnx \
+  ./scripts/anda v0.2.2 perception_config_file:=/workspace/config/perception/pi4_topformer_small_int8_qdq.yaml
+```
+
+- [Guía de configuración y esquema para automatización](docs/MULTI_MODEL_PERCEPTION.md)
+- [Esquema JSON](config/perception/schema.json) y presets en [`config/perception/`](config/perception/)
+- [Informe comparativo en vídeos reales de Dataset Lab](research/multi_model_perception/REPORT.md)
+
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 
 Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.

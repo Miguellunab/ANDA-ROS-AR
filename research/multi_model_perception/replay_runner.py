@@ -7,6 +7,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 from typing import Any, Dict, List
@@ -140,6 +141,28 @@ def build_suite_jobs(suite: str) -> List[Dict[str, Any]]:
                         "temporal_alpha": 0.0,
                     }
                 )
+    elif suite == "tuned":
+        tuned_configs = [
+            ("segformer_b0_int8", 256, 192, 2, 10.0, 0.50, 0.60, "t2_fps10_f060"),
+            ("topformer_small_int8_qdq", 320, 256, 2, 10.0, 0.50, 0.60, "t2_fps10_f060"),
+            ("seaformer_tiny_fp32", 384, 288, 2, 10.0, 0.50, 0.60, "t2_fps10_f060"),
+        ]
+        for model_id, w, h, thr, fps, conf, f_conf, tag in tuned_configs:
+            for case in ("tum-floor", "tum-walking", "eth-light"):
+                jobs.append(
+                    {
+                        "run_id": f"{model_id}_{w}x{h}_{tag}",
+                        "case": case,
+                        "model_id": model_id,
+                        "width": w,
+                        "height": h,
+                        "threads": thr,
+                        "target_fps": fps,
+                        "conf": conf,
+                        "floor_conf": f_conf,
+                        "temporal_alpha": 0.0,
+                    }
+                )
     else:
         raise ValueError(f"Suite desconocida: {suite}")
     return jobs
@@ -219,7 +242,7 @@ def run_single_job(suite: str, job: Dict[str, Any], domain: int, video: bool, sk
         "bash",
         "-ec",
         "source /opt/ros/jazzy/setup.bash && source /workspace/install/local_setup.bash && "
-        + " ".join(subprocess.list2cmdline([arg]) for arg in container_cmd),
+        + " ".join(shlex.quote(arg) for arg in container_cmd),
     ]
     print(f"[RUN] {suite}/{case}/{run_id} (host_busy={pre_check['host_busy_pct']}%)", flush=True)
     try:
@@ -306,7 +329,7 @@ def collect_run_summary(suite: str, job: Dict[str, Any], run_out: Path) -> Dict[
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", required=True, choices=("baseline", "resolution", "thresholds", "pi4_cadence"))
+    parser.add_argument("--suite", required=True, choices=("baseline", "resolution", "thresholds", "pi4_cadence", "tuned"))
     parser.add_argument("--domain", type=int, default=93)
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")

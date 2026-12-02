@@ -38,7 +38,8 @@ def _find_best_common_frame(case_dir: Path, run_ids: List[str]) -> str | None:
         kdir = case_dir / rid / rid / "keyframes"
         if not kdir.is_dir():
             return None
-        sets.append({p.name for p in kdir.glob("frame_*.png")})
+        files = {p.name for p in kdir.glob("slot_*.png")} or {p.name for p in kdir.glob("frame_*.png")}
+        sets.append(files)
     common = sorted(set.intersection(*sets)) if sets else []
     if not common:
         return None
@@ -133,6 +134,24 @@ def main() -> int:
             spec = [(case_dir / rid / rid / "keyframes" / frame_name, label) for rid, label in pairs]
             out_file = FIGURES_DIR / f"thresholds_{case}_{frame_name.replace('.png', '.jpg')}"
             if build_stack_sheet(spec, f"Ablacion umbral suelo asimetrico | {case} | {frame_name}", out_file):
+                print(f"Panel generado: {out_file}")
+
+    elif args.suite == "tuned":
+        for case in ("tum-floor", "tum-walking", "eth-light"):
+            case_dir = WORK_ROOT / "tuned" / case
+            if not case_dir.is_dir():
+                continue
+            pairs = [
+                ("segformer_b0_int8_256x192_t2_fps10_f060", "SegFormer-B0 INT8 (256x192, floor_thr=0.60)"),
+                ("topformer_small_int8_qdq_320x256_t2_fps10_f060", "TopFormer-S INT8-QDQ (320x256, floor_thr=0.60)"),
+                ("seaformer_tiny_fp32_384x288_t2_fps10_f060", "SeaFormer-T FP32 (384x288, floor_thr=0.60)"),
+            ]
+            frame_name = _find_best_common_frame(case_dir, [p[0] for p in pairs])
+            if frame_name is None:
+                continue
+            spec = [(case_dir / rid / rid / "keyframes" / frame_name, label) for rid, label in pairs]
+            out_file = FIGURES_DIR / f"tuned_{case}_{frame_name.replace('.png', '.jpg')}"
+            if build_stack_sheet(spec, f"Candidatos ajustados (floor_thr=0.60) | {case} | {frame_name}", out_file):
                 print(f"Panel generado: {out_file}")
 
     return 0

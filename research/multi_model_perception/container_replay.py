@@ -40,10 +40,10 @@ class DiagnosticRecorder(Samples):
         self.case_name = case_name
         self.diag_bridge = CvBridge()
         self.frame_index_by_stamp: Dict[int, int] = {}
-        self.target_indices = {
-            int(round(frac * max(1, total_frames - 1)))
+        self.target_slots: List[Tuple[str, int]] = [
+            (f"slot_{int(round(frac * 100)):03d}", int(round(frac * max(1, total_frames - 1))))
             for frac in (0.15, 0.35, 0.55, 0.75, 0.90)
-        }
+        ]
         self._latest_mask: Optional[Tuple[int, np.ndarray]] = None
         self._mask_by_stamp: Dict[int, np.ndarray] = {}
         self._raw_cache: Dict[int, np.ndarray] = {}
@@ -66,11 +66,10 @@ class DiagnosticRecorder(Samples):
         bgr = self.diag_bridge.imgmsg_to_cv2(message, desired_encoding="bgr8")
         self._raw_cache[s_ns] = bgr
         self._recent_stamps.append(s_ns)
-        # Limitar memoria manteniendo los target_indices y una ventana deslizante de 8 frames recientes
-        while len(self._recent_stamps) > 8:
+        # Limitar memoria manteniendo los slots capturados y una ventana deslizante de 20 frames recientes
+        while len(self._recent_stamps) > 20:
             old_s = self._recent_stamps.pop(0)
-            old_idx = self.frame_index_by_stamp.get(old_s, -1)
-            if old_idx not in self.target_indices and not self._stamp_is_referenced(old_s):
+            if not self._stamp_is_referenced(old_s):
                 self._raw_cache.pop(old_s, None)
                 self._aug_cache.pop(old_s, None)
                 self._mask_by_stamp.pop(old_s, None)
@@ -82,27 +81,33 @@ class DiagnosticRecorder(Samples):
         s_ns = stamp_ns(message)
         mask = self.diag_bridge.imgmsg_to_cv2(message, desired_encoding="mono8")
         self._latest_mask = (s_ns, mask)
-        if s_ns in self._raw_cache:
-            self._mask_by_stamp[s_ns] = mask
+        self._mask_by_stamp[s_ns] = mask
+
+    def _resolve_mask_for_stamp(self, s_ns: int) -> Optional[np.ndarray]:
+        if s_ns in self._mask_by_stamp:
+            return self._mask_by_stamp[s_ns].copy()
+        prior = [st for st in self._mask_by_stamp if st <= s_ns]
+        if prior:
+            return self._mask_by_stamp[max(prior)].copy()
+        if self._latest_mask is not None:
+            return self._latest_mask[1].copy()
+        return None
 
     def on_augmented(self, message) -> None:
         super().on_augmented(message)
         s_ns = stamp_ns(message)
         idx = self.frame_index_by_stamp.get(s_ns, -1)
         aug_bgr = self.diag_bridge.imgmsg_to_cv2(message, desired_encoding="bgr8")
-        if idx in self.target_indices:
-            self._aug_cache[s_ns] = aug_bgr
-            mask = self._mask_by_stamp.get(s_ns)
-            if mask is None and self._latest_mask is not None:
-                mask = self._latest_mask[1]
-            self._captured_slots[f"frame_{idx:03d}"] = {
-                "tag": f"frame_{idx:03d}",
-                "frame_idx": idx,
-                "stamp_ns": s_ns,
-                "mask": mask.copy() if mask is not None else None,
-            }
-        else:
-            self._aug_cache[s_ns] = aug_bgr
+        self._aug_cache[s_ns] = aug_bgr
+        if s_ns in self._raw_cache:
+            for slot_tag, target_idx in self.target_slots:
+                if slot_tag not in self._captured_slots and idx >= target_idx:
+                    self._captured_slots[slot_tag] = {
+                        "tag": slot_tag,
+                        "frame_idx": idx,
+                        "stamp_ns": s_ns,
+                        "mask": self._resolve_mask_for_stamp(s_ns),
+                    }
 
     def finalize_trigger_keyframes(self, rows: List[Dict[str, Any]]) -> None:
         # 1. Primer frame en LOST (si existe en caché reciente)
@@ -115,11 +120,11 @@ class DiagnosticRecorder(Samples):
                         "tag": "trigger_first_lost",
                         "frame_idx": row["frame"],
                         "stamp_ns": s_ns,
-                        "mask": self._mask_by_stamp.get(s_ns),
+                        "mask": self._resolve_mask_for_stamp(s_ns),
                     }
                 break
 
-        # 2. En escena negativa eth-light, capturar el primer frame con líneas visibles (si hay)
+        # 2. En escena negativa eth-light, capturar el primer frame con más líneas visibles (si hay)
         if self.case_name == "eth-light":
             best_row = None
             for row in rows:
@@ -134,7 +139,7 @@ class DiagnosticRecorder(Samples):
                     "tag": "trigger_neg_fp_lines",
                     "frame_idx": best_row["frame"],
                     "stamp_ns": s_ns,
-                    "mask": self._mask_by_stamp.get(s_ns),
+                    "mask": self._resolve_mask_for_stamp(s_ns),
                 }
 
     def save_keyframe_panels(self, out_dir: Path, rows: List[Dict[str, Any]], label: str) -> List[str]:
@@ -148,7 +153,9 @@ class DiagnosticRecorder(Samples):
             aug_bgr = self._aug_cache.get(s_ns)
             if raw_bgr is None or aug_bgr is None:
                 continue
-            mask = slot.get("mask") or self._mask_by_stamp.get(s_ns)
+            mask = slot.get("mask")
+            if mask is None:
+                mask = self._mask_by_stamp.get(s_ns)
             row = row_by_stamp.get(s_ns, {})
             v02 = row.get("v02") or {}
             perc = row.get("perception") or {}

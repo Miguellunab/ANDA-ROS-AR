@@ -67,30 +67,28 @@ def measure_host_busy_pct(sample_window_s: float = 0.6) -> Dict[str, Any]:
 
 
 def wait_for_quiet_host(
-    max_wait_s: float = 120.0,
-    max_busy_pct: float = 65.0,
-    poll_interval_s: float = 8.0,
-    ignore_container_prefixes: Tuple[str, ...] = ("anda-mmp-",),
+    max_wait_s: float = 45.0,
+    max_busy_pct: float = 75.0,
+    max_psi_pct: float = 30.0,
+    min_mem_mb: float = 650.0,
+    poll_interval_s: float = 5.0,
 ) -> Dict[str, Any]:
-    """Espera brevemente si hay carga alta externa o contenedores activos ajenos."""
+    """Espera brevemente si hay contención real de CPU/PSI/RAM antes de lanzar un experimento."""
     deadline = time.monotonic() + max_wait_s
     waited_s = 0.0
     t_start = time.monotonic()
     last = measure_host_busy_pct(0.6)
 
     while time.monotonic() < deadline:
-        external = [
-            c
-            for c in last["active_containers"]
-            if not any(c["name"].startswith(pfx) for pfx in ignore_container_prefixes)
-        ]
-        if last["host_busy_pct"] <= max_busy_pct and not external:
+        busy_ok = last["host_busy_pct"] <= max_busy_pct
+        psi_ok = last["cpu_psi_avg10_pct"] <= max_psi_pct
+        mem_ok = last["mem_available_mb"] >= min_mem_mb
+        if busy_ok and psi_ok and mem_ok:
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        sleep_s = min(poll_interval_s, remaining)
-        time.sleep(sleep_s)
+        time.sleep(min(poll_interval_s, remaining))
         waited_s = round(time.monotonic() - t_start, 2)
         last = measure_host_busy_pct(0.6)
 

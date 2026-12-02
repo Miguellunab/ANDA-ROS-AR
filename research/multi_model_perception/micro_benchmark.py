@@ -13,9 +13,6 @@ import sys
 import tempfile
 from typing import Any, Dict, List, Tuple
 
-import cv2
-import numpy as np
-
 THIS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = THIS_DIR.parents[1]
 AI_LAB_ONNX = Path("/home/miguel/Documentos/anda-ai-lab/research/ai_lab/onnx")
@@ -24,6 +21,8 @@ CONTAINER_IMAGE = "localhost/anda-ros-ar:jazzy-portability"
 
 
 def _extract_sample_frames(bag_dir: Path, out_dir: Path, count: int = 4) -> List[Path]:
+    import cv2
+    import numpy as np
     import rosbag2_py
     from cv_bridge import CvBridge
     from rclpy.serialization import deserialize_message
@@ -51,6 +50,9 @@ def _extract_sample_frames(bag_dir: Path, out_dir: Path, count: int = 4) -> List
 
 
 def _run_single_worker(args: argparse.Namespace) -> None:
+    import cv2
+    import numpy as np
+
     src_perc = REPO_ROOT / "src" / "anda_ar_perception"
     if str(src_perc) not in sys.path:
         sys.path.insert(0, str(src_perc))
