@@ -19,3 +19,6 @@ __pycache__/
 /.v024-lab/
 /.v025-lab/
 /.v026-lab/
+
+# Local Raspberry Pi capture sessions and stereo calibration.
+/pi4-sessions/

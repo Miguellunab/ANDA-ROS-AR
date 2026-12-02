@@ -45,3 +45,8 @@ id_ed25519 export-ignore
 *.sqlite3 export-ignore
 *.pfx export-ignore
 .netrc export-ignore
+/.v025-lab export-ignore
+/.v026-lab export-ignore
+/pi4-sessions export-ignore
+/research/dataset_lab export-ignore
+/research/outputs export-ignore
