@@ -225,6 +225,7 @@ class AndaV02Node(Node):
 
         self._latest_raw_mask: Optional[np.ndarray] = None
         self._latest_raw_mask_stamp_ns: int = 0
+        self._latest_raw_mask_frame = ""
         self._latest_raw_mask_rx_mono: Optional[float] = None
         self._latest_raw_mask_floor_ratio: float = 0.0
 
@@ -382,14 +383,14 @@ class AndaV02Node(Node):
                 "camera_height_m", "camera_pitch_deg", "camera_roll_deg", "auto_pitch_estimation",
                 "floor_erode_px", "obstacle_dilate_px", "unknown_dilate_px",
             }:
-                self._reset_all()
+                self._fast.reset()
         except ValueError as exc:
             return SetParametersResult(successful=False, reason=str(exc))
         return SetParametersResult(successful=True)
 
     def _on_camera_info(self, msg: CameraInfo) -> None:
         fast = self._fast
-        if msg.k[0] <= 0.0 or (fast is not None and msg.header.frame_id != fast.camera_frame):
+        if msg.k[0] <= 0.0:
             return
         K = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
         D = np.asarray(msg.d, dtype=np.float64)
@@ -397,7 +398,7 @@ class AndaV02Node(Node):
         h = int(msg.height) if msg.height > 0 else 480
         key = (w, h, K.tobytes(), D.tobytes())
         if fast is not None:
-            key += (msg.distortion_model,)
+            key += (msg.distortion_model, msg.header.frame_id)
         if key != self._calib_key:
             try:
                 K_inv = np.linalg.inv(K)
@@ -405,8 +406,8 @@ class AndaV02Node(Node):
                 K_inv = None
             frustum = compute_frustum_tangents(K, D, w, h)
             if fast is not None:
-                self._reset_all()
-                fast.calibrate(msg.distortion_model, K, D, w, h)
+                fast.reset()
+                fast.calibrate(msg.header.frame_id, msg.distortion_model, K, D, w, h)
             with self._state_lock:
                 self._calib_key = key
                 self.K = K
@@ -419,10 +420,6 @@ class AndaV02Node(Node):
 
     def _on_semantic_mask(self, msg: Image) -> None:
         stamp_ns = _stamp_to_ns(msg.header.stamp)
-        if self._fast is not None and (
-            msg.header.frame_id != self._fast.camera_frame or stamp_ns <= self._latest_raw_mask_stamp_ns
-        ):
-            return
         try:
             mask = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
         except Exception as exc:
@@ -435,6 +432,7 @@ class AndaV02Node(Node):
         with self._state_lock:
             self._latest_raw_mask = mask
             self._latest_raw_mask_stamp_ns = stamp_ns
+            self._latest_raw_mask_frame = msg.header.frame_id
             self._latest_raw_mask_rx_mono = now_s
             self._latest_raw_mask_floor_ratio = floor_ratio
             self._pending_mask_item = (mask, stamp_ns, now_s)
@@ -551,6 +549,7 @@ class AndaV02Node(Node):
             self._reset_memory_locked()
             self._latest_raw_mask = None
             self._latest_raw_mask_stamp_ns = 0
+            self._latest_raw_mask_frame = ""
             self._latest_raw_mask_rx_mono = None
             self._latest_raw_mask_floor_ratio = 0.0
             self._last_valid_H_g2n = None
@@ -577,9 +576,12 @@ class AndaV02Node(Node):
         self._last_planner_ms = None
         fast = self._fast
         if fast is not None:
-            if msg.header.frame_id != fast.camera_frame or stamp_ns <= 0 or stamp_ns == fast.last_image_ns:
-                return
-            if stamp_ns < fast.last_image_ns:
+            if msg.header.frame_id != fast.camera_frame or stamp_ns <= 0:
+                fast.reset()
+                fast = None
+            elif stamp_ns == fast.last_image_ns:
+                fast = None
+            elif stamp_ns < fast.last_image_ns:
                 self._reset_all()
 
         try:
@@ -602,7 +604,11 @@ class AndaV02Node(Node):
             bundle = self._synced_bundle
             prev_H_g2n = self._last_valid_H_g2n
             exact_mask_pose = None
-            if fast is not None and fast.lines and bundle is not None and bundle.stamp_ns == raw_mask_stamp_ns:
+            if (
+                fast is not None and fast.lines and bundle is not None
+                and bundle.stamp_ns == raw_mask_stamp_ns
+                and self._latest_raw_mask_frame == fast.camera_frame
+            ):
                 exact_mask_pose = self.homography_history.lookup(bundle.stamp_ns, max_diff_ms=0.0)
 
         if fast is not None:

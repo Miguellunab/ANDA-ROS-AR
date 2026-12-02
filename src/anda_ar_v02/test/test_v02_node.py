@@ -139,6 +139,7 @@ def test_fast_pose_is_disabled_by_default(node):
     ("approximate_pose", "waiting_exact_mask_pose"),
     ("old_mask", "floor_expired"),
     ("missing_gyro", "gyro_gap"),
+    ("wrong_mask_frame", "waiting_exact_mask_pose"),
 ])
 def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss(monkeypatch, condition, expected):
     ns = 1_000_000_000
@@ -184,6 +185,7 @@ def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss(monkeypatch,
             now = time.monotonic()
             monkeypatch.setattr(v02_node, "time", SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter))
             node._latest_raw_mask = raw
+            node._latest_raw_mask_frame = "other" if condition == "wrong_mask_frame" else camera_frame
             node._latest_raw_mask_stamp_ns = initial + (1_000_000 if condition == "mask_pending" else 0)
             node._latest_raw_mask_rx_mono = now
             received_at = now - 0.4 if condition == "old_mask" else now

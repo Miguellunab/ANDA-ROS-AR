@@ -59,9 +59,9 @@ class FastPosePath:
         self.lines = ()
         self.visual_rx_s = None
 
-    def calibrate(self, distortion_model, K, D, width, height):
+    def calibrate(self, frame, distortion_model, K, D, width, height):
         self.warp = None
-        if distortion_model in ("", "plumb_bob", "rational_polynomial"):
+        if frame == self.camera_frame and distortion_model in ("", "plumb_bob", "rational_polynomial"):
             if len(D) in (0, 4, 5, 8, 12, 14) and np.isfinite(D).all() and np.isfinite(K).all():
                 try:
                     self.warp = FloorMaskWarp(K, D, width, height)
@@ -92,9 +92,12 @@ class FastPosePath:
             return Projection("waiting_exact_mask_pose"), None
         if not 0 <= (now_s - bundle.rx_mono) * 1e9 <= FLOOR_MAX_AGE_NS:
             return Projection("floor_expired"), None
+        safe_mask = bundle.safe_seg_u8
+        if bundle.hard_blocked_u8 is not None:
+            safe_mask = cv2.bitwise_and(safe_mask, cv2.bitwise_not(bundle.hard_blocked_u8))
         scene = ProjectionScene(
             GROUND_FRAME, self.camera_frame, self.lines, bundle.stamp_ns,
-            bundle.safe_seg_u8, exact_mask_pose[2],
+            safe_mask, exact_mask_pose[2],
         )
         return prepare_projection(self.provider, scene, stamp_ns, self.camera_frame, self.warp), scene
 
