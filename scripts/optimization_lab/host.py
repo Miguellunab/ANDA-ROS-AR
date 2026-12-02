@@ -38,7 +38,7 @@ def ros(command, *, overlay=True, cpus=None, mount=None, writable=False):
         "-e", "PYTHONPATH=/workspace/scripts", "-e", "OPENBLAS_NUM_THREADS=1",
     ]
     if cpus:
-        options.extend(["--cpuset-cpus", cpus])
+        command = ["taskset", "-c", cpus, *command]
     if mount is not None:
         options.extend(["-v", f"{mount}:/opt/anda-reference" + ("" if writable else ":ro")])
     return [*options, IMAGE, "bash", "-ec", SETUP + (OVERLAY if overlay else "") + 'exec "$@"',
