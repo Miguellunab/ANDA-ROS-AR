@@ -3,6 +3,13 @@ build
 install
 log
 .venv
+.pytest_cache
 models
 
 calibration/local
+
+.dataset-lab
+.replay-lab
+.optimization-lab
+.multi-model-lab
+.v023-lab

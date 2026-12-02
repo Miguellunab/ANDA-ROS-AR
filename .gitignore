@@ -4,8 +4,15 @@
 __pycache__/
 *.py[cod]
 /.venv/
+/.pytest_cache/
 /models/*.onnx
 /models/*.onnx.data
 /models/*.tmp
 
 /calibration/local/
+
+/.replay-lab/
+/.dataset-lab/
+/.optimization-lab/
+/.multi-model-lab/
+/.v023-lab/

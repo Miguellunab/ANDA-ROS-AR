@@ -1,0 +1,30 @@
+[
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "time_s": 5.5,
+    "stage": "tracking",
+    "event": "El estado de seguimiento pasa a LOST con cambio_escala_brusco durante el giro."
+  },
+  {
+    "campaign": "v022-diagnostic",
+    "case": "tum-moving-floor",
+    "time_s": 2.833142,
+    "stage": "segmentation",
+    "event": "Las guías invaden el pie de la silla en modo normal. La máscara de referencia elimina la invasión en el mismo sello."
+  },
+  {
+    "campaign": "v022-diagnostic",
+    "case": "tum-moving-floor",
+    "time_s": 3.901418,
+    "stage": "render",
+    "event": "Con máscara, pose y plano de referencia, el plan está activo y no hay una línea que supere el recorte final."
+  },
+  {
+    "campaign": "v022-negative",
+    "case": "water-only",
+    "time_s": 4.5,
+    "stage": "segmentation",
+    "event": "Los dos perfiles pintan cinco guías. La máscara semántica marca el 89,9 % de la imagen como suelo."
+  }
+]

@@ -140,6 +140,8 @@ class AndaV02Node(Node):
         self.declare_parameter("color", "#28dc28")
         self.declare_parameter("opacidad_pct", 72.0, _float_desc("Opacidad de líneas en %", 0.0, 100.0))
         self.declare_parameter("mirror", False)
+        self.declare_parameter("reference_geometry", False)
+        self.reference_geometry = bool(self.get_parameter("reference_geometry").value)
         self.declare_parameter("show_hud", True)
         self.declare_parameter("z_near_m", 0.08, _float_desc("Plano cercano mínimo en m", 0.02, 0.5))
         self.declare_parameter("subdivide_edges", 4, _int_desc("Subdivisiones por borde", 1, 24))
@@ -208,6 +210,7 @@ class AndaV02Node(Node):
         self._ai_sync_hits: int = 0
         self._ai_sync_misses: int = 0
         self._last_tracker_ms: float = 0.0
+        self._last_planner_ms: Optional[float] = None
         self._last_render_ms: float = 0.0
         self._last_mask_capture_age_ms: Optional[float] = None
 
@@ -514,7 +517,7 @@ class AndaV02Node(Node):
         t0 = time.perf_counter()
         now_s = time.monotonic()
         stamp_ns = _stamp_to_ns(msg.header.stamp)
-        stamp_s = float(stamp_ns) * 1e-9
+        self._last_planner_ms = None
 
         try:
             bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
@@ -543,7 +546,7 @@ class AndaV02Node(Node):
             self._last_snap = None
             self._last_tracker_ms = 0.0
             self._last_render_ms = 0.0
-            self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
+            self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_ns, t0)
             return
 
         if frustum is None:
@@ -570,7 +573,7 @@ class AndaV02Node(Node):
             self._last_snap = None
             self._last_tracker_ms = 0.0
             self._last_render_ms = 0.0
-            self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_s, t0)
+            self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_ns, t0)
             return
 
         filter_bundle = bundle
@@ -682,6 +685,7 @@ class AndaV02Node(Node):
                     self._last_plan_yaw_deg = snap.yaw_deg
                     self._needs_plan_update = False
 
+                t_plan0 = time.perf_counter()
                 lines = self.planner.update(
                     snap.cam_xy,
                     snap.fwd_xy,
@@ -689,6 +693,7 @@ class AndaV02Node(Node):
                     now_s,
                     structure_update=do_structure,
                 )
+                self._last_planner_ms = (time.perf_counter() - t_plan0) * 1000.0
 
             if bundle is not None:
                 self._last_mask_age_ms, self._last_mask_capture_age_ms = _mask_ages_ms(
@@ -753,7 +758,7 @@ class AndaV02Node(Node):
             snap.H_g2n if snap.valid else None,
             safe_render_mask,
             now_s,
-            stamp_s,
+            stamp_ns,
             t0,
         )
 
@@ -766,7 +771,7 @@ class AndaV02Node(Node):
         H_g2n: Optional[np.ndarray],
         safe_render_mask: Optional[np.ndarray],
         now_s: float,
-        stamp_s: float,
+        stamp_ns: int,
         t0: float,
     ) -> None:
         with self._state_lock:
@@ -775,6 +780,8 @@ class AndaV02Node(Node):
             D = self.D
             frustum = self._frustum_bounds
 
+        visible_boxes = []
+        visible_geometry = [] if self.reference_geometry else None
         t_ren0 = time.perf_counter()
         aug_bgr, visible_count = render_v02_augmented_frame(
             bgr=bgr,
@@ -795,6 +802,8 @@ class AndaV02Node(Node):
             status_detail=self._last_status_detail,
             tracking_snap=self._last_snap,
             free_area_m2=float(summ["free_area_m2"]),
+            visible_boxes=visible_boxes,
+            visible_geometry=visible_geometry,
         )
 
         aug_rgb = cv2.cvtColor(aug_bgr, cv2.COLOR_BGR2RGB)
@@ -815,7 +824,7 @@ class AndaV02Node(Node):
             if span > 1e-6:
                 fps = (len(self._frame_times) - 1) / span
 
-        self._publish_metrics(stamp_s, fps, summ)
+        self._publish_metrics(stamp_ns, fps, summ, visible_boxes, visible_geometry)
 
         state_pair = (self._last_status_code, self._last_status_detail)
         if state_pair != self._last_log_state:
@@ -829,7 +838,14 @@ class AndaV02Node(Node):
                 )
             self._last_log_state = state_pair
 
-    def _publish_metrics(self, stamp_s: float, fps: float, summ: Dict[str, float]) -> None:
+    def _publish_metrics(
+        self,
+        stamp_ns: int,
+        fps: float,
+        summ: Dict[str, float],
+        visible_boxes: List[Tuple[int, int, int, int]],
+        visible_geometry: Optional[list[dict]],
+    ) -> None:
         cpu_pct = float(self.process.cpu_percent(interval=None))
         rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
         snap = self._last_snap
@@ -859,6 +875,7 @@ class AndaV02Node(Node):
             "camera_yaw_deg": round(float(snap.yaw_deg), 1) if (snap is not None and snap.yaw_deg is not None) else None,
             "planned_lines": len(self._last_lines),
             "visible_lines": self._last_visible_count,
+            "visible_line_boxes_px": visible_boxes,
             "avg_length_m": round(avg_len_m, 3),
             "avg_thickness_cm": round(avg_thick_cm, 2),
             "mirror": self.mirror,
@@ -874,12 +891,16 @@ class AndaV02Node(Node):
             "process_ms": round(self._last_process_ms, 2),
             "tracker_ms": round(self._last_tracker_ms, 2),
             "render_ms": round(self._last_render_ms, 2),
+            "planner_ms": round(self._last_planner_ms, 2) if self._last_planner_ms is not None else None,
             "ai_sync_hits": self._ai_sync_hits,
             "ai_sync_misses": self._ai_sync_misses,
             "cpu_pct": round(cpu_pct, 1),
             "rss_mb": round(rss_mb, 2),
-            "stamp_sec": round(stamp_s, 6),
+            "stamp_sec": round(float(stamp_ns) * 1e-9, 6),
+            "stamp_ns": stamp_ns,
         }
+        if visible_geometry is not None:
+            payload["visible_line_geometry"] = visible_geometry
         m_msg = String()
         m_msg.data = json.dumps(payload, separators=(",", ":"))
         self.metrics_pub.publish(m_msg)
