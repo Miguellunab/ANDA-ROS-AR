@@ -2,6 +2,20 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.2.6 · Persistencia espacial, referencias transversales y corredor secundario
+
+La rama `development/v0.2.6` recupera la persistencia espacial por fila (`spacing_m=0.44`, `cantidad=6`, `min_length_m=0.18`), distingue dirección real de marcha frente a oscilaciones de cabeza, incorpora regularización de alabeo (`SE(3)` proactivo) para eliminar diagonales innecesarias, reduce la dependencia de parpadeos puntuales de SegFormer mediante memoria espacial confirmada y trata el corredor completo como secundario frente al suelo confiable delante del usuario.
+
+```bash
+./scripts/anda build
+./scripts/anda verify
+ANDA_PROFILE=pc ./scripts/anda v0.2.6
+# Comparativa en streaming V0.2.5 vs V0.2.6 (1x velocidad real):
+python3 research/v026/evaluate_v026.py --campaign final_v026 --cases lab-benchmark-01 tum-turn --export-dir /home/miguel/Documentos/ANDA-V026-Comparativas
+```
+
+Consulta [la guía e informe de ANDA V0.2.6](docs/ANDA_V02_6.md).
+
 ## ANDA V0.2.5 · Espacios abiertos, orientación vertical real y ANDA Benchmark 01
 
 La rama `development/v0.2.5` adapta percepción vertical sin deformación (`192x256` en modelos dinámicos), estimación de pitch para cámara portátil con pies visibles, rescate rígido `SE(3)` sobre suelo blanco con poca textura y planificación directa en espacios abiertos despejados (`separacion_m=0.44`, `cantidad=6`, `max_range_m=4.20`, `near_body_clearance_m=0.90`). Evaluada sobre **ANDA Benchmark 01** (`lab-benchmark-01`, `50.83 s` reales) junto con `tum-turn`, `riverside-path`, `metro-light`, `water-only` y `rock-face`.

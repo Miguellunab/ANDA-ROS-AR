@@ -1,0 +1,10 @@
+{
+  "baseline": {},
+  "v026_cand": {
+    "perception": {
+      "target_fps": 9.0,
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.55
+    }
+  }
+}
