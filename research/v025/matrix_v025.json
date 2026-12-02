@@ -1,0 +1,16 @@
+{
+  "baseline": {},
+  "v024_default": {
+    "perception": {
+      "confidence_threshold": 0.50,
+      "floor_confidence_threshold": 0.58
+    }
+  },
+  "v025_cand": {
+    "perception": {
+      "target_fps": 8.5,
+      "confidence_threshold": 0.48,
+      "floor_confidence_threshold": 0.52
+    }
+  }
+}

@@ -387,7 +387,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 service call /anda/reset_v01 std_srvs/srv/Trigger "{}"
         ;;
-    v0.2|v0.2.1|v0.2.2|v0.2.3|v0.2.4)
+    v0.2|v0.2.1|v0.2.2|v0.2.3|v0.2.4|v0.2.5)
         shift
         if podman container exists "$container" >/dev/null 2>&1; then
             echo "El contenedor $container ya está activo o detenido sin limpiar. Ejecuta ./scripts/anda stop primero." >&2
@@ -444,7 +444,7 @@ case "${1:-}" in
             -v "$root:/workspace:ro" \
             "$image" bash -ec "$setup" -- ros2 launch anda_ar_v02 anda_v02.launch.py "${launch_args[@]}"
         ;;
-    v0.2-node|v0.2.1-node|v0.2.2-node|v0.2.3-node|v0.2.4-node)
+    v0.2-node|v0.2.1-node|v0.2.2-node|v0.2.3-node|v0.2.4-node|v0.2.5-node)
         shift
         if ! podman exec "$container" true >/dev/null 2>&1; then
             echo 'Inicia primero la cámara con ./scripts/anda camera --gui fps:=30.' >&2
@@ -453,7 +453,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 launch anda_ar_v02 anda_v02_node.launch.py "$@"
         ;;
-    v0.2-monitor|v0.2.1-monitor|v0.2.2-monitor|v0.2.3-monitor|v0.2.4-monitor)
+    v0.2-monitor|v0.2.1-monitor|v0.2.2-monitor|v0.2.3-monitor|v0.2.4-monitor|v0.2.5-monitor)
         shift
         if ! podman exec "$container" true >/dev/null 2>&1; then
             echo 'El contenedor anda-ros-ar no está activo.' >&2
@@ -462,7 +462,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 run anda_ar_v02 anda_v02_monitor "$@"
         ;;
-    v0.2-reset|v0.2.1-reset|v0.2.2-reset|v0.2.3-reset|v0.2.4-reset)
+    v0.2-reset|v0.2.1-reset|v0.2.2-reset|v0.2.3-reset|v0.2.4-reset|v0.2.5-reset)
         if ! podman exec "$container" true >/dev/null 2>&1; then
             echo 'El contenedor anda-ros-ar no está activo.' >&2
             exit 1
@@ -556,7 +556,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|verify|download-model [fp32|int8|all]|cameras|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|occupancy [argumentos ROS]|occupancy-pipeline [argumentos ROS]|v0.1 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.1-node [argumentos ROS]|v0.1-monitor|v0.1-reset|v0.2|v0.2.1|v0.2.2|v0.2.3|v0.2.4 [--mirror] [--debug] [--gui|--no-gui] [argumentos ROS]|v0.2-node|v0.2.1-node|v0.2.2-node|v0.2.3-node|v0.2.4-node [argumentos ROS]|v0.2-monitor|v0.2.1-monitor|v0.2.2-monitor|v0.2.3-monitor|v0.2.4-monitor|v0.2-reset|v0.2.1-reset|v0.2.2-reset|v0.2.3-reset|v0.2.4-reset|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|occupancy-monitor|occupancy-reset|benchmark [--seconds N]|replay COMANDO|stats|stop|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|verify|download-model [fp32|int8|all]|cameras|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|occupancy [argumentos ROS]|occupancy-pipeline [argumentos ROS]|v0.1 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.1-node [argumentos ROS]|v0.1-monitor|v0.1-reset|v0.2|v0.2.1|v0.2.2|v0.2.3|v0.2.4|v0.2.5 [--mirror] [--debug] [--gui|--no-gui] [argumentos ROS]|v0.2-node|v0.2.1-node|v0.2.2-node|v0.2.3-node|v0.2.4-node|v0.2.5-node [argumentos ROS]|v0.2-monitor|v0.2.1-monitor|v0.2.2-monitor|v0.2.3-monitor|v0.2.4-monitor|v0.2.5-monitor|v0.2-reset|v0.2.1-reset|v0.2.2-reset|v0.2.3-reset|v0.2.4-reset|v0.2.5-reset|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|occupancy-monitor|occupancy-reset|benchmark [--seconds N]|replay COMANDO|stats|stop|exec COMANDO}' >&2
         exit 2
         ;;
 esac

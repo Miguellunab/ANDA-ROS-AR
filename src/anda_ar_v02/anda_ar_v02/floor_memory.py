@@ -129,8 +129,8 @@ class FloorMemoryGrid:
         now_s: float,
         floor_erode_px: int = 5,
         obstacle_dilate_px: int = 4,
-        max_range_m: float = 4.2,
-        min_grazing_deg: float = 6.0,
+        max_range_m: float = 4.8,
+        min_grazing_deg: float = 5.0,
         safe_floor_img: Optional[np.ndarray] = None,
         blocked_img: Optional[np.ndarray] = None,
         frustum_bounds: Optional[Tuple[float, float, float, float]] = None,
@@ -235,9 +235,12 @@ class FloorMemoryGrid:
 
         if np.any(is_blk):
             rb, cb = rows[is_blk], cols[is_blk]
-            self.blocked_score[rb, cb] = np.minimum(1.0, self.blocked_score[rb, cb] + 0.90)
-            self.floor_score[rb, cb] *= 0.05
             b_cls = cls_vals[is_blk]
+            is_wall_on_floor = (b_cls == CLASS_WALL) & (self.floor_score[rb, cb] >= 0.65)
+            self.blocked_score[rb, cb] = np.minimum(
+                1.0, self.blocked_score[rb, cb] + np.where(is_wall_on_floor, 0.65, 0.90)
+            )
+            self.floor_score[rb, cb] *= np.where(is_wall_on_floor, 0.45, 0.05)
             valid_b = (b_cls == CLASS_WALL) | (b_cls == CLASS_OBSTACLE) | (b_cls == CLASS_PERSON)
             self.last_class[rb[valid_b], cb[valid_b]] = b_cls[valid_b]
             unk_b = ~valid_b
@@ -247,7 +250,7 @@ class FloorMemoryGrid:
         if np.any(is_flr):
             rf, cf = rows[is_flr], cols[is_flr]
             self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.60)
-            self.blocked_score[rf, cf] *= 0.55
+            self.blocked_score[rf, cf] *= 0.45
             self.last_class[rf, cf] = CLASS_FLOOR
 
         is_unk = (~is_blk) & (~is_flr)

@@ -39,6 +39,7 @@ from anda_ar_v02.ground_geometry import (
     compute_frame_homography_px,
     estimate_camera_ground_pose,
     extract_camera_angles_deg,
+    project_ground_points_to_px,
     warp_binary_mask_between_frames,
 )
 from anda_ar_v02.v02_renderer import (
@@ -127,10 +128,10 @@ class AndaV02Node(Node):
 
         self.declare_parameter("longitud_m", 0.72, _float_desc("Longitud transversal objetivo en m", 0.25, 2.5))
         self.declare_parameter("grosor_cm", 3.5, _float_desc("Grosor objetivo en cm", 2.0, 10.0))
-        self.declare_parameter("separacion_m", 0.42, _float_desc("Separación longitudinal en m", 0.25, 1.5))
-        self.declare_parameter("cantidad", 5, _int_desc("Cantidad máxima de líneas", 1, 15))
+        self.declare_parameter("separacion_m", 0.44, _float_desc("Separación longitudinal en m", 0.25, 1.5))
+        self.declare_parameter("cantidad", 6, _int_desc("Cantidad máxima de líneas", 1, 15))
         self.declare_parameter("start_dist_m", 0.28, _float_desc("Distancia mínima inicial en m", 0.15, 1.5))
-        self.declare_parameter("max_range_m", 3.20, _float_desc("Profundidad máxima de visualización en m", 1.2, 6.0))
+        self.declare_parameter("max_range_m", 4.20, _float_desc("Profundidad máxima de visualización en m", 1.2, 6.0))
         self.declare_parameter("adaptive_sizing", True)
 
         self.declare_parameter("mask_timeout_ms", 1200.0, _float_desc("Vigencia máxima de percepción en ms", 250.0, 10000.0))
@@ -255,7 +256,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.4 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.5 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -696,6 +697,29 @@ class AndaV02Node(Node):
                     self._last_plan_yaw_deg = snap.yaw_deg
                     self._needs_plan_update = False
 
+                def _row_visible(center_xy: np.ndarray, tangent_xy: np.ndarray, hl: float, hr: float) -> bool:
+                    pts_g = np.array(
+                        [
+                            center_xy - hl * tangent_xy,
+                            center_xy,
+                            center_xy + hr * tangent_xy,
+                        ],
+                        dtype=np.float64,
+                    )
+                    uv, ok_uv = project_ground_points_to_px(pts_g, snap.H_g2n, K, D, z_near=self.z_near_m)
+                    if not np.any(ok_uv):
+                        return False
+                    u_v = uv[ok_uv, 0]
+                    v_v = uv[ok_uv, 1]
+                    return bool(
+                        np.any(
+                            (u_v >= -0.08 * w)
+                            & (u_v <= 1.08 * w)
+                            & (v_v >= -0.05 * h)
+                            & (v_v <= 1.02 * h)
+                        )
+                    )
+
                 t_plan0 = time.perf_counter()
                 lines = self.planner.update(
                     snap.cam_xy,
@@ -705,6 +729,7 @@ class AndaV02Node(Node):
                     structure_update=do_structure,
                     cam_height_m=getattr(snap, "cam_height_m", None),
                     ref_camera_height_m=self.tracker.calibration.camera_height_m,
+                    row_visible_fn=_row_visible,
                 )
                 self._last_planner_ms = (time.perf_counter() - t_plan0) * 1000.0
 
@@ -845,11 +870,11 @@ class AndaV02Node(Node):
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.4 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.5 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.4 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.5 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -886,7 +911,7 @@ class AndaV02Node(Node):
         )
 
         payload = {
-            "version": "0.2.4",
+            "version": "0.2.5",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",

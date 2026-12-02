@@ -269,15 +269,33 @@ def estimate_initial_pitch_deg(
         if area >= min_area and bottom >= h // 2 and height_bb >= int(0.15 * h):
             chosen_mask |= (labels == lbl)
 
+    bot_ctr_floor = float(
+        np.mean(floor_u8[int(0.84 * h) :, int(0.35 * w) : int(0.65 * w)])
+    ) if (h >= 16 and w >= 16) else 1.0
+    portrait_feet_view = (h > w) and (
+        (bot_ctr_floor < 0.60 and bool(np.any(floor_u8[int(0.75 * h) :, :])))
+        or (len(np.flatnonzero(np.any(chosen_mask, axis=1))) >= max(10, int(0.15 * h)) and float(np.percentile(np.flatnonzero(np.any(chosen_mask, axis=1)), 4.0)) <= 0.30 * float(h))
+    )
+
     ys = np.flatnonzero(np.any(chosen_mask, axis=1))
     if len(ys) < max(10, int(0.15 * h)):
+        if portrait_feet_view:
+            return float(max(44.0, default_pitch_deg))
         return float(default_pitch_deg)
 
     v_top = float(np.percentile(ys, 4.0))
+    v_bot = float(np.percentile(ys, 96.0))
     K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
     fy = max(50.0, float(K_arr[1, 1]))
     cy = float(K_arr[1, 2])
     horizon_angle_deg = math.degrees(math.atan2(cy - v_top, fy))
+    if portrait_feet_view and v_bot >= 0.75 * float(h):
+        if v_top <= 0.30 * float(h):
+            # En cámara vertical mirando hacia los pies, el borde superior del suelo suele ser pared/mueble cercano (~3-4 m)
+            offset_deg = 12.0 + 6.0 * max(0.0, 1.0 - v_top / (0.30 * float(h)))
+            return float(np.clip(horizon_angle_deg + offset_deg, 38.0, 54.0))
+        # Si muebles cercanos ocultan el suelo superior pero el suelo llega hasta los pies, v_top no es horizonte
+        return float(max(44.0, default_pitch_deg))
     offset_deg = 4.5 if v_top <= 0.06 * float(h) else 7.5
     pitch_est = float(np.clip(horizon_angle_deg + offset_deg, 8.0, 34.0))
     return pitch_est

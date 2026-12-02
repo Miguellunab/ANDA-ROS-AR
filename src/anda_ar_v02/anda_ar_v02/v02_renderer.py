@@ -293,16 +293,16 @@ def render_v02_augmented_frame(
         espejo_tag = " | ESPEJO: ON" if mirror else ""
         detail = status_detail or status_code
         if status_code == "active":
-            title = f"ANDA V0.2.4: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
+            title = f"ANDA V0.2.5: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
             title_color = (90, 240, 90)
         elif status_code in ("waiting_perception", "init"):
-            title = f"ANDA V0.2.4: INICIALIZANDO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.5: INICIALIZANDO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         elif status_code == "no_safe_floor":
-            title = f"ANDA V0.2.4: SIN SUELO SEGURO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.5: SIN SUELO SEGURO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         else:
-            title = f"ANDA V0.2.4: OCULTO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.5: OCULTO ({detail}){espejo_tag}"
             title_color = (80, 90, 255)
 
         if tracking_snap is not None and tracking_snap.valid:

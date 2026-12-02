@@ -587,3 +587,97 @@ def test_initial_transversal_orientation_and_glance_stability():
     for ln in lines_1:
         if ln.line_id in centers_0:
             assert np.allclose(ln.center_xy, centers_0[ln.line_id], atol=0.04)
+
+
+def test_open_space_drift_feet_clearance_and_frustum_quota():
+    # 1. Espacio abierto sin límites laterales y deriva lateral > 0.6 m (sin falso is_jump)
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    open_area = (gx >= -2.5) & (gx <= 2.5) & (gy >= -0.2) & (gy <= 5.5)
+    mem.floor_score[open_area] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, max_lines=6))
+    l0 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.0, structure_update=True)
+    assert len(l0) >= 4
+    # Desplazamiento lateral amplio en espacio abierto continuo (> 0.65 m)
+    l1 = planner.update(np.array([0.75, 0.40]), np.array([0.0, 1.0]), mem, now_s=1.3, structure_update=True)
+    assert len(l1) >= 4
+    assert abs(float(l1[0].center_xy[0]) - 0.75) < 0.45
+
+    # 2. Zona inmediata de pies bloqueada (0.20..0.48 m) no debe impedir líneas delanteras
+    mem_feet = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx_f = mem_feet._grid_xy[..., 0]
+    gy_f = mem_feet._grid_xy[..., 1]
+    mem_feet.floor_score[(gx_f >= -1.5) & (gx_f <= 1.5) & (gy_f >= 0.50) & (gy_f <= 4.5)] = 0.95
+    mem_feet.blocked_score[(gx_f >= -0.25) & (gx_f <= 0.25) & (gy_f >= 0.15) & (gy_f <= 0.48)] = 0.95
+    p_feet = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, max_lines=6))
+    l_feet = p_feet.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_feet, now_s=1.0, structure_update=True)
+    assert len(l_feet) >= 4
+
+    # 3. Cuota max_lines respetando visibilidad en frustum (filas fuera de vista no consumen max_lines)
+    l_vis = p_feet.update(
+        np.array([0.0, 0.0]),
+        np.array([0.0, 1.0]),
+        mem_feet,
+        now_s=1.2,
+        structure_update=True,
+        row_visible_fn=lambda c_xy, _t, _hl, _hr: float(c_xy[1]) >= 2.1,
+    )
+    assert len(l_vis) >= 3
+    assert all(float(ln.center_xy[1]) >= 2.1 for ln in l_vis)
+
+
+def test_portrait_pitch_and_tracker_se3_rescue():
+    K_port = np.array([[490.0, 0.0, 179.5], [0.0, 490.0, 319.5], [0.0, 0.0, 1.0]], dtype=np.float64)
+    D_zero = np.zeros(5, dtype=np.float64)
+    mask_port = np.full((640, 360), CLASS_WALL, dtype=np.uint8)
+    mask_port[40:630, 20:340] = CLASS_FLOOR
+    p_est = estimate_initial_pitch_deg(mask_port, K_port, default_pitch_deg=30.0)
+    assert 40.0 <= p_est <= 54.0
+
+    # Vertical mirando al frente (sin pies abajo, horizonte en mitad del frame) no debe forzar 44°
+    mask_port_fwd = np.full((640, 360), CLASS_WALL, dtype=np.uint8)
+    mask_port_fwd[360:, :] = CLASS_FLOOR
+    p_fwd = estimate_initial_pitch_deg(mask_port_fwd, K_port, default_pitch_deg=30.0)
+    assert 8.0 <= p_fwd <= 20.0
+
+    # El rescate SE(3) debe corregir cizalla moderada en _estimate_and_validate_homography
+    H_true, _ = _pose_homography(np.array([0.0, 0.0, 1.25]), yaw_deg=0.0, pitch_deg=46.0)
+    g_pts = np.array([[-0.3, 0.8], [0.3, 0.8], [-0.4, 1.6], [0.4, 1.6], [-0.2, 2.4], [0.2, 2.4], [0.0, 1.2], [0.0, 2.0]], dtype=np.float64)
+    uv_pts, ok = project_ground_points_to_px(g_pts, H_true, K_port, D_zero)
+    assert np.all(ok)
+    tracker = FloorTracker(calibration=InitialCalibration(1.25, 46.0, 0.0), min_inliers=8)
+    ok_h, reason, H_out, H_inv, _, err = tracker._estimate_and_validate_homography(
+        g_pts, uv_pts, K_port, D_zero, min_inliers_req=8, H_prev=H_true,
+    )
+    assert ok_h and H_out is not None and H_inv is not None
+    assert err < 2.0
+
+
+def test_turn_realigns_after_empty_candidate_tick():
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    # Suelo inicial hacia +Y
+    mem.floor_score[(gx >= -1.0) & (gx <= 1.0) & (gy >= 0.0) & (gy <= 3.5)] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    l0 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.0, structure_update=True)
+    assert len(l0) >= 2
+    traj_0 = planner.active_trajectory_id
+
+    # Giro de 45° hacia +X donde aún no se observó suelo -> cand_rows vacío, conserva trayecto previo mientras tenga filas
+    fwd_45 = np.array([math.sin(math.radians(45.0)), math.cos(math.radians(45.0))])
+    planner.update(np.array([0.0, 0.0]), fwd_45, mem, now_s=1.05, structure_update=True)
+    planner.update(np.array([0.0, 0.0]), fwd_45, mem, now_s=1.18, structure_update=True)
+
+    # Ahora aparece el suelo en la nueva dirección (+45°) -> el siguiente tick debe realinear la trayectoria aunque heading_changed ya sea False
+    proj_45 = gx * fwd_45[0] + gy * fwd_45[1]
+    lat_45 = gx * fwd_45[1] - gy * fwd_45[0]
+    mem.floor_score[(proj_45 >= 0.3) & (proj_45 <= 4.0) & (np.abs(lat_45) <= 1.2)] = 0.95
+
+    l_after = planner.update(np.array([0.0, 0.0]), fwd_45, mem, now_s=1.25, structure_update=True)
+    assert planner.active_trajectory_id != traj_0
+    assert len(l_after) >= 3
+    assert abs(float(np.dot(l_after[0].normal_xy, fwd_45))) > 0.99

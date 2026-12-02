@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import math
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -22,24 +22,25 @@ class PlannerConfig:
     target_thickness_cm: float = 3.5
     min_thickness_cm: float = 2.5
     max_thickness_cm: float = 4.5
-    spacing_m: float = 0.42
-    max_lines: int = 5
+    spacing_m: float = 0.44
+    max_lines: int = 6
     start_dist_m: float = 0.28
-    max_range_m: float = 3.20
-    max_start_gap_m: float = 2.60
-    corridor_max_start_offset_m: float = 0.45
-    corridor_switch_confirm_s: float = 0.60
-    max_lateral_step_m: float = 0.06
+    max_range_m: float = 4.20
+    max_start_gap_m: float = 3.60
+    near_body_clearance_m: float = 0.90
+    corridor_max_start_offset_m: float = 0.55
+    corridor_switch_confirm_s: float = 0.35
+    max_lateral_step_m: float = 0.08
     safety_margin_m: float = 0.06
     unknown_margin_m: float = 0.03
     longitudinal_margin_m: float = 0.04
-    heading_deadzone_deg: float = 18.0
-    heading_confirm_ms: float = 280.0
-    fast_turn_deg: float = 36.0
-    fast_turn_confirm_ms: float = 130.0
-    fade_in_ms: float = 90.0
-    fade_out_ms: float = 160.0
-    row_grace_s: float = 0.22
+    heading_deadzone_deg: float = 15.0
+    heading_confirm_ms: float = 160.0
+    fast_turn_deg: float = 24.0
+    fast_turn_confirm_ms: float = 80.0
+    fade_in_ms: float = 80.0
+    fade_out_ms: float = 140.0
+    row_grace_s: float = 0.24
     adaptive_sizing: bool = True
 
 
@@ -186,10 +187,10 @@ class AdaptiveLinePlanner:
         t0, p0 = self._pose_history[0]
         disp = xy - p0
         dist = float(np.linalg.norm(disp))
-        if (now - t0) >= 0.25 and dist >= 0.25:
+        if (now - t0) >= 0.25 and dist >= 0.20:
             disp_dir = disp / dist
-            if abs(_signed_angle_deg(raw, disp_dir)) <= 35.0:
-                return _normalize_2d(0.55 * disp_dir + 0.45 * raw)
+            if abs(_signed_angle_deg(raw, disp_dir)) <= 42.0:
+                return _normalize_2d(0.50 * disp_dir + 0.50 * raw)
         return raw
 
     def _update_heading(self, cam_fwd_xy: np.ndarray, now_s: float) -> Tuple[np.ndarray, bool]:
@@ -316,7 +317,7 @@ class AdaptiveLinePlanner:
         s_cam, u_cam = traj.world_to_local(cam_xy)
         ds = 0.15
         du = 0.05
-        half_lat = 1.50
+        half_lat = 2.00
         s_start = s_cam + max(0.20, cfg.start_dist_m - 0.06)
         s_values = np.arange(s_start, s_cam + cfg.max_range_m + 0.5 * ds, ds, dtype=np.float64)
         u_values = np.arange(u_cam - half_lat, u_cam + half_lat + 0.5 * du, du, dtype=np.float64)
@@ -330,7 +331,7 @@ class AdaptiveLinePlanner:
         half_min = 0.5 * cfg.min_length_m
 
         if traj.corridor_u_ref is not None and abs(float(traj.corridor_u_ref) - u_cam) <= 0.55:
-            u_target = 0.60 * float(traj.corridor_u_ref) + 0.40 * u_cam
+            u_target = 0.45 * float(traj.corridor_u_ref) + 0.55 * u_cam
         else:
             u_target = u_cam
 
@@ -369,7 +370,7 @@ class AdaptiveLinePlanner:
 
             s_m = float(s_values[r])
             if prev_span is None:
-                # Antes de iniciar: mantener preferencia por el corredor previo y limitar desplazamiento lateral
+                # Antes de iniciar: en espacio abierto permitir centrarse directamente; tras barrera real exigir confirmación
                 near_axis = [
                     iv for iv in intervals
                     if iv[0] - cfg.corridor_max_start_offset_m <= u_target <= iv[1] + cfg.corridor_max_start_offset_m
@@ -402,7 +403,8 @@ class AdaptiveLinePlanner:
                         u_hi_b = max(float(traj.corridor_u_ref), u_c)
                         between = (u_values >= u_lo_b) & (u_values <= u_hi_b)
                         has_barrier = bool(np.any(between) and np.any(~safe_row[between]))
-                        is_jump = (lat_shift > 0.42) or ((not overlaps_prev) and has_barrier and lat_shift > 0.20)
+                        # Solo considerar salto cuando una barrera real separa dos corredores sin solape
+                        is_jump = (not overlaps_prev) and has_barrier and (lat_shift > 0.20)
 
                     if is_jump:
                         dist_cam_to_best = max(0.0, best_iv[0] - u_cam, u_cam - best_iv[1])
@@ -417,7 +419,8 @@ class AdaptiveLinePlanner:
                         if not confirmed:
                             if dist_cam_to_best <= 0.38 and pending_jump is None:
                                 pending_jump = (u_c, dist_cam_to_best)
-                            if (np.any(center_mask) and float(np.mean(blk_row[center_mask])) >= 0.65) or (s_m - s_cam) > cfg.max_start_gap_m:
+                            past_feet = (s_m - s_cam) >= cfg.near_body_clearance_m
+                            if (past_feet and np.any(center_mask) and float(np.mean(blk_row[center_mask])) >= 0.65) or (s_m - s_cam) > cfg.max_start_gap_m:
                                 break
                             continue
 
@@ -425,7 +428,9 @@ class AdaptiveLinePlanner:
                     path.append((r, s_m, best_iv[0], best_iv[1], u_c))
                     missed_after_start = 0
                 else:
-                    if (np.any(center_mask) and float(np.mean(blk_row[center_mask])) >= 0.65) or (s_m - s_cam) > cfg.max_start_gap_m:
+                    # En la zona inmediata de los propios pies (< near_body_clearance_m), no abortar la búsqueda frontal
+                    past_feet = (s_m - s_cam) >= cfg.near_body_clearance_m
+                    if (past_feet and np.any(center_mask) and float(np.mean(blk_row[center_mask])) >= 0.65) or (s_m - s_cam) > cfg.max_start_gap_m:
                         break
                     continue
             else:
@@ -451,11 +456,11 @@ class AdaptiveLinePlanner:
                         best_iv = (u_l, u_r, cand_c)
 
                 if best_iv is None:
-                    # Tolerar como máximo 1 fila de hueco sin bloqueo directo; si hay bloqueo, detener.
+                    # Tolerar hasta 2 filas de hueco desconocido sin bloqueo directo; si hay bloqueo, detener.
                     c_col = int(np.argmin(np.abs(u_values - p_c)))
                     lo_c = max(0, c_col - 2)
                     hi_c = min(n_cols, c_col + 3)
-                    if np.any(blk_row[lo_c:hi_c]) or missed_after_start >= 1:
+                    if np.any(blk_row[lo_c:hi_c]) or missed_after_start >= 2:
                         break
                     missed_after_start += 1
                     continue
@@ -513,6 +518,7 @@ class AdaptiveLinePlanner:
         now_s: float,
         reuse_existing: bool = True,
         crossfade_init: bool = False,
+        row_visible_fn: Optional[Callable[[np.ndarray, np.ndarray, float, float], bool]] = None,
     ) -> Dict[int, AnchoredLine]:
         """Calcula las líneas ancladas sobre las filas de fase fija del trayecto dentro del corredor."""
         cfg = self.config
@@ -546,12 +552,12 @@ class AdaptiveLinePlanner:
                 continue
             _, corr_l, corr_r, corr_c = corridor[near_idx]
 
-            base_center = traj.local_to_world(s_k, 0.0)
-            segments = memory.scan_lateral_band(
+            base_center = traj.local_to_world(s_k, corr_c)
+            rel_segments = memory.scan_lateral_band(
                 base_center,
                 traj.tangent_xy,
                 traj.heading_xy,
-                search_half_m=1.50,
+                search_half_m=1.80,
                 half_thick_m=half_thick_probe,
                 lateral_margin_m=cfg.safety_margin_m,
                 unknown_margin_m=cfg.unknown_margin_m,
@@ -559,7 +565,9 @@ class AdaptiveLinePlanner:
             )
             best_iv: Optional[Tuple[float, float]] = None
             best_overlap = 0.0
-            for seg_l, seg_r in segments:
+            for rel_l, rel_r in rel_segments:
+                seg_l = corr_c + rel_l
+                seg_r = corr_c + rel_r
                 ov_l = max(seg_l, corr_l - 0.08)
                 ov_r = min(seg_r, corr_r + 0.08)
                 if ov_r - ov_l >= cfg.min_length_m and (ov_r - ov_l) > best_overlap:
@@ -571,21 +579,22 @@ class AdaptiveLinePlanner:
 
             seg_l, seg_r = best_iv
             existing = traj.lines_by_row.get(row_idx) if reuse_existing else None
-            if existing is not None:
-                _, prev_u = traj.world_to_local(existing.center_xy)
-                pref_u = 0.65 * prev_u + 0.35 * corr_c
-            else:
-                pref_u = corr_c
+            pref_u = corr_c
 
             fit = self._fit_span_from_segment(seg_l, seg_r, prefer_center=pref_u)
             if fit is None:
                 continue
             c_off, new_hl, new_hr, new_thick = fit
 
+            if row_visible_fn is not None:
+                cand_center_w = traj.local_to_world(s_k, c_off)
+                if not row_visible_fn(cand_center_w, traj.tangent_xy, new_hl, new_hr):
+                    continue
+
             if existing is not None:
                 _, prev_u = traj.world_to_local(existing.center_xy)
-                # Suavizar desplazamiento lateral solo dentro de los límites seguros actuales
-                cand_u = 0.65 * prev_u + 0.35 * c_off
+                # Suavizar desplazamiento lateral en una sola etapa dentro de los límites seguros actuales
+                cand_u = 0.55 * prev_u + 0.45 * c_off
                 cand_hl = new_hl if new_hl < existing.half_left_m else (0.65 * existing.half_left_m + 0.35 * new_hl)
                 cand_hr = new_hr if new_hr < existing.half_right_m else (0.65 * existing.half_right_m + 0.35 * new_hr)
                 cand_hl = min(cand_hl, max(0.0, cand_u - seg_l))
@@ -657,6 +666,7 @@ class AdaptiveLinePlanner:
         cam_xy: np.ndarray,
         memory: FloorMemoryGrid,
         now_s: float,
+        row_visible_fn: Optional[Callable[[np.ndarray, np.ndarray, float, float], bool]] = None,
     ) -> None:
         """Mantiene temporalmente filas activas no bloqueadas para evitar parpadeo ante ruido de máscara."""
         cfg = self.config
@@ -683,7 +693,10 @@ class AdaptiveLinePlanner:
                 ln.progress = 0.0
                 ln.opacity = 0.0
                 continue
-            if within_range and within_grace and len(new_rows) < cfg.max_lines:
+            is_visible = True
+            if row_visible_fn is not None:
+                is_visible = row_visible_fn(ln.center_xy, ln.tangent_xy, ln.half_left_m, ln.half_right_m)
+            if is_visible and within_range and within_grace and len(new_rows) < cfg.max_lines:
                 new_rows[r] = ln
                 continue
             dropped.append(ln)
@@ -708,6 +721,7 @@ class AdaptiveLinePlanner:
         structure_update: bool = True,
         cam_height_m: Optional[float] = None,
         ref_camera_height_m: Optional[float] = None,
+        row_visible_fn: Optional[Callable[[np.ndarray, np.ndarray, float, float], bool]] = None,
     ) -> List[AnchoredLine]:
         """Actualiza opacidades y, cuando procede, adapta/genera el corredor sobre el trayecto."""
         dt_s = 0.033 if self._last_update_s is None else max(0.0, min(0.25, float(now_s) - self._last_update_s))
@@ -720,8 +734,12 @@ class AdaptiveLinePlanner:
         est_fwd = self._estimate_walking_heading(cam_xy, cam_fwd_xy, now_s)
         heading, heading_changed = self._update_heading(est_fwd, now_s)
         tangent = np.array([heading[1], -heading[0]], dtype=np.float64)
+        traj_misaligned = (
+            self._active_traj is not None
+            and abs(_signed_angle_deg(self._active_traj.heading_xy, heading)) > self.config.heading_deadzone_deg
+        )
 
-        if self._active_traj is None or heading_changed:
+        if self._active_traj is None or heading_changed or traj_misaligned:
             eff_spacing = self.config.spacing_m
             if (
                 cam_height_m is not None
@@ -747,22 +765,31 @@ class AdaptiveLinePlanner:
                 now_s,
                 reuse_existing=False,
                 crossfade_init=has_active_lines,
+                row_visible_fn=row_visible_fn,
             )
             if self._active_traj is None:
                 self._next_traj_id += 1
                 cand_traj.lines_by_row = cand_rows
                 self._active_traj = cand_traj
-            elif cand_rows or abs(_signed_angle_deg(self._active_traj.heading_xy, heading)) > 65.0:
+            elif (
+                cand_rows
+                or abs(_signed_angle_deg(self._active_traj.heading_xy, heading)) > 65.0
+                or not self._active_traj.lines_by_row
+            ):
                 self._next_traj_id += 1
                 self._retire_lines(list(self._active_traj.lines_by_row.values()), fast=False)
                 cand_traj.lines_by_row = cand_rows
                 self._active_traj = cand_traj
             else:
-                new_rows = self._plan_trajectory_rows(self._active_traj, cam_xy, memory, now_s, reuse_existing=True)
-                self._merge_with_grace(self._active_traj, new_rows, cam_xy, memory, now_s)
+                new_rows = self._plan_trajectory_rows(
+                    self._active_traj, cam_xy, memory, now_s, reuse_existing=True, row_visible_fn=row_visible_fn,
+                )
+                self._merge_with_grace(self._active_traj, new_rows, cam_xy, memory, now_s, row_visible_fn=row_visible_fn)
         else:
-            new_rows = self._plan_trajectory_rows(self._active_traj, cam_xy, memory, now_s, reuse_existing=True)
-            self._merge_with_grace(self._active_traj, new_rows, cam_xy, memory, now_s)
+            new_rows = self._plan_trajectory_rows(
+                self._active_traj, cam_xy, memory, now_s, reuse_existing=True, row_visible_fn=row_visible_fn,
+            )
+            self._merge_with_grace(self._active_traj, new_rows, cam_xy, memory, now_s, row_visible_fn=row_visible_fn)
 
         self._step_opacities(dt_s)
         return self._collect_lines()

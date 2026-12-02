@@ -362,6 +362,17 @@ class TestPerceptionTaxonomyAndSegmenter(unittest.TestCase):
         self.assertEqual(int(mask[3, 2]), CLASS_FLOOR)
         self.assertEqual(int(mask[3, 3]), CLASS_UNKNOWN)
 
+    def test_dynamic_model_adapts_portrait_input_size(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        seg_int8 = repo_root / "models" / "segformer-b0-ade20k-int8.onnx"
+        if not seg_int8.is_file():
+            self.skipTest("Modelo segformer-b0-ade20k-int8.onnx no encontrado.")
+        segmenter = OnnxSemanticSegmenter(model_path=seg_int8, input_width=256, input_height=192, intra_op_threads=2)
+        portrait_rgb = np.full((640, 360, 3), 180, dtype=np.uint8)
+        res = segmenter.segment(portrait_rgb)
+        self.assertEqual(res.mask.shape, (640, 360))
+        self.assertEqual((res.input_width, res.input_height), (192, 256))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -134,8 +134,13 @@ def probs_to_mask(
     """Reescala probabilidades [5, h, w] a (w, h) y aplica umbrales y vetos de seguridad de suelo."""
     target_w, target_h = int(target_size_wh[0]), int(target_size_wh[1])
     hwc = np.transpose(probs_5, (1, 2, 0))
-    prob_w = min(target_w, int(max_prob_size[0]))
-    prob_h = min(target_h, int(max_prob_size[1]))
+    max_pw, max_ph = int(max_prob_size[0]), int(max_prob_size[1])
+    if target_h > target_w and max_pw > max_ph:
+        max_pw, max_ph = max_ph, max_pw
+    elif target_w > target_h and max_ph > max_pw:
+        max_pw, max_ph = max_ph, max_pw
+    prob_w = min(target_w, max_pw)
+    prob_h = min(target_h, max_ph)
 
     if (hwc.shape[1], hwc.shape[0]) != (prob_w, prob_h):
         hwc = cv2.resize(hwc, (prob_w, prob_h), interpolation=cv2.INTER_LINEAR)
@@ -390,12 +395,22 @@ class OnnxSemanticSegmenter:
     def reset_temporal_state(self) -> None:
         self._ema_probs = None
 
-    def preprocess(self, frame_rgb: np.ndarray) -> np.ndarray:
+    def _effective_input_size(self, orig_w: int, orig_h: int) -> Tuple[int, int]:
+        """Adapta orientación de entrada cuando el modelo es dinámico y la imagen es vertical."""
+        if self.spec.dynamic_input:
+            if orig_h > orig_w and self.input_width > self.input_height:
+                return self.input_height, self.input_width
+            if orig_w > orig_h and self.input_height > self.input_width:
+                return self.input_height, self.input_width
+        return self.input_width, self.input_height
+
+    def preprocess(self, frame_rgb: np.ndarray, target_size_wh: Optional[Tuple[int, int]] = None) -> np.ndarray:
         """Preprocesa imagen RGB uint8 según la configuración de la arquitectura a NCHW float32."""
-        if (frame_rgb.shape[1], frame_rgb.shape[0]) != (self.input_width, self.input_height):
+        eff_w, eff_h = target_size_wh or self._effective_input_size(frame_rgb.shape[1], frame_rgb.shape[0])
+        if (frame_rgb.shape[1], frame_rgb.shape[0]) != (eff_w, eff_h):
             resized = cv2.resize(
                 frame_rgb,
-                (self.input_width, self.input_height),
+                (eff_w, eff_h),
                 interpolation=self._interp_flag,
             )
         else:
@@ -434,8 +449,10 @@ class OnnxSemanticSegmenter:
             else float(temporal_alpha)
         )
 
+        orig_h, orig_w = frame_rgb.shape[:2]
+        eff_w, eff_h = self._effective_input_size(orig_w, orig_h)
         t0 = time.perf_counter()
-        tensor = self.preprocess(frame_rgb)
+        tensor = self.preprocess(frame_rgb, target_size_wh=(eff_w, eff_h))
         t1 = time.perf_counter()
 
         logits = self.session.run([self.output_name], {self.input_name: tensor})[0]
@@ -452,7 +469,6 @@ class OnnxSemanticSegmenter:
         else:
             self._ema_probs = None
 
-        orig_h, orig_w = frame_rgb.shape[:2]
         frame_luma_u8 = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2GRAY) if frame_rgb.ndim == 3 else frame_rgb
         mask, mean_conf = probs_to_mask(
             probs_5,
@@ -482,8 +498,8 @@ class OnnxSemanticSegmenter:
             model_id=self.spec.model_id,
             architecture=self.spec.architecture,
             precision=self.spec.precision,
-            input_width=self.input_width,
-            input_height=self.input_height,
+            input_width=eff_w,
+            input_height=eff_h,
         )
 
 

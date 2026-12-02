@@ -14,8 +14,8 @@ TRACKER = {
 V02 = {
     "camera_height_m": 1.20, "camera_pitch_deg": 30.0, "camera_roll_deg": 0.0,
     "auto_pitch_estimation": True,
-    "longitud_m": 0.72, "grosor_cm": 3.5, "separacion_m": 0.42, "cantidad": 5,
-    "start_dist_m": 0.28, "max_range_m": 3.20,
+    "longitud_m": 0.72, "grosor_cm": 3.5, "separacion_m": 0.44, "cantidad": 6,
+    "start_dist_m": 0.28, "max_range_m": 4.20,
     "adaptive_sizing": True, "mask_timeout_ms": 1200.0, "min_floor_ratio": 0.06,
     "floor_erode_px": 4, "obstacle_dilate_px": 4, "unknown_dilate_px": 2,
     "strict_mask_clip": True, "subdivide_edges": 4, "cell_ttl_s": 8.0, "debug_fps": 8.0,
