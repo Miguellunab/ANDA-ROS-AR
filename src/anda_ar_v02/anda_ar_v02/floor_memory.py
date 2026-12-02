@@ -15,6 +15,7 @@ from anda_ar_perception.taxonomy import (
     CLASS_UNKNOWN,
     CLASS_WALL,
 )
+from anda_ar_lines.proyeccion_ar import compute_frustum_tangents
 from anda_ar_v02.ground_geometry import _has_distortion, estimate_camera_ground_pose
 
 CELL_UNKNOWN = 0
@@ -176,6 +177,11 @@ class FloorMemoryGrid:
         range_3d = np.sqrt(dx * dx + dy * dy + cam_h * cam_h)
         sin_min = math.sin(math.radians(max(1.0, float(min_grazing_deg))))
 
+        K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
+        eff_frustum = frustum_bounds
+        if eff_frustum is None:
+            eff_frustum = compute_frustum_tangents(K_arr, D, w_img, h_img)
+
         H_arr = np.asarray(H_g2n_seg, dtype=np.float64)
         pts_cam = sub_xy @ H_arr[:, :2].T + H_arr[:, 2]
         cand = (
@@ -183,8 +189,8 @@ class FloorMemoryGrid:
             & (range_3d <= r_max)
             & ((cam_h / np.maximum(range_3d, 1e-6)) >= sin_min)
         )
-        if frustum_bounds is not None and np.any(cand):
-            x_min, x_max, y_min, y_max = frustum_bounds
+        if eff_frustum is not None and np.any(cand):
+            x_min, x_max, y_min, y_max = eff_frustum
             z_safe = np.where(pts_cam[:, 2] > 0.15, pts_cam[:, 2], 1.0)
             xn = pts_cam[:, 0] / z_safe
             yn = pts_cam[:, 1] / z_safe
@@ -194,7 +200,6 @@ class FloorMemoryGrid:
         if len(cand_idx) == 0:
             return 0
 
-        K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
         cand_cam = pts_cam[cand_idx]
         if _has_distortion(D):
             D_arr = np.asarray(D, dtype=np.float64).reshape(-1)
@@ -364,8 +369,8 @@ class FloorMemoryGrid:
             + offsets_n[None, :, None] * n[None, None, :]
         )
         states = self.classify_cells_xy(pts.reshape(-1, 2)).reshape(len(ss), len(offsets_n))
-        safe_row = np.all(states == CELL_SAFE_FLOOR, axis=1)
         blk_row = np.any(states == CELL_BLOCKED, axis=1)
+        safe_row = (states[:, 1] == CELL_SAFE_FLOOR) & (~blk_row)
 
         segments: List[Tuple[float, float]] = []
         n_samples = len(ss)
@@ -392,8 +397,8 @@ class FloorMemoryGrid:
             else:
                 margin_r = float(unknown_margin_m)
 
-            s_left = float(ss[idx]) + margin_l
-            s_right = float(ss[end]) - margin_r
+            s_left = float(ss[idx]) - 0.5 * step + margin_l
+            s_right = float(ss[end]) + 0.5 * step - margin_r
             if s_right > s_left:
                 segments.append((s_left, s_right))
             idx = end + 1

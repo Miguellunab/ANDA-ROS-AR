@@ -151,12 +151,17 @@ def render_v02_augmented_frame(
     free_area_m2: float = 0.0,
     visible_boxes: Optional[list[Tuple[int, int, int, int]]] = None,
     visible_geometry: Optional[list[dict]] = None,
+    discard_stats: Optional[Dict[str, int]] = None,
 ) -> Tuple[np.ndarray, int]:
     """Dibuja las líneas ancladas recortadas estrictamente al suelo seguro y aplica HUD."""
     canvas = bgr.copy()
     h, w = canvas.shape[:2]
     visible_count = 0
     base_alpha = float(np.clip(opacity, 0.0, 1.0))
+    if discard_stats is not None:
+        discard_stats["discarded_frustum"] = 0
+        discard_stats["discarded_mask_clip"] = 0
+        discard_stats["discarded_small_area"] = 0
 
     can_project = (
         tracking_valid
@@ -174,7 +179,7 @@ def render_v02_augmented_frame(
             if safe_render_mask.dtype == np.uint8
             else (safe_render_mask.astype(np.uint8) * 255)
         )
-        border_bgr = tuple(max(0, int(c * 0.65)) for c in color_bgr)
+        border_bgr = tuple(max(0, int(c * 0.60)) for c in color_bgr)
         limit = 16384
 
         for line in lines:
@@ -192,6 +197,8 @@ def render_v02_augmented_frame(
                 frustum_bounds=frustum_bounds,
             )
             if poly is None or len(poly) < 3:
+                if discard_stats is not None:
+                    discard_stats["discarded_frustum"] += 1
                 continue
 
             pts = np.clip(np.round(poly), -limit, limit).astype(np.int32).reshape(-1, 1, 2)
@@ -202,6 +209,8 @@ def render_v02_augmented_frame(
             x1 = min(w, int(np.max(xs)) + 2)
             y1 = min(h, int(np.max(ys)) + 2)
             if x1 <= x0 or y1 <= y0:
+                if discard_stats is not None:
+                    discard_stats["discarded_frustum"] += 1
                 continue
 
             local_pts = pts.copy()
@@ -211,12 +220,37 @@ def render_v02_augmented_frame(
             roi_mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
             cv2.fillPoly(roi_mask, [local_pts], 255)
             raw_px = cv2.countNonZero(roi_mask)
-            if raw_px < 20:
+            if raw_px < 18:
+                if discard_stats is not None:
+                    discard_stats["discarded_small_area"] += 1
                 continue
 
             roi_mask &= safe_u8[y0:y1, x0:x1]
             clipped_px = cv2.countNonZero(roi_mask)
-            if clipped_px < 35 or clipped_px < int(0.28 * raw_px):
+            if clipped_px == 0:
+                if discard_stats is not None:
+                    discard_stats["discarded_mask_clip"] += 1
+                continue
+
+            # Anti-astillas: conservar únicamente la componente conectada más grande tras el recorte
+            n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(roi_mask, connectivity=8)
+            if n_lbl > 2:
+                best_lbl = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+                roi_mask = np.where(labels == best_lbl, np.uint8(255), np.uint8(0))
+                clipped_px = int(stats[best_lbl, cv2.CC_STAT_AREA])
+                comp_h = int(stats[best_lbl, cv2.CC_STAT_HEIGHT])
+            elif n_lbl == 2:
+                comp_h = int(stats[1, cv2.CC_STAT_HEIGHT])
+            else:
+                comp_h = 0
+
+            if clipped_px < 24 or comp_h < 2:
+                if discard_stats is not None:
+                    discard_stats["discarded_small_area"] += 1
+                continue
+            if clipped_px < int(0.40 * raw_px):
+                if discard_stats is not None:
+                    discard_stats["discarded_mask_clip"] += 1
                 continue
 
             visible_count += 1
@@ -259,16 +293,16 @@ def render_v02_augmented_frame(
         espejo_tag = " | ESPEJO: ON" if mirror else ""
         detail = status_detail or status_code
         if status_code == "active":
-            title = f"ANDA V0.2.2: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
+            title = f"ANDA V0.2.3: ACTIVO ({visible_count}/{len(lines)} visibles){espejo_tag}"
             title_color = (90, 240, 90)
         elif status_code in ("waiting_perception", "init"):
-            title = f"ANDA V0.2.2: INICIALIZANDO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.3: INICIALIZANDO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         elif status_code == "no_safe_floor":
-            title = f"ANDA V0.2.2: SIN SUELO SEGURO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.3: SIN SUELO SEGURO ({detail}){espejo_tag}"
             title_color = (60, 210, 250)
         else:
-            title = f"ANDA V0.2.2: OCULTO ({detail}){espejo_tag}"
+            title = f"ANDA V0.2.3: OCULTO ({detail}){espejo_tag}"
             title_color = (80, 90, 255)
 
         if tracking_snap is not None and tracking_snap.valid:
@@ -464,7 +498,7 @@ def compose_v02_debug_view_rgb(
 
     br = np.full((quad_h, quad_w, 3), (24, 24, 28), dtype=np.uint8)
     cv2.rectangle(br, (0, 0), (quad_w - 1, 26), (36, 36, 40), -1)
-    cv2.putText(br, "4. Telemetria ANDA V0.2.2", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (235, 235, 235), 1, cv2.LINE_AA)
+    cv2.putText(br, "4. Telemetria ANDA V0.2.3", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (235, 235, 235), 1, cv2.LINE_AA)
     y = 50
     for text, color in telemetry_lines:
         if y > quad_h - 10:

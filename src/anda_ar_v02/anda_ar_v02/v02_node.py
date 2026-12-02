@@ -252,7 +252,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.2 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.3 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -786,6 +786,7 @@ class AndaV02Node(Node):
 
         visible_boxes = []
         visible_geometry = [] if self.reference_geometry else None
+        discard_stats: Dict[str, int] = {}
         t_ren0 = time.perf_counter()
         aug_bgr, visible_count = render_v02_augmented_frame(
             bgr=bgr,
@@ -808,6 +809,7 @@ class AndaV02Node(Node):
             free_area_m2=float(summ["free_area_m2"]),
             visible_boxes=visible_boxes,
             visible_geometry=visible_geometry,
+            discard_stats=discard_stats,
         )
 
         aug_rgb = cv2.cvtColor(aug_bgr, cv2.COLOR_BGR2RGB)
@@ -828,17 +830,17 @@ class AndaV02Node(Node):
             if span > 1e-6:
                 fps = (len(self._frame_times) - 1) / span
 
-        self._publish_metrics(stamp_ns, fps, summ, visible_boxes, visible_geometry)
+        self._publish_metrics(stamp_ns, fps, summ, visible_boxes, visible_geometry, discard_stats)
 
         state_pair = (self._last_status_code, self._last_status_detail)
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.2 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.3 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.2 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.3 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -849,6 +851,7 @@ class AndaV02Node(Node):
         summ: Dict[str, float],
         visible_boxes: List[Tuple[int, int, int, int]],
         visible_geometry: Optional[list[dict]],
+        discard_stats: Optional[Dict[str, int]] = None,
     ) -> None:
         cpu_pct = float(self.process.cpu_percent(interval=None))
         rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
@@ -892,6 +895,9 @@ class AndaV02Node(Node):
             "planner_heading_deg": getattr(self.planner, "heading_deg", None),
             "planned_lines": len(self._last_lines),
             "visible_lines": self._last_visible_count,
+            "discarded_frustum": (discard_stats or {}).get("discarded_frustum", 0),
+            "discarded_mask_clip": (discard_stats or {}).get("discarded_mask_clip", 0),
+            "discarded_small_area": (discard_stats or {}).get("discarded_small_area", 0),
             "visible_line_boxes_px": visible_boxes,
             "avg_length_m": round(avg_len_m, 3),
             "avg_thickness_cm": round(avg_thick_cm, 2),

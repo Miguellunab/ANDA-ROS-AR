@@ -459,3 +459,64 @@ def test_se3_projection_refinement_and_auto_pitch():
     assert mid is not None
     p_mid, _, _ = extract_camera_angles_deg(mid[1])
     assert 23.0 <= p_mid <= 27.0
+
+
+def test_ground_trajectory_corridor_parallelism_and_blocking():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, _ = build_initial_homography(1.20, 22.0)
+
+    # 1. Corredor con obstáculo lateral derecho (como la caja en el diagrama objetivo)
+    mem_side = FloorMemoryGrid()
+    mask_side = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    # Obstáculo a la derecha en profundidad media
+    mask_side[230:330, 360:w] = CLASS_OBSTACLE
+    mem_side.update_from_semantic_mask(mask_side, H_g2n, K, D, now_s=1.0, floor_erode_px=2, obstacle_dilate_px=2)
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, spacing_m=0.60, max_lines=6))
+    lines = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_side, now_s=1.0, structure_update=True)
+    assert len(lines) >= 2
+
+    # Todas las líneas activas deben ser estrictamente paralelas
+    ref_t = lines[0].tangent_xy
+    for ln in lines:
+        assert abs(float(np.dot(ln.tangent_xy, ref_t))) > 0.9999
+        # Fase longitudinal exacta múltiplo de spacing_m
+        assert abs(float(ln.center_xy[1]) - ln.row_index * 0.60) < 1e-6
+
+    # Al avanzar 0.25 m hacia adelante, las líneas existentes conservan su line_id y su Y_g exacto
+    ids_y0 = {ln.line_id: float(ln.center_xy[1]) for ln in lines}
+    lines_fwd = planner.update(np.array([0.0, 0.25]), np.array([0.0, 1.0]), mem_side, now_s=1.2, structure_update=True)
+    for ln in lines_fwd:
+        if ln.line_id in ids_y0:
+            assert abs(float(ln.center_xy[1]) - ids_y0[ln.line_id]) < 1e-6
+
+    # 2. Obstáculo transversal bloqueando completamente el pasillo -> NO debe saltar líneas detrás
+    mem_block = FloorMemoryGrid()
+    mask_block = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    # Pared/mesa atravesando todo el pasillo entre 1.8 m y 2.6 m (filas de imagen 270..340)
+    mask_block[270:340, :] = CLASS_OBSTACLE
+    mem_block.update_from_semantic_mask(mask_block, H_g2n, K, D, now_s=2.0, floor_erode_px=2, obstacle_dilate_px=3)
+
+    planner_blk = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, spacing_m=0.50, max_lines=6))
+    lines_blk = planner_blk.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_block, now_s=2.0, structure_update=True)
+    assert len(lines_blk) >= 1
+    # Ninguna línea puede aparecer más allá del obstáculo transversal (~2.3 m)
+    assert all(float(ln.center_xy[1]) < 2.25 for ln in lines_blk)
+
+    # 3. Estadísticas de descarte y anti-astillas en render
+    discard_stats = {}
+    safe_mask = build_safe_render_mask(mask_block, None, floor_erode_px=2, obstacle_dilate_px=3, unknown_dilate_px=1)
+    aug, vis_cnt = render_v02_augmented_frame(
+        np.zeros((h, w, 3), dtype=np.uint8),
+        lines_blk,
+        tracking_valid=True,
+        H_g2n=H_g2n,
+        K=K,
+        D=D,
+        safe_render_mask=safe_mask,
+        show_hud=False,
+        discard_stats=discard_stats,
+    )
+    assert vis_cnt >= 1
+    assert set(discard_stats.keys()) == {"discarded_frustum", "discarded_mask_clip", "discarded_small_area"}
+    assert int(np.count_nonzero(np.any(aug > 0, axis=2) & (mask_block == CLASS_OBSTACLE))) == 0
