@@ -1,5 +1,6 @@
 """Regresiones de sincronización de percepción en el nodo V0.2."""
 
+import json
 from threading import Event
 from types import SimpleNamespace
 import time
@@ -8,9 +9,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import rclpy
-from sensor_msgs.msg import CameraInfo
+from sensor_msgs.msg import CameraInfo, Imu
 
+from anda_ar_perception.taxonomy import CLASS_FLOOR
 from anda_ar_v02 import v02_node
+from anda_ar_v02.adaptive_planner import AnchoredLine
 from anda_ar_v02.ground_geometry import build_initial_homography
 from anda_ar_v02.v02_node import AndaV02Node, _SyncedPerceptionBundle
 
@@ -122,3 +125,95 @@ def test_colored_segmentation_is_subscribed_only_for_debug_view(node, monkeypatc
     node._on_debug_timer()
     assert subscription not in node.subscriptions
     assert node._latest_seg_msg is None
+
+
+def test_fast_pose_is_disabled_by_default(node):
+    assert node._fast is None
+    assert all(sub.topic_name != "/anda/replay/imu" for sub in node.subscriptions)
+    assert all(pub.topic_name != "/anda/fast/image_augmented" for pub in node.publishers)
+
+
+@pytest.mark.parametrize("condition,expected", [
+    ("ready", "predicted"),
+    ("mask_pending", "waiting_exact_mask_pose"),
+    ("approximate_pose", "waiting_exact_mask_pose"),
+    ("old_mask", "floor_expired"),
+    ("missing_gyro", "gyro_gap"),
+])
+def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss(monkeypatch, condition, expected):
+    ns = 1_000_000_000
+    initial = 5 * ns
+    camera_frame = "camera_optical_frame"
+    rclpy.init(args=["--ros-args", "-p", "fast_pose:=true"])
+    try:
+        node = AndaV02Node()
+        try:
+            info = CameraInfo(
+                width=320, height=240,
+                k=[300., 0., 160., 0., 300., 120., 0., 0., 1.],
+                distortion_model="plumb_bob", d=[0.] * 5,
+            )
+            info.header.frame_id = camera_frame
+            node._on_camera_info(info)
+
+            H_g2n, H_n2g = build_initial_homography(1.2, 30.)
+            floor = np.full((240, 320), 255, dtype=np.uint8)
+            raw = np.full(floor.shape, CLASS_FLOOR, dtype=np.uint8)
+            camera_xy = np.zeros(2)
+            snap = SimpleNamespace(
+                valid=True, H_g2n=H_g2n, H_n2g=H_n2g,
+                cam_xy=camera_xy, fwd_xy=np.array([0., 1.]),
+            )
+            line = AnchoredLine(1, np.array([0., 2.]), np.array([1., 0.]), np.array([0., 1.]),
+                                .35, .35, .08, 1., "active", 0., 0.)
+            frame = node.bridge.cv2_to_imgmsg(np.zeros((240, 320, 3), dtype=np.uint8), "bgr8")
+            frame.header.frame_id = camera_frame
+            frame.header.stamp.sec = initial // ns
+            for ms in (() if condition == "missing_gyro" else (0, 10, 20, 30)):
+                imu = Imu()
+                imu.header.frame_id = camera_frame
+                imu.header.stamp.sec = initial // ns
+                imu.header.stamp.nanosec = ms * 1_000_000
+                imu.angular_velocity.y = 1.
+                node._fast._on_imu(imu)
+
+            node._fast.metrics_pub = Mock()
+            node._fast.image_pub = Mock()
+            node._publish_output = Mock()
+
+            now = time.monotonic()
+            monkeypatch.setattr(v02_node, "time", SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter))
+            node._latest_raw_mask = raw
+            node._latest_raw_mask_stamp_ns = initial + (1_000_000 if condition == "mask_pending" else 0)
+            node._latest_raw_mask_rx_mono = now
+            received_at = now - 0.4 if condition == "old_mask" else now
+            node._synced_bundle = _SyncedPerceptionBundle(
+                raw, floor, None, H_g2n, H_n2g, camera_xy, 90., initial, received_at,
+            )
+            pose_stamp = initial + (1_000_000 if condition == "approximate_pose" else 0)
+            node.homography_history.add(pose_stamp, now, H_g2n, H_n2g)
+            node._fast.accept_visual(snap, [line], initial, now)
+            line.opacity = 0.0
+
+            def report_loss(*args, **kwargs):
+                assert node._fast.image_pub.publish.call_count > node._publish_output.call_count
+                return SimpleNamespace(valid=False, state="LOST", reason="test_loss")
+
+            node.tracker.process_frame = Mock(side_effect=report_loss)
+            node.planner.update = Mock()
+            frame.header.stamp.nanosec = 33_000_000
+            node._on_image(frame)
+            frame.header.stamp.nanosec = 66_000_000
+            node._on_image(frame)
+
+            before, after = [
+                json.loads(call.args[0].data) for call in node._fast.metrics_pub.publish.call_args_list
+            ]
+            assert before["pose_status"] == expected
+            assert before["visible_lines"] == int(condition == "ready")
+            assert after["visible_lines"] == 0
+            node.planner.update.assert_not_called()
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()
