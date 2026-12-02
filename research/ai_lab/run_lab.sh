@@ -22,7 +22,7 @@ EOF
 run_export_ctr() {
     podman run --rm \
         --name "anda-ai-lab-export-$$" \
-        -v "${REPO_ROOT}:/workspace:rw" \
+        -v "${REPO_ROOT}:/workspace:rw,z" \
         -w /workspace \
         localhost/anda-ai-lab:export \
         "$@"
@@ -30,9 +30,10 @@ run_export_ctr() {
 
 run_runtime_ctr() {
     podman run --rm \
+        --network=none \
         --name "anda-ai-lab-rt-$$" \
         -e PYTHONPATH=/workspace/src/anda_ar_perception:/workspace/research/ai_lab \
-        -v "${REPO_ROOT}:/workspace:rw" \
+        -v "${REPO_ROOT}:/workspace:rw,z" \
         -w /workspace \
         localhost/anda-ros-ar:jazzy \
         "$@"
