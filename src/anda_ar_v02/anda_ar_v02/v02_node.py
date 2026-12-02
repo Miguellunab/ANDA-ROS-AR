@@ -125,10 +125,12 @@ class AndaV02Node(Node):
         self.declare_parameter("camera_roll_deg", 0.0, _float_desc("Alabeo inicial en grados", -45.0, 45.0))
         self.declare_parameter("auto_pitch_estimation", True)
 
-        self.declare_parameter("longitud_m", 0.80, _float_desc("Longitud transversal objetivo en m", 0.25, 2.5))
-        self.declare_parameter("grosor_cm", 4.0, _float_desc("Grosor objetivo en cm", 2.0, 10.0))
-        self.declare_parameter("separacion_m", 0.60, _float_desc("Separación longitudinal en m", 0.25, 1.5))
-        self.declare_parameter("cantidad", 6, _int_desc("Cantidad máxima de líneas", 1, 15))
+        self.declare_parameter("longitud_m", 0.72, _float_desc("Longitud transversal objetivo en m", 0.25, 2.5))
+        self.declare_parameter("grosor_cm", 3.5, _float_desc("Grosor objetivo en cm", 2.0, 10.0))
+        self.declare_parameter("separacion_m", 0.42, _float_desc("Separación longitudinal en m", 0.25, 1.5))
+        self.declare_parameter("cantidad", 5, _int_desc("Cantidad máxima de líneas", 1, 15))
+        self.declare_parameter("start_dist_m", 0.28, _float_desc("Distancia mínima inicial en m", 0.15, 1.5))
+        self.declare_parameter("max_range_m", 3.20, _float_desc("Profundidad máxima de visualización en m", 1.2, 6.0))
         self.declare_parameter("adaptive_sizing", True)
 
         self.declare_parameter("mask_timeout_ms", 1200.0, _float_desc("Vigencia máxima de percepción en ms", 250.0, 10000.0))
@@ -252,7 +254,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.3 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.4 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -268,6 +270,8 @@ class AndaV02Node(Node):
             "grosor_cm",
             "separacion_m",
             "cantidad",
+            "start_dist_m",
+            "max_range_m",
             "adaptive_sizing",
             "mask_timeout_ms",
             "min_floor_ratio",
@@ -308,12 +312,14 @@ class AndaV02Node(Node):
         p_cfg = PlannerConfig(
             target_length_m=tgt_len,
             min_length_m=min(0.22, tgt_len),
-            max_length_m=max(1.15, tgt_len),
+            max_length_m=max(1.00, tgt_len),
             target_thickness_cm=tgt_thick,
-            min_thickness_cm=min(3.0, tgt_thick),
-            max_thickness_cm=max(5.0, tgt_thick),
+            min_thickness_cm=min(2.5, tgt_thick),
+            max_thickness_cm=max(4.5, tgt_thick),
             spacing_m=float(cfg["separacion_m"]),
             max_lines=int(cfg["cantidad"]),
+            start_dist_m=float(cfg["start_dist_m"]),
+            max_range_m=float(cfg["max_range_m"]),
             adaptive_sizing=bool(cfg["adaptive_sizing"]),
         )
         self.planner.set_config(p_cfg)
@@ -679,7 +685,7 @@ class AndaV02Node(Node):
                     float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.06
                 )
                 rotated_enough = self._last_plan_yaw_deg is None or (
-                    _angle_diff_deg(snap.yaw_deg or 0.0, self._last_plan_yaw_deg) >= 5.0
+                    _angle_diff_deg(snap.yaw_deg or 0.0, self._last_plan_yaw_deg) >= 8.0
                 )
                 do_structure = self._needs_plan_update or moved_enough or rotated_enough or self.planner.has_pending_heading
 
@@ -696,6 +702,8 @@ class AndaV02Node(Node):
                     self.memory,
                     now_s,
                     structure_update=do_structure,
+                    cam_height_m=getattr(snap, "cam_height_m", None),
+                    ref_camera_height_m=self.tracker.calibration.camera_height_m,
                 )
                 self._last_planner_ms = (time.perf_counter() - t_plan0) * 1000.0
 
@@ -836,11 +844,11 @@ class AndaV02Node(Node):
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.3 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.4 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.3 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.4 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -877,7 +885,7 @@ class AndaV02Node(Node):
         )
 
         payload = {
-            "version": "0.2.3",
+            "version": "0.2.4",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",

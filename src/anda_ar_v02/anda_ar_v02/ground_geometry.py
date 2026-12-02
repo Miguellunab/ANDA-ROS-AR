@@ -274,15 +274,56 @@ def estimate_initial_pitch_deg(
         return float(default_pitch_deg)
 
     v_top = float(np.percentile(ys, 4.0))
-    if v_top <= 0.06 * float(h):
-        return float(default_pitch_deg)
-
     K_arr = np.asarray(K, dtype=np.float64).reshape(3, 3)
     fy = max(50.0, float(K_arr[1, 1]))
     cy = float(K_arr[1, 2])
     horizon_angle_deg = math.degrees(math.atan2(cy - v_top, fy))
-    pitch_est = float(np.clip(horizon_angle_deg + 10.5, 14.0, 36.0))
+    offset_deg = 4.5 if v_top <= 0.06 * float(h) else 7.5
+    pitch_est = float(np.clip(horizon_angle_deg + offset_deg, 8.0, 34.0))
     return pitch_est
+
+
+def regularize_homography_height(
+    H_g2n: Optional[np.ndarray],
+    ref_height_m: float,
+    min_ratio: float = 0.84,
+    max_ratio: float = 1.18,
+    blend: float = 0.25,
+    ref_ground_xy: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """Aplica regularización suave de altura de cámara sobre la proyección SE(3) de H_g2n."""
+    proj = project_homography_to_se3(H_g2n, ref_ground_xy=ref_ground_xy)
+    if proj is None:
+        return None
+    _, R, t = proj
+    cam_g = -R.T @ t
+    cam_h = float(abs(cam_g[2]))
+    h_ref = max(0.20, float(ref_height_m))
+    h_min = float(min_ratio) * h_ref
+    h_max = float(max_ratio) * h_ref
+    if h_min <= cam_h <= h_max:
+        return None
+
+    h_clamped = float(np.clip(cam_h, h_min, h_max))
+    h_new = cam_h + float(np.clip(blend, 0.0, 1.0)) * (h_clamped - cam_h)
+    sign_z = 1.0 if cam_g[2] >= 0.0 else -1.0
+    cam_g_new = np.array([cam_g[0], cam_g[1], sign_z * h_new], dtype=np.float64)
+    t_new = (-R @ cam_g_new).astype(np.float64)
+    H_reg = np.column_stack([R[:, 0], R[:, 1], t_new]).astype(np.float64)
+    if not np.all(np.isfinite(H_reg)) or abs(float(np.linalg.det(H_reg))) <= 1e-10:
+        return None
+
+    if ref_ground_xy is not None and len(ref_ground_xy) > 0:
+        pts = np.asarray(ref_ground_xy, dtype=np.float64).reshape(-1, 2)
+        homog = np.column_stack([pts, np.ones(len(pts), dtype=np.float64)])
+        zc = (H_reg @ homog.T)[2]
+        if float(np.median(zc)) <= 0.05:
+            return None
+    else:
+        if float((H_reg @ np.array([0.0, 1.5, 1.0], dtype=np.float64))[2]) <= 0.05:
+            return None
+
+    return H_reg
 
 
 def undistort_points_norm(

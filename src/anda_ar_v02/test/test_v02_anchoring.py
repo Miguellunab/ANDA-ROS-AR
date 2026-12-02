@@ -30,6 +30,7 @@ from anda_ar_v02.ground_geometry import (
     project_ground_points_to_px,
     project_homography_to_se3,
     refine_planar_pose_se3,
+    regularize_homography_height,
     undistort_points_norm,
     warp_mask_between_frames,
 )
@@ -348,7 +349,7 @@ def test_adaptive_wide_corridor_central_obstacle_and_continuous_turn():
     K, D, w, h = _load_real_calibration()
     H_g2n, H_n2g = build_initial_homography(1.20, 30.0)
 
-    # 1. Espacio amplio: longitud debe expandirse > target_length_m (0.80 m) hasta max_length_m
+    # 1. Espacio amplio: longitud debe expandirse > target_length_m (0.72 m) hasta max_length_m
     mem_wide = FloorMemoryGrid()
     mask_wide = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
     mem_wide.update_from_semantic_mask(mask_wide, H_g2n, K, D, now_s=1.0, floor_erode_px=2, obstacle_dilate_px=2)
@@ -356,16 +357,16 @@ def test_adaptive_wide_corridor_central_obstacle_and_continuous_turn():
     planner_wide = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
     lines_wide = planner_wide.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_wide, now_s=1.0, structure_update=True)
     assert len(lines_wide) >= 2
-    assert any(ln.length_m > 0.85 for ln in lines_wide)
+    assert any(ln.length_m > 0.78 for ln in lines_wide)
 
     # 2. Giro continuo suave: no debe reiniciar infinitamente el temporizador
-    fwd_turn_1 = np.array([math.sin(math.radians(15.0)), math.cos(math.radians(15.0))])
-    fwd_turn_2 = np.array([math.sin(math.radians(28.0)), math.cos(math.radians(28.0))])
+    fwd_turn_1 = np.array([math.sin(math.radians(20.0)), math.cos(math.radians(20.0))])
+    fwd_turn_2 = np.array([math.sin(math.radians(30.0)), math.cos(math.radians(30.0))])
     fwd_turn_3 = np.array([math.sin(math.radians(40.0)), math.cos(math.radians(40.0))])
     planner_wide.update(np.array([0.0, 0.0]), fwd_turn_1, mem_wide, now_s=1.10, structure_update=True)
     assert planner_wide.has_pending_heading
-    planner_wide.update(np.array([0.0, 0.0]), fwd_turn_2, mem_wide, now_s=1.20, structure_update=True)
-    lines_turned = planner_wide.update(np.array([0.0, 0.0]), fwd_turn_3, mem_wide, now_s=1.32, structure_update=True)
+    planner_wide.update(np.array([0.0, 0.0]), fwd_turn_2, mem_wide, now_s=1.25, structure_update=True)
+    lines_turned = planner_wide.update(np.array([0.0, 0.0]), fwd_turn_3, mem_wide, now_s=1.40, structure_update=True)
     assert not planner_wide.has_pending_heading
     assert len(lines_turned) >= 1
 
@@ -447,7 +448,7 @@ def test_se3_projection_refinement_and_auto_pitch():
     mask_low_pitch = np.full((h, w), CLASS_WALL, dtype=np.uint8)
     mask_low_pitch[int(0.55 * h) :, :] = CLASS_FLOOR
     p_low = estimate_initial_pitch_deg(mask_low_pitch, K, default_pitch_deg=30.0)
-    assert 10.0 <= p_low < 25.0
+    assert 7.0 <= p_low < 22.0
 
     # Interpolación temporal en HomographyHistory dentro de ventana
     H_a, _ = build_initial_homography(1.20, 20.0, 0.0)
@@ -520,3 +521,69 @@ def test_ground_trajectory_corridor_parallelism_and_blocking():
     assert vis_cnt >= 1
     assert set(discard_stats.keys()) == {"discarded_frustum", "discarded_mask_clip", "discarded_small_area"}
     assert int(np.count_nonzero(np.any(aug > 0, axis=2) & (mask_block == CLASS_OBSTACLE))) == 0
+
+
+def test_height_drift_regularization():
+    H_in_range, _ = build_initial_homography(height_m=1.15, pitch_deg=26.0, roll_deg=0.0)
+    assert regularize_homography_height(H_in_range, ref_height_m=1.20) is None
+
+    H_collapsed, _ = build_initial_homography(height_m=0.60, pitch_deg=26.0, roll_deg=0.0)
+    H_reg = regularize_homography_height(H_collapsed, ref_height_m=1.20)
+    assert H_reg is not None
+    _, _, _, _ = estimate_camera_ground_pose(H_reg)
+    _, _, h_reg = extract_camera_angles_deg(H_reg)
+    assert 0.65 < h_reg < 1.15
+
+
+def test_corridor_persistence_and_lateral_hysteresis():
+    memory = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = memory._grid_xy[..., 0]
+    gy = memory._grid_xy[..., 1]
+
+    # Andén derecho en x in [-0.30, 0.35], bordillo bloqueado en [-0.55, -0.35], carretera en [-1.80, -0.60]
+    sidewalk = (gx >= -0.30) & (gx <= 0.35) & (gy >= 0.0) & (gy <= 5.0)
+    curb = (gx >= -0.55) & (gx < -0.30) & (gy >= 0.0) & (gy <= 5.0)
+    road = (gx >= -1.80) & (gx < -0.55) & (gy >= 0.0) & (gy <= 5.0)
+
+    memory.floor_score[sidewalk] = 0.90
+    memory.floor_score[road] = 0.95
+    memory.blocked_score[curb] = 0.90
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    lines_sw = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), memory, now_s=1.0, structure_update=True)
+    assert len(lines_sw) >= 2
+    assert all(-0.35 <= float(ln.center_xy[0]) <= 0.40 for ln in lines_sw)
+
+    # Aparece obstáculo bloqueando el andén -> debe ocultar líneas y NO saltar a la carretera
+    sw_blocked = (gx >= -0.35) & (gx <= 0.40) & (gy >= 0.25) & (gy <= 3.50)
+    memory.blocked_score[sw_blocked] = 0.95
+    memory.floor_score[sw_blocked] = 0.0
+
+    lines_blocked = planner.update(np.array([0.0, 0.15]), np.array([0.0, 1.0]), memory, now_s=1.2, structure_update=True)
+    assert lines_blocked == []
+
+
+def test_initial_transversal_orientation_and_glance_stability():
+    memory = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = memory._grid_xy[..., 0]
+    gy = memory._grid_xy[..., 1]
+    corridor_area = (gx >= -1.2) & (gx <= 1.2) & (gy >= -0.2) & (gy <= 5.5)
+    memory.floor_score[corridor_area] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    # Caminata recta hacia +Y
+    lines_0 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), memory, now_s=1.0, structure_update=True)
+    assert len(lines_0) >= 2
+    # La primera línea debe ser transversal a la dirección de marcha (+Y -> normal=[0,1], tangent=[1,0])
+    assert abs(float(np.dot(lines_0[0].normal_xy, np.array([0.0, 1.0])))) > 0.999
+    traj_id_0 = planner.active_trajectory_id
+    centers_0 = {ln.line_id: ln.center_xy.copy() for ln in lines_0}
+
+    # Avance con giro breve de cabeza de 14° (dentro de deadzone) -> no resbalan ni cambian de orientación
+    glance_fwd = np.array([math.sin(math.radians(14.0)), math.cos(math.radians(14.0))])
+    lines_1 = planner.update(np.array([0.0, 0.20]), glance_fwd, memory, now_s=1.2, structure_update=True)
+    assert planner.active_trajectory_id == traj_id_0
+    assert len(lines_1) >= 2
+    for ln in lines_1:
+        if ln.line_id in centers_0:
+            assert np.allclose(ln.center_xy, centers_0[ln.line_id], atol=0.04)
