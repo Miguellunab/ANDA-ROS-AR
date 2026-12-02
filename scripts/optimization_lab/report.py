@@ -43,6 +43,13 @@ def paired_frames(output, base, candidate):
                 totals["visibility_pairs"] += 1
                 totals["baseline_visible"] += int(int(a["visible"]) > 0)
                 totals["candidate_visible"] += int(int(b["visible"]) > 0)
+            if a.get("augmented") == b.get("augmented") == "True":
+                totals["augmented_pairs"] += 1
+            if int(a.get("depth_checked_pixels") or 0) and int(b.get("depth_checked_pixels") or 0):
+                totals["depth_pairs"] += 1
+                for prefix, row in (("baseline", a), ("candidate", b)):
+                    for field in ("depth_checked_pixels", "occluded_pixels"):
+                        totals[f"{prefix}_{field}"] += int(row[field])
             if a.get("semantic_pixels") and b.get("semantic_pixels"):
                 totals["semantic_pairs"] += 1
                 for prefix, row in (("baseline", a), ("candidate", b)):
@@ -52,8 +59,11 @@ def paired_frames(output, base, candidate):
         tp, fp, fn = (totals[f"{prefix}_{field}"] for field in ("floor_tp", "floor_fp", "floor_fn"))
         yield f"{prefix}_floor_iou_pct", percentage(tp, tp + fp + fn)
         yield f"{prefix}_visible_pct", percentage(totals[f"{prefix}_visible"], totals["visibility_pairs"])
-    yield "visibility_pairs", totals["visibility_pairs"]
-    yield "semantic_pairs", totals["semantic_pairs"]
+        yield f"{prefix}_depth_checked_pixels", totals[f"{prefix}_depth_checked_pixels"]
+        yield f"{prefix}_occluded_pct", percentage(totals[f"{prefix}_occluded_pixels"],
+                                                   totals[f"{prefix}_depth_checked_pixels"])
+    for key in ("visibility_pairs", "semantic_pairs", "augmented_pairs", "depth_pairs"):
+        yield key, totals[key]
 
 
 def report(output, request, runs):
@@ -101,19 +111,32 @@ def report(output, request, runs):
         comparisons.append({"case": row["case"], "control": row["control"], "config": row["config"],
                             "deltas": deltas, "paired": paired, "review": regressions,
                             "unmeasured": sorted(GUARDS.keys() - deltas.keys())})
+    controls = []
+    for (case, control, config), runs_for_control in groups.items():
+        normal = groups.get((case, "normal", config))
+        if control != "normal" and normal:
+            controls.append({"case": case, "control": control, "config": config,
+                             "paired": dict(paired_frames(output, normal, runs_for_control))})
     write_json(output / "summary.json", {"request": request, "runs": runs, "medians": rows,
-                                         "comparisons": comparisons})
+                                         "comparisons": comparisons, "control_comparisons": controls})
     csv_rows(output / "summary.csv", rows)
     table = markdown_table(["Caso", "Control", "Configuración", *FIELDS.values()],
                            [[row["case"], row["control"], row["config"], *[row.get(k) for k in FIELDS]]
                             for row in rows])
     flags = [f"- {c['case']} / {c['control']} / {c['config']} · {', '.join(c['review'])}"
              for c in comparisons if c["review"]]
+    checks = []
+    if controls:
+        checks = ["", "## Pares de control con profundidad válida", "",
+                  *markdown_table(["Caso", "Control", "Sellos comunes", "Invasión normal [%]", "Invasión control [%]"],
+                                  [[c["case"], c["control"], c["paired"]["depth_pairs"],
+                                    c["paired"]["baseline_occluded_pct"], c["paired"]["candidate_occluded_pct"]]
+                                   for c in controls])]
     output.joinpath("report.md").write_text(
         "\n".join(["# ANDA Optimization Lab", "", f"Split **{request['split']}**.", "",
                    *table, "", "## Señales de regresión", "",
                    *(flags or ["Sin alertas en los pares medidos. Consulta los campos sin referencia en el JSON."]),
-                   "", "Los valores vacíos indican una métrica sin observaciones. La carga registrada se guarda en "
+                   *checks, "", "Los valores vacíos indican una métrica sin observaciones. La carga registrada se guarda en "
                    "`host_load.json`. Los deltas de IoU usan solo sellos con máscara en ambos ensayos. "
                    "El JSON contiene sus denominadores y la comparación de visibilidad por fotogramas comunes.", ""]),
         encoding="utf-8",

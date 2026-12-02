@@ -27,11 +27,12 @@ def select_issue_frames(left, right):
     for a, b in zip(left, right, strict=True):
         tags = {*a["flags"], *b["flags"]}
         if a["annotations"] or b["annotations"]:
-            ranked.append((10, a["time_s"], a["stamp_ns"]))
+            ranked.append((True, int(a["augmented"]) + int(b["augmented"]), 0, a["time_s"], a["stamp_ns"]))
         elif tags:
-            ranked.append((max(priority.get(tag, 0) for tag in tags), a["time_s"], a["stamp_ns"]))
+            ranked.append((False, int(a["augmented"]) + int(b["augmented"]),
+                           max(priority.get(tag, 0) for tag in tags), a["time_s"], a["stamp_ns"]))
     chosen = []
-    for _, time_s, stamp in sorted(ranked, key=lambda item: (-item[0], item[1])):
+    for _, _, _, time_s, stamp in sorted(ranked, key=lambda item: (-item[0], -item[1], -item[2], item[3])):
         if len(chosen) == 8:
             break
         if all(abs(time_s - previous) >= 0.45 for previous, _ in chosen):

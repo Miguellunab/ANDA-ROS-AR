@@ -71,7 +71,7 @@ Un caso RGB-D con plano y pose óptica permite generar una máscara por sello de
 
 Cada ejecución debe tener un nombre nuevo. La validación reservada acepta un candidato cuyo perfil y pesos coincidan con una campaña de ajuste completada. `--repeat` permite estimar variación temporal. `--no-media` quita el coste del codificador y conserva las métricas. Cada ensayo conserva la resolución de parámetros, el comando, las huellas de las fuentes y del modelo, la identidad de la imagen, el commit, la afinidad y la telemetría.
 
-Para diagnosticar, adjunta un bag de Dataset Lab que tenga pose externa y un plano. Los controles se habilitan únicamente en el split `diagnostic`. En modo `normal` se publican a ANDA solo RGB y CameraInfo. Las referencias se consultan después para puntuar las salidas.
+Para diagnosticar, adjunta un bag de Dataset Lab que tenga pose externa y un plano. Los controles se habilitan únicamente en el split `diagnostic`. En modo `normal` se publican a ANDA solo RGB y CameraInfo. Las referencias se usan para puntuar las salidas por sello de captura.
 
 ```bash
 ./scripts/optimization-lab attach tum-moving-floor ../anda-dataset-lab/.dataset-lab/bags/tum-floor \
