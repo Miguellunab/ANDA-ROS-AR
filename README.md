@@ -389,3 +389,18 @@ Consulta [Arquitectura](docs/ARCHITECTURE.md), [Coordinación](docs/COORDINATION
 ## Algoritmo de marcas ancladas (Fase 2E)
 
 El paquete `anda_ar_algorithm` reutiliza el corredor observado y el anclaje de Simulacion-ANDA. Recibe pose, ocupación y altura mediante interfaces Python y devuelve extremos 3D, IDs y opacidad. Para trabajar con el módulo aislado, consulta el [contrato y las pruebas de fase 2E](docs/PHASE_2E_ALGORITHM.md).
+
+## VITURE Luma Ultra
+
+El proveedor frontal UVC y el visor óptico Wayland viven en `tools/viture`. El
+visor muestra los patrones verdes sobre negro. Desde la raíz del repositorio:
+
+```bash
+python3 tools/viture/camera.py probe
+python3 tools/viture/render.py --list
+python3 tools/viture/render.py --output HDMI-A-1 --pattern lines
+```
+
+Usa escritorio extendido y el conector que anuncie `--list`. **Espacio** oculta
+la imagen y **Esc** cierra. Consulta la [guía VITURE](docs/viture-camera-renderer.md)
+para el perfil RGB, los resultados USB, ROS 2 y el contrato de pose con AGY.
