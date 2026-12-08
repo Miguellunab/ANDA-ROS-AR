@@ -8,6 +8,15 @@ __pycache__/
 /models/*.onnx
 /models/*.onnx.data
 /models/*.tmp
+*.onnx
+*.onnx.data
+*.pth
+*.pt
+*.dylib
+*.app/
+native/anda_mac_ar/build/
+.viture-captures/
+recordings/
 
 /calibration/local/
 
