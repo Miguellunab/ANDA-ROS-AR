@@ -190,7 +190,10 @@ cmd_run_or_record() {
     win_name="ANDA V0.3.0 Dev Viewer"
   fi
 
-  local launch_args="calibration_file:='${CALIB_YAML}' models_dir:='${ANDA_MODELS_DIR}' eye_height_m:=${eye_height} enable_perception:=${enable_perc_str} enable_viewer:=${enable_viewer_str} engine_mode:='${engine_mode}' auto_calibrate:=${auto_calib} heading_mode:='${heading_mode}' show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} tile_grid_spacing_m:=${tile_size} viewer_window_name:='${win_name}'"
+  local launch_args="calibration_file:='${CALIB_YAML}' models_dir:='${ANDA_MODELS_DIR}' eye_height_m:=${eye_height} enable_perception:=${enable_perc_str} enable_viewer:=${enable_viewer_str} engine_mode:='${engine_mode}' auto_calibrate:=${auto_calib} show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} tile_grid_spacing_m:=${tile_size} viewer_window_name:='${win_name}'"
+  if [[ -n "$heading_mode" ]]; then
+    launch_args="${launch_args} heading_mode:='${heading_mode}'"
+  fi
   if [[ -n "$record_dir" ]]; then
     mkdir -p "$record_dir"
     launch_args="${launch_args} record_dir:='${record_dir}'"
@@ -208,6 +211,7 @@ cmd_run_or_record() {
   ROS_BG_PID=$!
 
   cleanup() {
+    pkill -TERM -f "AndaAR_v030.app/Contents/MacOS/AndaAR" 2>/dev/null || true
     if [[ -n "${ROS_BG_PID:-}" ]] && kill -0 "$ROS_BG_PID" 2>/dev/null; then
       kill -INT "$ROS_BG_PID" 2>/dev/null || true
       sleep 0.6
@@ -216,8 +220,9 @@ cmd_run_or_record() {
     fi
     ROS_BG_PID=""
     pkill -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
+    "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" restore >/dev/null 2>&1 || true
   }
-  trap cleanup EXIT
+  trap cleanup EXIT INT TERM
 
   for _ in $(seq 1 40); do
     if grep -qE "ANDA V0.3.(0|1) ready" "$ros_log" 2>/dev/null; then
@@ -234,7 +239,7 @@ cmd_run_or_record() {
   read -r -a calib_flags <<< "$(read_calib_flags)"
   echo "Lanzando AndaAR_v030 (60 Hz, perfil ECO, camara RGB, modo controlado V0.3.1)..."
   "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" \
-    --brightness 1 --rgb-cam "${calib_flags[@]}" "${ar_extra[@]}"
+    --brightness 1 --rgb-cam ${calib_flags[@]+"${calib_flags[@]}"} ${ar_extra[@]+"${ar_extra[@]}"}
   cleanup
 
   if [[ -n "$record_dir" ]]; then

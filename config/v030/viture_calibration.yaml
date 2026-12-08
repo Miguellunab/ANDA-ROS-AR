@@ -1,27 +1,25 @@
-# ANDA V0.3.0 explicit sensor, extrinsic, and optical calibration profile
-# Any section with calibrated: false uses conservative nominal estimates
-# and is flagged in the Dev Viewer until physically measured.
-
 schema_version: 1
-
 rgb_camera:
   calibrated: false
-  calibration_note: "Nominal 16:9 FOV estimate for VITURE Luma Ultra 1920x1080 front camera (run './scripts/anda-v030 calibrate-rgb' to measure exact K, D)"
+  calibration_note: Nominal 16:9 FOV estimate for VITURE Luma Ultra 1920x1080 front
+    camera (run './scripts/anda-v030 calibrate-rgb' to measure exact K, D)
   image_width: 1920
   image_height: 1080
   nominal_hfov_deg: 72.0
   camera_matrix: []
   distortion_coefficients: []
-
 rgb_extrinsic:
   calibrated: false
-  parent_frame: "anda_glasses_link"
-  child_frame: "anda_rgb_optical"
-  # Offset from Carina glasses origin to front RGB camera in ROS REP-103 (+X fwd, +Y left, +Z up)
-  translation_m: [0.0, 0.0, 0.0]
-  # Residual angular alignment (deg) on top of nominal body->optical rotation
-  rpy_deg: [0.0, 0.0, 0.0]
-
+  parent_frame: anda_glasses_link
+  child_frame: anda_rgb_optical
+  translation_m:
+  - 0.0
+  - 0.0
+  - 0.0
+  rpy_deg:
+  - 0.0
+  - 0.0
+  - 0.0
 display_optics:
   calibrated: false
   hfov_deg: 44.5
@@ -31,40 +29,37 @@ display_optics:
   yaw_offset_deg: 0.0
   roll_offset_deg: 0.0
   predict_ms: 12.0
-
 gait:
-  eye_height_m: 1.55
-  eye_height_calibrated: false
+  eye_height_m: 2.1500000000000004
+  eye_height_calibrated: true
   step_spacing_m: 0.55
   target_length_m: 0.72
-  min_length_m: 0.20
-  max_length_m: 1.00
+  min_length_m: 0.2
+  max_length_m: 1.0
   thickness_cm: 3.5
   start_dist_m: 0.65
-  max_range_m: 4.20
+  max_range_m: 4.2
   max_lines: 6
   perception_target_fps: 7.0
   process_width: 640
   process_height: 360
-  model_id: "auto"
+  model_id: auto
   intra_op_threads: 2
-
-# ANDA V0.3.1 controlled spatial dev mode (flat, clear, known floor - NO AI)
 spatial_dev:
-  step_spacing_m: 0.50
+  step_spacing_m: 0.5
   line_length_m: 0.72
   thickness_cm: 3.5
-  start_dist_m: 0.20
-  max_range_m: 4.20
+  start_dist_m: 0.2
+  max_range_m: 4.2
   behind_retire_m: -0.35
-  lateral_retire_m: 1.60
+  lateral_retire_m: 1.6
   max_lines: 10
   touch_offset_m: 0.03
-  tile_grid_spacing_m: 0.60
+  tile_grid_spacing_m: 0.6
   move_window_s: 0.45
   move_min_disp_m: 0.12
   move_min_speed_mps: 0.15
   turn_realign_deg: 25.0
   turn_realign_disp_m: 0.18
-  heading_mode: "move_aligned"
+  heading_mode: locked
   auto_calibrate_on_lock: true
