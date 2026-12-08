@@ -8,7 +8,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from anda_ar_perception.segmenter import render_segmentation_rgb
+from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
 from anda_ar_v02.v02_renderer import render_memory_map_bgr
 
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
@@ -21,9 +21,9 @@ def compose_dev_dashboard(
     show_segmentation: bool = True,
     recording: bool = False,
 ) -> np.ndarray:
-    """Compone panel 1160x540 para desarrollo en la pantalla del Mac."""
+    """Compone panel 1240x540 para desarrollo en la pantalla del Mac."""
     cam_w, cam_h = 768, 432
-    panel_w, panel_h = 1160, 540
+    panel_w, panel_h = 1240, 540
     canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
     canvas[:] = (18, 20, 24)
 
@@ -43,8 +43,8 @@ def compose_dev_dashboard(
         )
 
     if show_segmentation and engine.latest_seg is not None:
-        seg_rgb = render_segmentation_rgb(engine.latest_seg.mask)
-        seg_bgr = cv2.resize(seg_rgb[:, :, ::-1], (cam_w, cam_h), interpolation=cv2.INTER_NEAREST)
+        seg_bgr_small = CLASS_COLORS_BGR[engine.latest_seg.mask]
+        seg_bgr = cv2.resize(seg_bgr_small, (cam_w, cam_h), interpolation=cv2.INTER_NEAREST)
         rgb_view = cv2.addWeighted(rgb_view, 0.62, seg_bgr, 0.38, 0.0)
 
     # Proyectar líneas 3D ancladas reales sobre la vista RGB usando pose 6DoF actual
@@ -112,32 +112,37 @@ def compose_dev_dashboard(
 
     canvas[12 : 12 + cam_h, 12 : 12 + cam_w] = rgb_view
 
-    # Barra de advertencias de calibración bajo cámara
+    # Barra de advertencias de calibración bajo cámara (acotada al ancho izquierdo)
     warns = engine.calib.uncalibrated_warnings()
-    warn_txt = "Calibracion: OK" if not warns else ("Nominal: " + " | ".join(warns))
+    if not warns:
+        warn_txt = "Calibracion: OK"
+        warn_col = (100, 220, 130)
+    else:
+        warn_txt = "Nominal (sin calibrar): " + ", ".join(warns)
+        warn_col = (80, 200, 255)
     cv2.putText(
         canvas,
-        warn_txt,
+        warn_txt[:82],
         (14, cam_h + 40),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.48,
-        (100, 220, 130) if not warns else (80, 200, 255),
+        0.44,
+        warn_col,
         1,
         cv2.LINE_AA,
     )
     cv2.putText(
         canvas,
-        "Atajos: [R]ecenter  [S]egmentacion  [V]Grabar  [+/-]Altura  [Q]Salir",
+        "Atajos: [R]ecenter  [S]egmentacion  [H]UD  [V]Grabar  [+/-]Altura  [Q]Salir",
         (14, cam_h + 72),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.50,
+        0.46,
         (200, 205, 215),
         1,
         cv2.LINE_AA,
     )
 
-    # 2. Mapa métrico superior BEV (360x360)
-    bev_size = 360
+    # 2. Mapa métrico superior BEV (432x360 centrado en la columna derecha)
+    bev_box = 360
     cam_xy = np.array([status.pos_ros[0], status.pos_ros[1]], dtype=np.float64)
     yaw_rad = math.radians(status.ypr_deg[0])
     head_xy = np.array([math.cos(yaw_rad), math.sin(yaw_rad)], dtype=np.float64)
@@ -145,25 +150,37 @@ def compose_dev_dashboard(
     walk_rad = math.radians(walk_deg)
     walk_xy = np.array([math.cos(walk_rad), math.sin(walk_rad)], dtype=np.float64)
 
-    bev = render_memory_map_bgr(
-        engine.memory,
+    bev_raw = render_memory_map_bgr(
+        memory=engine.memory,
+        lines=status.lines_snapshot,
         cam_xy=cam_xy,
         fwd_xy=head_xy,
-        lines=status.lines_snapshot,
-        walk_heading_xy=walk_xy,
-        size_px=bev_size,
-        view_radius_m=4.5,
+        tracking_valid=(status.pose_status == 0),
+        status_text=f"BEV | libre={status.floor_area_m2:.2f}m2 | blq={status.blocked_area_m2:.2f}m2",
+        map_size_px=320,
     )
-    bx = cam_w + 24
-    canvas[12 : 12 + bev_size, bx : bx + bev_size] = bev
+    bev = cv2.resize(bev_raw, (bev_box, bev_box), interpolation=cv2.INTER_LINEAR)
+    span_m = engine.memory.size_cells * engine.memory.resolution_m
+    if span_m > 1e-3:
+        sx = bev_box / float(bev_raw.shape[1])
+        sy = bev_box / float(bev_raw.shape[0])
+        cpx = int(round(((cam_xy[0] - engine.memory.origin_x) / span_m * 320.0) * sx))
+        cpy = int(round((52.0 + (1.0 - (cam_xy[1] - engine.memory.origin_y) / span_m) * 320.0) * sy))
+        wpx = int(round(((cam_xy[0] + walk_xy[0] * 0.65 - engine.memory.origin_x) / span_m * 320.0) * sx))
+        wpy = int(round((52.0 + (1.0 - (cam_xy[1] + walk_xy[1] * 0.65 - engine.memory.origin_y) / span_m) * 320.0) * sy))
+        if 0 <= cpx < bev_box and 0 <= cpy < bev_box:
+            cv2.arrowedLine(bev, (cpx, cpy), (wpx, wpy), (255, 255, 255), 2, cv2.LINE_AA, tipLength=0.25)
 
-    # 3. Telemetría compacta derecha abajo
-    ty = 12 + bev_size + 22
+    bx = cam_w + 24
+    canvas[12 : 12 + bev_box, bx + 36 : bx + 36 + bev_box] = bev
+
+    # 3. Telemetría compacta derecha abajo (436 px de ancho disponibles)
+    ty = 12 + bev_box + 22
     sync_str = f"{status.sync_error_ms:.1f}ms" if status.sync_error_ms is not None else "N/A"
     lines_txt = [
         f"6DoF: {'OK' if status.pose_status == 0 else 'INIT/LOST'} gen={status.recenter_gen} H={status.eye_height_m:.2f}m",
         f"XYZ(m): ({status.pos_ros[0]:+.2f}, {status.pos_ros[1]:+.2f}, {status.pos_ros[2]:+.2f})",
-        f"Cabeza YPR: {status.ypr_deg[0]:+.1f}/{status.ypr_deg[1]:+.1f}/{status.ypr_deg[2]:+.1f}  Marcha: {walk_deg:+.1f} ({'MOV' if status.is_walking else 'QUIETO'})",
+        f"YPR: {status.ypr_deg[0]:+.1f}/{status.ypr_deg[1]:+.1f}/{status.ypr_deg[2]:+.1f}  Marcha: {walk_deg:+.1f} ({'MOV' if status.is_walking else 'QUIETO'})",
         f"IA: {status.model_id} | {status.inference_ms:.1f}ms | {status.perception_hz:.1f}Hz | sync={sync_str}",
         f"Suelo libre: {status.floor_area_m2:.2f} m2 | Bloqueado: {status.blocked_area_m2:.2f} m2",
     ]
@@ -173,7 +190,7 @@ def compose_dev_dashboard(
             line,
             (bx, ty + idx * 24),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.44,
+            0.42,
             (225, 230, 235),
             1,
             cv2.LINE_AA,
