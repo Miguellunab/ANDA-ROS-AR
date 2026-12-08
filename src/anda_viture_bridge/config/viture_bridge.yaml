@@ -1,0 +1,17 @@
+anda_viture_bridge:
+  ros__parameters:
+    udp_host: "127.0.0.1"
+    udp_port: 19735
+    world_frame: "viture_odom"
+    glasses_frame: "viture_glasses_link"
+    imu_frame: "viture_imu_link"
+    rgb_optical_frame: "viture_rgb_optical_frame"
+    # Ajustar si las pruebas fisicas de IMU confirman factor g -> m/s^2 o deg/s -> rad/s
+    accel_scale: 1.0
+    gyro_scale: 1.0
+    imu_is_opengl_frame: true
+    # Extrinseca glasses -> camara RGB frontal sin calibrar por defecto (solo rotacion optica)
+    rgb_extrinsic_xyz: [0.0, 0.0, 0.0]
+    rgb_extrinsic_xyzw: [-0.5, 0.5, -0.5, 0.5]
+    rgb_extrinsic_calibrated: false
+    poll_period_s: 0.005
