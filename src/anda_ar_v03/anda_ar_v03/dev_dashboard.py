@@ -1,0 +1,181 @@
+"""Renderizado del Dev Viewer (RGB + segmentación + líneas proyectadas + BEV + telemetría)."""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import cv2
+import numpy as np
+
+from anda_ar_perception.segmenter import render_segmentation_rgb
+from anda_ar_v02.v02_renderer import render_memory_map_bgr
+
+from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+from anda_ar_v03.pose_buffer import project_world_points_to_rgb
+
+
+def compose_dev_dashboard(
+    engine: GaitEngine,
+    status: EngineStatus,
+    show_segmentation: bool = True,
+    recording: bool = False,
+) -> np.ndarray:
+    """Compone panel 1160x540 para desarrollo en la pantalla del Mac."""
+    cam_w, cam_h = 768, 432
+    panel_w, panel_h = 1160, 540
+    canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
+    canvas[:] = (18, 20, 24)
+
+    # 1. Vista cámara RGB + segmentación + líneas proyectadas
+    if engine.latest_rgb_bgr is not None:
+        rgb_view = cv2.resize(engine.latest_rgb_bgr, (cam_w, cam_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        rgb_view = np.full((cam_h, cam_w, 3), 24, dtype=np.uint8)
+        cv2.putText(
+            rgb_view,
+            "Esperando camara RGB frontal VITURE...",
+            (130, cam_h // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (180, 180, 180),
+            2,
+        )
+
+    if show_segmentation and engine.latest_seg is not None:
+        seg_rgb = render_segmentation_rgb(engine.latest_seg.mask)
+        seg_bgr = cv2.resize(seg_rgb[:, :, ::-1], (cam_w, cam_h), interpolation=cv2.INTER_NEAREST)
+        rgb_view = cv2.addWeighted(rgb_view, 0.62, seg_bgr, 0.38, 0.0)
+
+    # Proyectar líneas 3D ancladas reales sobre la vista RGB usando pose 6DoF actual
+    latest_pose = engine.pose_buffer.latest
+    if (
+        latest_pose is not None
+        and latest_pose.status == 0
+        and status.z_floor_m is not None
+        and status.lines_snapshot
+    ):
+        K_view, D_view = engine.calib.rgb_camera.intrinsics_for_size(cam_w, cam_h)
+        t_gr = engine.calib.rgb_extrinsic.translation_m
+        r_gr = engine.calib.rgb_extrinsic.rotation_matrix()
+        z_fl = float(status.z_floor_m)
+
+        for line in status.lines_snapshot:
+            if line.opacity <= 0.02:
+                continue
+            c_xy = line.corners_xy()
+            pts_w = np.column_stack([c_xy, np.full(4, z_fl, dtype=np.float64)])
+            uv, front = project_world_points_to_rgb(
+                pts_w, latest_pose.pos_ros, latest_pose.quat_ros_xyzw, t_gr, r_gr, K_view, D_view
+            )
+            if not np.all(front) or not np.all(np.isfinite(uv)):
+                continue
+            poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+            cv2.fillPoly(rgb_view, [poly], (40, 235, 70))
+            cv2.polylines(rgb_view, [poly], True, (180, 255, 190), 1, cv2.LINE_AA)
+            ctr = np.mean(uv, axis=0)
+            if 0 <= ctr[0] < cam_w and 0 <= ctr[1] < cam_h:
+                cv2.putText(
+                    rgb_view,
+                    f"#{line.line_id}",
+                    (int(ctr[0]) - 10, int(ctr[1]) - 6),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42,
+                    (240, 255, 240),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+    state_colors = {
+        "ACTIVE": (40, 215, 75),
+        "NO_SAFE_FLOOR": (0, 175, 255),
+        "WAITING_PERCEPTION": (0, 210, 240),
+        "TRACKING_LOST": (60, 60, 240),
+    }
+    badge_col = state_colors.get(status.state_code, (160, 160, 160))
+    cv2.rectangle(rgb_view, (10, 10), (265, 40), (15, 15, 18), -1)
+    cv2.rectangle(rgb_view, (10, 10), (265, 40), badge_col, 2)
+    cv2.putText(
+        rgb_view,
+        f"{status.state_code} ({status.active_lines} lin)",
+        (18, 31),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.58,
+        badge_col,
+        2,
+        cv2.LINE_AA,
+    )
+
+    if recording:
+        cv2.circle(rgb_view, (cam_w - 64, 24), 7, (40, 40, 245), -1)
+        cv2.putText(rgb_view, "REC", (cam_w - 50, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (70, 70, 255), 2)
+
+    canvas[12 : 12 + cam_h, 12 : 12 + cam_w] = rgb_view
+
+    # Barra de advertencias de calibración bajo cámara
+    warns = engine.calib.uncalibrated_warnings()
+    warn_txt = "Calibracion: OK" if not warns else ("Nominal: " + " | ".join(warns))
+    cv2.putText(
+        canvas,
+        warn_txt,
+        (14, cam_h + 40),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.48,
+        (100, 220, 130) if not warns else (80, 200, 255),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        canvas,
+        "Atajos: [R]ecenter  [S]egmentacion  [V]Grabar  [+/-]Altura  [Q]Salir",
+        (14, cam_h + 72),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.50,
+        (200, 205, 215),
+        1,
+        cv2.LINE_AA,
+    )
+
+    # 2. Mapa métrico superior BEV (360x360)
+    bev_size = 360
+    cam_xy = np.array([status.pos_ros[0], status.pos_ros[1]], dtype=np.float64)
+    yaw_rad = math.radians(status.ypr_deg[0])
+    head_xy = np.array([math.cos(yaw_rad), math.sin(yaw_rad)], dtype=np.float64)
+    walk_deg = status.walk_heading_deg if status.walk_heading_deg is not None else status.ypr_deg[0]
+    walk_rad = math.radians(walk_deg)
+    walk_xy = np.array([math.cos(walk_rad), math.sin(walk_rad)], dtype=np.float64)
+
+    bev = render_memory_map_bgr(
+        engine.memory,
+        cam_xy=cam_xy,
+        fwd_xy=head_xy,
+        lines=status.lines_snapshot,
+        walk_heading_xy=walk_xy,
+        size_px=bev_size,
+        view_radius_m=4.5,
+    )
+    bx = cam_w + 24
+    canvas[12 : 12 + bev_size, bx : bx + bev_size] = bev
+
+    # 3. Telemetría compacta derecha abajo
+    ty = 12 + bev_size + 22
+    sync_str = f"{status.sync_error_ms:.1f}ms" if status.sync_error_ms is not None else "N/A"
+    lines_txt = [
+        f"6DoF: {'OK' if status.pose_status == 0 else 'INIT/LOST'} gen={status.recenter_gen} H={status.eye_height_m:.2f}m",
+        f"XYZ(m): ({status.pos_ros[0]:+.2f}, {status.pos_ros[1]:+.2f}, {status.pos_ros[2]:+.2f})",
+        f"Cabeza YPR: {status.ypr_deg[0]:+.1f}/{status.ypr_deg[1]:+.1f}/{status.ypr_deg[2]:+.1f}  Marcha: {walk_deg:+.1f} ({'MOV' if status.is_walking else 'QUIETO'})",
+        f"IA: {status.model_id} | {status.inference_ms:.1f}ms | {status.perception_hz:.1f}Hz | sync={sync_str}",
+        f"Suelo libre: {status.floor_area_m2:.2f} m2 | Bloqueado: {status.blocked_area_m2:.2f} m2",
+    ]
+    for idx, line in enumerate(lines_txt):
+        cv2.putText(
+            canvas,
+            line,
+            (bx, ty + idx * 24),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            (225, 230, 235),
+            1,
+            cv2.LINE_AA,
+        )
+    return canvas

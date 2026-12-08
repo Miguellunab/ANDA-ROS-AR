@@ -1,0 +1,500 @@
+"""Nodo ROS 2 unificado para ANDA V0.3.0 (puente Carina/RGB + percepción ONNX + planificador)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import threading
+import time
+from typing import Optional
+
+import cv2
+from geometry_msgs.msg import Point, PoseStamped
+import numpy as np
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from sensor_msgs.msg import CompressedImage, Imu
+from std_msgs.msg import Int32, String
+from visualization_msgs.msg import Marker, MarkerArray
+
+from anda_ar_v03.calibration import load_calibration_config
+from anda_ar_v03.dev_dashboard import compose_dev_dashboard
+from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+from anda_ar_v03.session_io import SessionRecorder
+
+RGB_MAGIC_V1 = 0x41524742  # 'ARGB'
+RGB_HDR_V1_FMT = "<IIIIQI"
+RGB_HDR_V1_SIZE = struct.calcsize(RGB_HDR_V1_FMT)
+
+RGB_MAGIC_V2 = 0x41524732  # 'ARG2'
+RGB_HDR_V2_FMT = "<IIIIQQI"
+RGB_HDR_V2_SIZE = struct.calcsize(RGB_HDR_V2_FMT)
+
+
+def _recv_exact(sock: socket.socket, nbytes: int, stop_evt: threading.Event) -> Optional[bytes]:
+    buf = bytearray()
+    while len(buf) < nbytes and not stop_evt.is_set():
+        try:
+            chunk = sock.recv(nbytes - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        except socket.timeout:
+            continue
+        except OSError:
+            return None
+    return bytes(buf) if len(buf) == nbytes else None
+
+
+class AndaV03Node(Node):
+    """Coordina telemetría nativa VITURE, segmentación ECO, memoria espacial y visor Dev."""
+
+    def __init__(self) -> None:
+        super().__init__("anda_v03_node")
+        cv2.setNumThreads(1)
+
+        self.declare_parameter("calibration_file", "")
+        self.declare_parameter("models_dir", os.environ.get("ANDA_MODELS_DIR", "/Volumes/HumanDev/anda_env/models"))
+        self.declare_parameter("model_id", "auto")
+        self.declare_parameter("eye_height_m", -1.0)
+        self.declare_parameter("perception_target_fps", -1.0)
+        self.declare_parameter("udp_rx_port", 50051)
+        self.declare_parameter("udp_tx_port", 50052)
+        self.declare_parameter("rgb_tcp_port", 50053)
+        self.declare_parameter("enable_rgb", True)
+        self.declare_parameter("enable_perception", True)
+        self.declare_parameter("record_dir", "")
+        self.declare_parameter("recordings_root", os.environ.get("ANDA_RECORDINGS_DIR", "/Volumes/HumanDev/ANDA-V030-Recordings"))
+        self.declare_parameter("save_debug_path", "")
+
+        calib_file = str(self.get_parameter("calibration_file").value or "")
+        self.calib = load_calibration_config(calib_file if calib_file else None)
+
+        eye_override = float(self.get_parameter("eye_height_m").value)
+        if eye_override > 0.2:
+            self.calib.gait.eye_height_m = eye_override
+        fps_override = float(self.get_parameter("perception_target_fps").value)
+        if fps_override > 0.0:
+            self.calib.gait.perception_target_fps = fps_override
+
+        models_dir = str(self.get_parameter("models_dir").value)
+        model_id = str(self.get_parameter("model_id").value)
+        enable_perc = bool(self.get_parameter("enable_perception").value)
+
+        self.engine = GaitEngine(
+            self.calib,
+            models_dir=models_dir,
+            model_id=model_id,
+            enable_perception=enable_perc,
+        )
+        self._lock = threading.Lock()
+
+        rx_port = int(self.get_parameter("udp_rx_port").value)
+        tx_port = int(self.get_parameter("udp_tx_port").value)
+        self.rgb_tcp_port = int(self.get_parameter("rgb_tcp_port").value)
+        self.enable_rgb = bool(self.get_parameter("enable_rgb").value)
+        self.recordings_root = Path(str(self.get_parameter("recordings_root").value))
+        self.save_debug_path = str(self.get_parameter("save_debug_path").value or "")
+
+        self.rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.rx_sock.bind(("127.0.0.1", rx_port))
+        self.rx_sock.setblocking(False)
+
+        self.tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.tx_addr = ("127.0.0.1", tx_port)
+
+        self.pose_pub = self.create_publisher(PoseStamped, "/anda/pose", 10)
+        self.imu_pub = self.create_publisher(Imu, "/anda/imu", 20)
+        self.tracking_pub = self.create_publisher(Int32, "/anda/tracking_status", 10)
+        self.rgb_comp_pub = self.create_publisher(CompressedImage, "/anda/rgb/image_raw/compressed", 5)
+        self.lines_pub = self.create_publisher(MarkerArray, "/anda/v03/gait_lines", 10)
+        self.status_pub = self.create_publisher(String, "/anda/v03/status", 10)
+        self.debug_pub = self.create_publisher(CompressedImage, "/anda/v03/debug_image/compressed", 2)
+
+        self.ctrl_sub = self.create_subscription(String, "/anda/v03/control", self._on_control, 10)
+
+        self._stop_evt = threading.Event()
+        self._frame_evt = threading.Event()
+        self._pending_bgr: Optional[np.ndarray] = None
+        self._pending_cap_ns: int = 0
+        self._pending_seq: int = 0
+
+        self._show_seg = True
+        self._hud_on = False
+        self._recorder_lock = threading.Lock()
+        self._recorder: Optional[SessionRecorder] = None
+        rec_dir = str(self.get_parameter("record_dir").value or "")
+        if rec_dir:
+            self._start_recording(Path(rec_dir))
+
+        self._last_debug_tp = 0.0
+        self._last_save_tp = 0.0
+        self._last_log_tp = time.monotonic()
+
+        self._rgb_thread: Optional[threading.Thread] = None
+        if self.enable_rgb:
+            self._rgb_thread = threading.Thread(target=self._rgb_tcp_loop, daemon=True)
+            self._rgb_thread.start()
+
+        self._perc_thread: Optional[threading.Thread] = None
+        if enable_perc and self.engine.segmenter is not None:
+            self._perc_thread = threading.Thread(target=self._perception_loop, daemon=True)
+            self._perc_thread.start()
+
+        self.poll_timer = self.create_timer(0.015, self._poll_udp)
+        self.plan_timer = self.create_timer(0.040, self._tick_plan)  # 25 Hz
+
+        self.get_logger().info(
+            f"ANDA V0.3.0 ready | UDP :{rx_port} -> ROS2 -> UDP :{tx_port}, RGB TCP :{self.rgb_tcp_port} | "
+            f"model={self.engine.active_model_id}, proc={self.calib.gait.process_width}x{self.calib.gait.process_height}@{self.calib.gait.perception_target_fps:.1f}Hz"
+        )
+
+    def _start_recording(self, target_dir: Optional[Path] = None) -> None:
+        with self._recorder_lock:
+            if self._recorder is not None:
+                return
+            out = target_dir or (self.recordings_root / f"session_{time.strftime('%Y%m%d_%H%M%S')}")
+            self._recorder = SessionRecorder(out, meta={"version": "0.3.0", "calibration": self.calib.to_dict()})
+            self.get_logger().info(f"Recording session -> {out}")
+
+    def _stop_recording(self) -> None:
+        with self._recorder_lock:
+            if self._recorder is None:
+                return
+            counts = self._recorder.close()
+            self.get_logger().info(f"Recording stopped ({counts['poses']} poses, {counts['frames']} frames)")
+            self._recorder = None
+
+    def _send_native_cmd(self, payload: dict) -> None:
+        try:
+            self.tx_sock.sendto(json.dumps(payload).encode("utf-8"), self.tx_addr)
+        except OSError:
+            pass
+
+    def _on_control(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        cmd = str(data.get("cmd", "")).lower()
+        if cmd == "recenter":
+            self._send_native_cmd({"cmd": "recenter"})
+        elif cmd == "toggle_seg":
+            self._show_seg = not self._show_seg
+        elif cmd == "toggle_hud":
+            self._hud_on = not self._hud_on
+            self._send_native_cmd({"cmd": "hud", "show": self._hud_on})
+        elif cmd == "toggle_record":
+            with self._recorder_lock:
+                is_rec = self._recorder is not None
+            if is_rec:
+                self._stop_recording()
+            else:
+                self._start_recording()
+        elif cmd == "eye_height_delta":
+            delta = float(data.get("delta", 0.0))
+            with self._lock:
+                self.engine.set_eye_height(self.engine.eye_height_m + delta)
+
+    def _rgb_tcp_loop(self) -> None:
+        while not self._stop_evt.is_set():
+            sock: Optional[socket.socket] = None
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(1.0)
+                sock.connect(("127.0.0.1", self.rgb_tcp_port))
+                self.get_logger().info(f"Connected to AndaAR_v030 RGB TCP stream :{self.rgb_tcp_port}")
+                while not self._stop_evt.is_set():
+                    head4 = _recv_exact(sock, 4, self._stop_evt)
+                    if head4 is None:
+                        break
+                    (magic,) = struct.unpack("<I", head4)
+                    if magic == RGB_MAGIC_V2:
+                        rest = _recv_exact(sock, RGB_HDR_V2_SIZE - 4, self._stop_evt)
+                        if rest is None:
+                            break
+                        seq, w, h, sdk_ts_ns, cap_mono_ns, size = struct.unpack("<IIIQQI", rest)
+                    elif magic == RGB_MAGIC_V1:
+                        rest = _recv_exact(sock, RGB_HDR_V1_SIZE - 4, self._stop_evt)
+                        if rest is None:
+                            break
+                        seq, w, h, sdk_ts_ns, size = struct.unpack("<IIIQI", rest)
+                        cap_mono_ns = time.monotonic_ns()
+                    else:
+                        self.get_logger().warn(f"Invalid RGB magic 0x{magic:08X}")
+                        break
+
+                    if size == 0 or size > 16 * 1024 * 1024:
+                        break
+                    jpeg_bytes = _recv_exact(sock, size, self._stop_evt)
+                    if jpeg_bytes is None:
+                        break
+
+                    with self._recorder_lock:
+                        if self._recorder is not None:
+                            self._recorder.write_frame(jpeg_bytes, cap_mono_ns, sdk_ts_ns, seq, w, h)
+
+                    comp = CompressedImage()
+                    comp.header.stamp = self.get_clock().now().to_msg()
+                    comp.header.frame_id = "anda_rgb_optical"
+                    comp.format = "jpeg"
+                    comp.data = jpeg_bytes
+                    self.rgb_comp_pub.publish(comp)
+
+                    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+                    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                    if bgr is None:
+                        continue
+
+                    pw = int(self.calib.gait.process_width)
+                    ph = int(self.calib.gait.process_height)
+                    proc_bgr = cv2.resize(bgr, (pw, ph), interpolation=cv2.INTER_AREA) if (bgr.shape[1] != pw or bgr.shape[0] != ph) else bgr
+
+                    with self._lock:
+                        self.engine.latest_rgb_bgr = proc_bgr
+                        self.engine.latest_rgb_mono_ns = int(cap_mono_ns)
+                        self._pending_bgr = proc_bgr
+                        self._pending_cap_ns = int(cap_mono_ns)
+                        self._pending_seq = int(seq)
+                    self._frame_evt.set()
+            except OSError:
+                if not self._stop_evt.is_set():
+                    time.sleep(0.4)
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+    def _perception_loop(self) -> None:
+        target_fps = float(self.calib.gait.perception_target_fps)
+        min_period = (1.0 / target_fps) if target_fps > 0.0 else 0.0
+        last_start = 0.0
+        last_processed_seq = -1
+
+        while not self._stop_evt.is_set():
+            if not self._frame_evt.wait(timeout=0.25):
+                continue
+            self._frame_evt.clear()
+
+            now_m = time.monotonic()
+            if min_period > 0.0 and (now_m - last_start) < min_period:
+                time.sleep(max(0.0, min_period - (now_m - last_start)))
+
+            with self._lock:
+                bgr = self._pending_bgr
+                cap_ns = self._pending_cap_ns
+                seq = self._pending_seq
+                expected_gen = self.engine.recenter_gen if self.engine.recenter_gen > 0 else None
+                synced = self.engine.pose_buffer.lookup(cap_ns, expected_gen=expected_gen) if bgr is not None else None
+
+            if bgr is None or seq == last_processed_seq or synced is None:
+                continue
+
+            last_start = time.monotonic()
+            last_processed_seq = seq
+            pkg = self.engine.compute_perception_update(bgr, cap_ns, synced)
+            if pkg is None:
+                continue
+
+            with self._lock:
+                self.engine.apply_perception_update(pkg, time.monotonic())
+
+    def _poll_udp(self) -> None:
+        now_s = time.monotonic()
+        for _ in range(24):
+            try:
+                data, _ = self.rx_sock.recvfrom(8192)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+
+            try:
+                pkt = json.loads(data.decode("utf-8"))
+            except Exception:
+                continue
+
+            with self._recorder_lock:
+                if self._recorder is not None:
+                    self._recorder.write_pose(pkt)
+
+            pose = pkt.get("pose")
+            if pose and len(pose) == 7:
+                mono_ns = int(pkt.get("mono_ns", time.monotonic_ns()))
+                gen = int(pkt.get("gen", 1))
+                status = int(pkt.get("status", 1))
+                with self._lock:
+                    sample = self.engine.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
+
+                stamp = self.get_clock().now().to_msg()
+                ps = PoseStamped()
+                ps.header.stamp = stamp
+                ps.header.frame_id = "anda_world"
+                ps.pose.position.x = float(sample.pos_ros[0])
+                ps.pose.position.y = float(sample.pos_ros[1])
+                ps.pose.position.z = float(sample.pos_ros[2])
+                ps.pose.orientation.x = float(sample.quat_ros_xyzw[0])
+                ps.pose.orientation.y = float(sample.quat_ros_xyzw[1])
+                ps.pose.orientation.z = float(sample.quat_ros_xyzw[2])
+                ps.pose.orientation.w = float(sample.quat_ros_xyzw[3])
+                self.pose_pub.publish(ps)
+
+                st_msg = Int32()
+                st_msg.data = status
+                self.tracking_pub.publish(st_msg)
+
+            imu = pkt.get("imu")
+            if imu and len(imu) == 6:
+                im = Imu()
+                im.header.stamp = self.get_clock().now().to_msg()
+                im.header.frame_id = "anda_imu"
+                im.linear_acceleration.x = float(imu[0])
+                im.linear_acceleration.y = float(imu[1])
+                im.linear_acceleration.z = float(imu[2])
+                im.angular_velocity.x = float(imu[3])
+                im.angular_velocity.y = float(imu[4])
+                im.angular_velocity.z = float(imu[5])
+                im.orientation_covariance[0] = -1.0
+                self.imu_pub.publish(im)
+
+    def _tick_plan(self) -> None:
+        now_s = time.monotonic()
+        with self._lock:
+            st: EngineStatus = self.engine.step_plan(now_s)
+
+        # Enviar quads (o lista vacía [] para borrar instantáneamente) a AndaAR_v030
+        try:
+            payload = json.dumps({"gen": st.recenter_gen, "quads": st.quads_gl}, separators=(",", ":")).encode("utf-8")
+            self.tx_sock.sendto(payload, self.tx_addr)
+        except OSError:
+            pass
+
+        # Publicar MarkerArray + estado JSON
+        self._publish_markers_and_status(st)
+
+        # Renderizar Dev Viewer solo si hay suscriptores o save_debug_path
+        need_debug = self.debug_pub.get_subscription_count() > 0
+        need_save = bool(self.save_debug_path) and (now_s - self._last_save_tp) >= 0.8
+        if (need_debug and (now_s - self._last_debug_tp) >= 0.08) or need_save:
+            with self._recorder_lock:
+                is_rec = self._recorder is not None
+            with self._lock:
+                dash = compose_dev_dashboard(self.engine, st, show_segmentation=self._show_seg, recording=is_rec)
+            ok, enc = cv2.imencode(".jpg", dash, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if ok:
+                jpg_bytes = enc.tobytes()
+                if need_debug:
+                    msg = CompressedImage()
+                    msg.header.stamp = self.get_clock().now().to_msg()
+                    msg.header.frame_id = "anda_dev_dashboard"
+                    msg.format = "jpeg"
+                    msg.data = jpg_bytes
+                    self.debug_pub.publish(msg)
+                    self._last_debug_tp = now_s
+                if need_save:
+                    try:
+                        p = Path(self.save_debug_path)
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = p.with_name(p.name + ".tmp")
+                        tmp.write_bytes(jpg_bytes)
+                        tmp.replace(p)
+                        self._last_save_tp = now_s
+                    except OSError:
+                        pass
+
+        if (now_s - self._last_log_tp) >= 4.0:
+            self._last_log_tp = now_s
+            self.get_logger().info(
+                f"state={st.state_code} lines={st.active_lines} floor={st.floor_area_m2:.2f}m2 "
+                f"model={st.model_id} inf={st.inference_ms:.1f}ms perc={st.perception_hz:.1f}Hz "
+                f"sync={f'{st.sync_error_ms:.1f}ms' if st.sync_error_ms is not None else 'N/A'}"
+            )
+
+    def _publish_markers_and_status(self, st: EngineStatus) -> None:
+        stamp = self.get_clock().now().to_msg()
+        ma = MarkerArray()
+        clear_m = Marker()
+        clear_m.header.stamp = stamp
+        clear_m.header.frame_id = "anda_world"
+        clear_m.ns = "gait_bars"
+        clear_m.id = 0
+        clear_m.action = Marker.DELETEALL
+        ma.markers.append(clear_m)
+
+        if st.lines_snapshot and st.z_floor_m is not None:
+            m = Marker()
+            m.header.stamp = stamp
+            m.header.frame_id = "anda_world"
+            m.ns = "gait_bars"
+            m.id = 1
+            m.type = Marker.LINE_LIST
+            m.action = Marker.ADD
+            m.scale.x = 0.035
+            m.color.r = 0.0
+            m.color.g = 0.9
+            m.color.b = 0.25
+            m.color.a = 1.0
+            z_fl = float(st.z_floor_m)
+            for ln in st.lines_snapshot:
+                if ln.opacity <= 0.02:
+                    continue
+                p0 = ln.center_xy - ln.half_left_m * ln.tangent_xy
+                p1 = ln.center_xy + ln.half_right_m * ln.tangent_xy
+                m.points.append(Point(x=float(p0[0]), y=float(p0[1]), z=z_fl))
+                m.points.append(Point(x=float(p1[0]), y=float(p1[1]), z=z_fl))
+            if m.points:
+                ma.markers.append(m)
+        self.lines_pub.publish(ma)
+
+        status_msg = String()
+        status_msg.data = json.dumps(
+            {
+                "state": st.state_code,
+                "gen": st.recenter_gen,
+                "pose_status": st.pose_status,
+                "lines": st.active_lines,
+                "floor_area_m2": round(st.floor_area_m2, 3),
+                "blocked_area_m2": round(st.blocked_area_m2, 3),
+                "model_id": st.model_id,
+                "inference_ms": round(st.inference_ms, 2),
+                "perception_hz": round(st.perception_hz, 2),
+                "sync_error_ms": round(st.sync_error_ms, 2) if st.sync_error_ms is not None else None,
+            }
+        )
+        self.status_pub.publish(status_msg)
+
+    def destroy_node(self) -> None:
+        self._stop_evt.set()
+        self._frame_evt.set()
+        self._stop_recording()
+        if self._rgb_thread is not None and self._rgb_thread.is_alive():
+            self._rgb_thread.join(timeout=1.5)
+        if self._perc_thread is not None and self._perc_thread.is_alive():
+            self._perc_thread.join(timeout=1.5)
+        self.rx_sock.close()
+        self.tx_sock.close()
+        super().destroy_node()
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = AndaV03Node()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
