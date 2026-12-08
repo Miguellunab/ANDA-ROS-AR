@@ -12,7 +12,11 @@ from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
 from anda_ar_v02.v02_renderer import render_memory_map_bgr
 
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
-from anda_ar_v03.pose_buffer import project_world_points_to_rgb
+from anda_ar_v03.pose_buffer import (
+    project_display_fov_to_rgb,
+    project_world_points_to_rgb,
+)
+from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
 
 
 def compose_dev_dashboard(
@@ -47,11 +51,20 @@ def compose_dev_dashboard(
         seg_bgr = cv2.resize(seg_bgr_small, (cam_w, cam_h), interpolation=cv2.INTER_NEAREST)
         rgb_view = cv2.addWeighted(rgb_view, 0.62, seg_bgr, 0.38, 0.0)
 
-    # Proyectar líneas 3D ancladas reales sobre la vista RGB usando pose 6DoF actual
+    # Proyectar líneas 3D ancladas reales sobre la vista RGB usando pose 6DoF sincronizada al frame RGB
+    synced = (
+        engine.pose_buffer.lookup(engine.latest_rgb_mono_ns, expected_gen=status.recenter_gen)
+        if engine.latest_rgb_mono_ns > 0
+        else None
+    )
     latest_pose = engine.pose_buffer.latest
+    pose_pos = synced[0] if synced is not None else (latest_pose.pos_ros if latest_pose is not None else None)
+    pose_quat = synced[1] if synced is not None else (latest_pose.quat_ros_xyzw if latest_pose is not None else None)
+    pose_ok = (synced is not None) or (latest_pose is not None and latest_pose.status == 0)
     if (
-        latest_pose is not None
-        and latest_pose.status == 0
+        pose_ok
+        and pose_pos is not None
+        and pose_quat is not None
         and status.z_floor_m is not None
         and status.lines_snapshot
     ):
@@ -66,7 +79,7 @@ def compose_dev_dashboard(
             c_xy = line.corners_xy()
             pts_w = np.column_stack([c_xy, np.full(4, z_fl, dtype=np.float64)])
             uv, front = project_world_points_to_rgb(
-                pts_w, latest_pose.pos_ros, latest_pose.quat_ros_xyzw, t_gr, r_gr, K_view, D_view
+                pts_w, pose_pos, pose_quat, t_gr, r_gr, K_view, D_view
             )
             if not np.all(front) or not np.all(np.isfinite(uv)):
                 continue
@@ -192,6 +205,303 @@ def compose_dev_dashboard(
             cv2.FONT_HERSHEY_SIMPLEX,
             0.42,
             (225, 230, 235),
+            1,
+            cv2.LINE_AA,
+        )
+    return canvas
+
+
+def compose_spatial_dashboard(
+    core: SpatialFloorCore,
+    status: SpatialStatus,
+    recording: bool = False,
+) -> np.ndarray:
+    """Compone panel 1280x620 para ANDA V0.3.1 (núcleo espacial sin IA)."""
+    cam_w, cam_h = 768, 432
+    panel_w, panel_h = 1280, 620
+    canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
+    canvas[:] = (16, 18, 22)
+
+    # Franja superior de modo controlado
+    cv2.rectangle(canvas, (0, 0), (panel_w, 30), (26, 36, 48), -1)
+    cv2.putText(
+        canvas,
+        "ANDA V0.3.1 | MODO DEV CONTROLADO (SUELO PLANO CONOCIDO - SIN IA - NO USAR COMO ASISTENCIA REAL)",
+        (14, 20),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.48,
+        (110, 220, 255),
+        1,
+        cv2.LINE_AA,
+    )
+
+    # 1. Vista cámara RGB sincronizada + rejilla de baldosas + FOV gafas + líneas ancladas
+    if core.latest_rgb_bgr is not None:
+        rgb_view = cv2.resize(core.latest_rgb_bgr, (cam_w, cam_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        rgb_view = np.full((cam_h, cam_w, 3), 24, dtype=np.uint8)
+        cv2.putText(
+            rgb_view,
+            "Esperando camara RGB frontal VITURE...",
+            (130, cam_h // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (180, 180, 180),
+            2,
+        )
+
+    synced = (
+        core.pose_buffer.lookup(core.latest_rgb_mono_ns, expected_gen=status.recenter_gen)
+        if core.latest_rgb_mono_ns > 0
+        else None
+    )
+    latest_pose = core.pose_buffer.latest
+    pose_pos = synced[0] if synced is not None else (latest_pose.pos_ros if latest_pose is not None else None)
+    pose_quat = synced[1] if synced is not None else (latest_pose.quat_ros_xyzw if latest_pose is not None else None)
+    pose_ok = (synced is not None) or (latest_pose is not None and latest_pose.status == 0)
+    sync_ms_val = synced[2] if synced is not None else None
+
+    if pose_ok and pose_pos is not None and pose_quat is not None and status.z_floor_m is not None:
+        K_view, D_view = core.calib.rgb_camera.intrinsics_for_size(cam_w, cam_h)
+        t_gr = core.calib.rgb_extrinsic.translation_m
+        r_gr = core.calib.rgb_extrinsic.rotation_matrix()
+        z_fl = float(status.z_floor_m)
+
+        # Rejilla del suelo para comparar alineación con baldosas
+        if status.grid_lines_gl:
+            pts_a = []
+            pts_b = []
+            for seg in status.grid_lines_gl:
+                # GL (x_right, y_up, z_back) -> ROS (-z, -x, y)
+                pts_a.append([-seg[2], -seg[0], seg[1]])
+                pts_b.append([-seg[5], -seg[3], seg[4]])
+            uv_a, fa = project_world_points_to_rgb(
+                np.asarray(pts_a, dtype=np.float64), pose_pos, pose_quat, t_gr, r_gr, K_view, D_view
+            )
+            uv_b, fb = project_world_points_to_rgb(
+                np.asarray(pts_b, dtype=np.float64), pose_pos, pose_quat, t_gr, r_gr, K_view, D_view
+            )
+            for i in range(len(pts_a)):
+                if fa[i] and fb[i] and np.all(np.isfinite(uv_a[i])) and np.all(np.isfinite(uv_b[i])):
+                    pa = (int(round(uv_a[i, 0])), int(round(uv_a[i, 1])))
+                    pb = (int(round(uv_b[i, 0])), int(round(uv_b[i, 1])))
+                    cv2.line(rgb_view, pa, pb, (190, 175, 40), 1, cv2.LINE_AA)
+
+        # Contorno proyectado del FOV de las gafas VITURE sobre la cámara RGB
+        fov_uv = project_display_fov_to_rgb(
+            pose_pos, pose_quat, z_fl, core.calib.display_optics, t_gr, r_gr, K_view, D_view
+        )
+        if fov_uv is not None:
+            fov_poly = np.round(fov_uv).astype(np.int32).reshape(-1, 1, 2)
+            cv2.polylines(rgb_view, [fov_poly], True, (220, 195, 70), 1, cv2.LINE_AA)
+
+        # Líneas transversales ancladas en el plano Z = z_floor_m
+        for line in status.lines_snapshot:
+            pts_w = line.corners_world()
+            uv, front = project_world_points_to_rgb(
+                pts_w, pose_pos, pose_quat, t_gr, r_gr, K_view, D_view
+            )
+            if not np.all(front) or not np.all(np.isfinite(uv)):
+                continue
+            poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+            if line.in_glasses_fov:
+                cv2.fillPoly(rgb_view, [poly], (35, 230, 75))
+                cv2.polylines(rgb_view, [poly], True, (180, 255, 195), 1, cv2.LINE_AA)
+            else:
+                cv2.polylines(rgb_view, [poly], True, (40, 200, 220), 2, cv2.LINE_AA)
+            ctr = np.mean(uv, axis=0)
+            if 0 <= ctr[0] < cam_w and 0 <= ctr[1] < cam_h:
+                cv2.putText(
+                    rgb_view,
+                    f"#{line.line_id} {line.dist_along_track_m:.2f}m",
+                    (int(ctr[0]) - 26, int(ctr[1]) - 6),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.40,
+                    (245, 255, 245) if line.in_glasses_fov else (180, 240, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+    state_colors = {
+        "ACTIVE_VISIBLE": (40, 220, 80),
+        "ACTIVE_OUT_OF_FOV": (0, 200, 255),
+        "WAIT_FLOOR_CALIB": (0, 165, 255),
+        "TRACKING_LOST": (60, 60, 245),
+    }
+    badge_col = state_colors.get(status.state_code, (180, 180, 180))
+    cv2.rectangle(rgb_view, (10, 10), (350, 40), (14, 15, 18), -1)
+    cv2.rectangle(rgb_view, (10, 10), (350, 40), badge_col, 2)
+    cv2.putText(
+        rgb_view,
+        f"{status.state_code} ({status.glasses_visible_lines}/{status.world_lines})",
+        (18, 30),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.54,
+        badge_col,
+        2,
+        cv2.LINE_AA,
+    )
+
+    if recording:
+        cv2.circle(rgb_view, (cam_w - 64, 24), 7, (40, 40, 245), -1)
+        cv2.putText(rgb_view, "REC", (cam_w - 50, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (70, 70, 255), 2)
+
+    y_cam0 = 38
+    canvas[y_cam0 : y_cam0 + cam_h, 12 : 12 + cam_w] = rgb_view
+
+    # Barra inferior izquierda: estado de calibración + últimos eventos + atajos
+    warns = core.calib.uncalibrated_warnings()
+    warn_txt = "Calib optica/RGB: OK" if not warns else "Nominal: " + ", ".join(warns)
+    warn_col = (100, 220, 130) if not warns else (80, 200, 255)
+    cv2.putText(
+        canvas,
+        f"Suelo={status.floor_calib_state} | {warn_txt}"[:94],
+        (14, y_cam0 + cam_h + 24),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.43,
+        warn_col,
+        1,
+        cv2.LINE_AA,
+    )
+    ev_tail = " | ".join(f"{e.t_s:.1f}s:{e.kind}" for e in status.recent_events[-3:]) if status.recent_events else "sin eventos"
+    cv2.putText(
+        canvas,
+        f"Eventos: {ev_tail}"[:96],
+        (14, y_cam0 + cam_h + 48),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.41,
+        (185, 200, 210),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        canvas,
+        "Atajos: [C]Calib.Piso  [T]Toque  [G]Rejilla  [L]FijarRumbo  [R]Recentrar  [+/-]5cm  [[/]]1cm  [H]HUD  [V]Rec  [W]Guardar  [Q]Salir",
+        (14, panel_h - 14),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.42,
+        (215, 220, 230),
+        1,
+        cv2.LINE_AA,
+    )
+
+    # 2. Mapa métrico superior BEV (460x320) en columna derecha
+    bx = cam_w + 24
+    bev_w, bev_h = 468, 320
+    bev = np.full((bev_h, bev_w, 3), 22, dtype=np.uint8)
+    span_m = 6.0
+    px_per_m = 44.0
+    cx_bev = bev_w // 2
+    cy_bev = bev_h // 2 + 12
+
+    ux, uy = float(status.pos_ros[0]), float(status.pos_ros[1])
+
+    def world_to_bev(wx: float, wy: float) -> Tuple[int, int]:
+        # +X adelante -> arriba (-py), +Y izquierda -> izquierda (-px)
+        dx = wx - ux
+        dy = wy - uy
+        px = int(round(cx_bev - dy * px_per_m))
+        py = int(round(cy_bev - dx * px_per_m))
+        return px, py
+
+    # Grilla métrica cada 0.5m anclada al origen del mundo
+    x_min = math.floor((ux - span_m * 0.5) * 2.0) * 0.5
+    x_max = math.ceil((ux + span_m * 0.5) * 2.0) * 0.5
+    y_min = math.floor((uy - span_m * 0.5) * 2.0) * 0.5
+    y_max = math.ceil((uy + span_m * 0.5) * 2.0) * 0.5
+    gx = x_min
+    while gx <= x_max + 1e-6:
+        p0 = world_to_bev(gx, y_min)
+        p1 = world_to_bev(gx, y_max)
+        col = (44, 48, 54) if abs(round(gx) - gx) > 0.05 else (58, 64, 72)
+        cv2.line(bev, p0, p1, col, 1)
+        gx += 0.5
+    gy = y_min
+    while gy <= y_max + 1e-6:
+        p0 = world_to_bev(x_min, gy)
+        p1 = world_to_bev(x_max, gy)
+        col = (44, 48, 54) if abs(round(gy) - gy) > 0.05 else (58, 64, 72)
+        cv2.line(bev, p0, p1, col, 1)
+        gy += 0.5
+
+    # Origen calibrado
+    if core.calib_origin_xy is not None:
+        ox, oy = world_to_bev(float(core.calib_origin_xy[0]), float(core.calib_origin_xy[1]))
+        if 0 <= ox < bev_w and 28 <= oy < bev_h:
+            cv2.circle(bev, (ox, oy), 4, (200, 140, 60), 1, cv2.LINE_AA)
+            cv2.putText(bev, "O", (ox + 5, oy - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (200, 140, 60), 1)
+
+    # Estela del usuario
+    if len(core.trail_xy) >= 2:
+        pts_tr = [world_to_bev(float(p[0]), float(p[1])) for p in core.trail_xy]
+        cv2.polylines(bev, [np.asarray(pts_tr, dtype=np.int32)], False, (120, 170, 210), 1, cv2.LINE_AA)
+
+    # Líneas ancladas en el plano
+    for ln in status.lines_snapshot:
+        c_xy = ln.corners_xy()
+        poly = np.asarray([world_to_bev(float(p[0]), float(p[1])) for p in c_xy], dtype=np.int32).reshape(-1, 1, 2)
+        col = (40, 225, 80) if ln.in_glasses_fov else (40, 160, 190)
+        cv2.fillPoly(bev, [poly], col)
+        pc = world_to_bev(float(ln.center_xy[0]), float(ln.center_xy[1]))
+        if 4 <= pc[0] < bev_w - 30 and 30 <= pc[1] < bev_h - 6:
+            y_off = -5 if (ln.line_id % 2 == 0) else 12
+            cv2.putText(bev, f"#{ln.line_id}", (pc[0] - 10, pc[1] + y_off), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (235, 245, 235), 1, cv2.LINE_AA)
+
+    # Flechas en BEV: PISTA (blanco), CABEZA (cian), MOVIMIENTO (amarillo)
+    cv2.circle(bev, (cx_bev, cy_bev), 5, (255, 255, 255), -1)
+    tr_rad = math.radians(status.track_heading_deg)
+    pt_tr = world_to_bev(ux + 0.90 * math.cos(tr_rad), uy + 0.90 * math.sin(tr_rad))
+    cv2.arrowedLine(bev, (cx_bev, cy_bev), pt_tr, (230, 230, 230), 1, cv2.LINE_AA, tipLength=0.20)
+
+    hd_rad = math.radians(status.head_yaw_deg)
+    pt_hd = world_to_bev(ux + 0.72 * math.cos(hd_rad), uy + 0.72 * math.sin(hd_rad))
+    cv2.arrowedLine(bev, (cx_bev, cy_bev), pt_hd, (255, 215, 40), 2, cv2.LINE_AA, tipLength=0.25)
+
+    if status.move_heading_deg is not None:
+        mv_rad = math.radians(status.move_heading_deg)
+        pt_mv = world_to_bev(ux + 0.85 * math.cos(mv_rad), uy + 0.85 * math.sin(mv_rad))
+        cv2.arrowedLine(bev, (cx_bev, cy_bev), pt_mv, (40, 225, 255), 2, cv2.LINE_AA, tipLength=0.25)
+
+    # Barra superior del BEV
+    cv2.rectangle(bev, (0, 0), (bev_w, 26), (16, 18, 22), -1)
+    cv2.putText(
+        bev,
+        "BEV (0.5m) | Cian=Cabeza  Amarillo=Mov  Blanco=Pista",
+        (8, 17),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.40,
+        (215, 225, 235),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.rectangle(bev, (0, 0), (bev_w - 1, bev_h - 1), (55, 62, 72), 1)
+    canvas[y_cam0 : y_cam0 + bev_h, bx : bx + bev_w] = bev
+
+    # 3. Telemetría geométrica detallada debajo del BEV
+    ty = y_cam0 + bev_h + 22
+    h_cur = f"{status.current_height_above_floor_m:.2f}m" if status.current_height_above_floor_m is not None else "N/A"
+    z_fl_str = f"{status.z_floor_m:+.2f}m" if status.z_floor_m is not None else "UNSET"
+    mv_str = f"{status.move_heading_deg:+.1f}" if status.move_heading_deg is not None else "QUIETO"
+    hm_str = f"{status.head_vs_move_deg:+.1f}" if status.head_vs_move_deg is not None else "N/A"
+    sync_str = f"{sync_ms_val:.1f}ms" if sync_ms_val is not None else "N/A"
+
+    tele = [
+        (f"Motivo: {status.visibility_reason}", badge_col),
+        (f"6DoF: {'OK' if status.pose_status == 0 else 'LOST'} gen={status.recenter_gen} | dist={status.total_distance_m:.2f}m | sync={sync_str}", (225, 230, 235)),
+        (f"XYZ(m): ({status.pos_ros[0]:+.2f}, {status.pos_ros[1]:+.2f}, {status.pos_ros[2]:+.2f}) | z_floor={z_fl_str}", (225, 230, 235)),
+        (f"Altura cfg={status.eye_height_m:.2f}m | actual={h_cur} | modo={status.heading_mode}", (225, 230, 235)),
+        (f"YPR cabeza: {status.ypr_deg[0]:+.1f} / {status.ypr_deg[1]:+.1f} / {status.ypr_deg[2]:+.1f} deg", (225, 230, 235)),
+        (f"Mov={mv_str} ({status.speed_mps:.2f}m/s) | Cab-Mov={hm_str} | Pista={status.head_vs_track_deg:+.1f}", (225, 230, 235)),
+        (f"Lineas: gafas={status.glasses_visible_lines} rgb={status.rgb_visible_lines} mundo={status.world_lines} | Rejilla={'ON' if status.show_tile_grid else 'OFF'}", (225, 230, 235)),
+    ]
+    for idx, (txt, col) in enumerate(tele):
+        cv2.putText(
+            canvas,
+            txt[:60],
+            (bx, ty + idx * 24),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.39,
+            col,
             1,
             cv2.LINE_AA,
         )

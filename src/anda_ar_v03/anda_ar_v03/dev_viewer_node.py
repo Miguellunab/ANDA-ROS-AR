@@ -79,6 +79,20 @@ class DevViewerNode(Node):
             self.send_ctrl({"cmd": "eye_height_delta", "delta": 0.05})
         elif key in (ord("-"), ord("_")):
             self.send_ctrl({"cmd": "eye_height_delta", "delta": -0.05})
+        elif key == ord("]"):
+            self.send_ctrl({"cmd": "eye_height_delta", "delta": 0.01})
+        elif key == ord("["):
+            self.send_ctrl({"cmd": "eye_height_delta", "delta": -0.01})
+        elif key in (ord("c"), ord("C")):
+            self.send_ctrl({"cmd": "calibrate_floor"})
+        elif key in (ord("t"), ord("T")):
+            self.send_ctrl({"cmd": "calibrate_touch"})
+        elif key in (ord("g"), ord("G")):
+            self.send_ctrl({"cmd": "toggle_grid"})
+        elif key in (ord("l"), ord("L")):
+            self.send_ctrl({"cmd": "toggle_heading_lock"})
+        elif key in (ord("w"), ord("W")):
+            self.send_ctrl({"cmd": "save_calibration"})
         return True
 
 

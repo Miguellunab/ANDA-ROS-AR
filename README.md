@@ -2,6 +2,20 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## ANDA V0.3.1 · Núcleo espacial independiente de la IA (Carina 6DoF, modo controlado)
+
+La rama `development/v0.3.1` introduce un **núcleo espacial puro sin IA** (`anda_ar_v03.spatial_core`) sobre el 6DoF de las gafas **VITURE Luma Ultra** (conservando `V0.3.0` intacta): calibración explícita del plano del suelo (`C` de pie / `T` por toque / `+/-`/`[/]` altura), líneas transversales con identidad (`line_id`) y coordenadas mundiales inmutables (`0.000 mm` de deriva), rejilla de baldosas (`G`), separación sin lag entre orientación de cabeza y dirección real de movimiento, visor Mac permanente con FOV de gafas proyectado sobre RGB sincronizado y benchmark real (`anda-v031 benchmark`) que audita pose, timestamps, pérdidas de seguimiento y desapariciones.
+
+> **Advertencia**: el modo `spatial_dev` de V0.3.1 es **únicamente para desarrollo controlado** sobre suelo plano, despejado y conocido; no debe usarse como asistencia real en entornos desconocidos.
+
+```bash
+/Volumes/HumanDev/ANDA-ROS-AR/scripts/anda-v031 build
+/Volumes/HumanDev/ANDA-ROS-AR/scripts/anda-v031 run --grid
+/Volumes/HumanDev/ANDA-ROS-AR/scripts/anda-v031 benchmark /Volumes/HumanDev/ANDA-V030-Recordings
+```
+
+Consulta [la guía de ANDA V0.3.1](docs/ANDA_V03_1.md) y [la guía de ANDA V0.3.0](docs/ANDA_V03_0.md).
+
 ## ANDA V0.2.6 · Persistencia espacial, referencias transversales y corredor secundario
 
 La rama `development/v0.2.6` recupera la persistencia espacial por fila (`spacing_m=0.44`, `cantidad=6`, `min_length_m=0.18`), distingue dirección real de marcha frente a oscilaciones de cabeza, incorpora regularización de alabeo (`SE(3)` proactivo) para eliminar diagonales innecesarias, reduce la dependencia de parpadeos puntuales de SegFormer mediante memoria espacial confirmada y trata el corredor completo como secundario frente al suelo confiable delante del usuario.
