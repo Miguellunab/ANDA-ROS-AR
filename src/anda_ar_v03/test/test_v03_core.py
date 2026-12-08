@@ -11,6 +11,7 @@ import numpy as np
 from anda_ar_perception.segmenter import SegmentationResult
 from anda_ar_perception.taxonomy import CLASS_FLOOR, CLASS_OBSTACLE, CLASS_WALL
 from anda_ar_v03.calibration import AndaCalibrationConfig, load_calibration_config
+from anda_ar_v03.dev_dashboard import compose_dev_dashboard
 from anda_ar_v03.gait_engine import GaitEngine
 from anda_ar_v03.pose_buffer import (
     GaitHeadingEstimator,
@@ -178,6 +179,8 @@ def test_engine_anti_hallucination_and_obstacle_trimming(tmp_path: Path):
     assert eng2.memory.summary()["blocked_cells"] > 0
     assert st_ok.blocked_area_m2 > 0.0
     assert st_ok.floor_area_m2 > 0.0
+    dash = compose_dev_dashboard(eng2, st_ok, show_segmentation=True, recording=True)
+    assert dash.shape == (540, 1240, 3)
 
     # Pérdida de 6DoF borra líneas inmediatamente
     eng2.ingest_gl_pose(pose_gl, int(2.65 * 1e9), 1, 1, 2.65)

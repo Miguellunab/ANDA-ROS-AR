@@ -147,6 +147,8 @@ cmd_run_or_record() {
   done
 
   ensure_built
+  pkill -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
+  sleep 0.2
 
   echo "Configurando pantalla VITURE en modo extendido 1920x1200@60Hz..."
   "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" extend-60hz >/dev/null || true
@@ -170,15 +172,16 @@ cmd_run_or_record() {
     export PYTHONPATH="$V030_PYPATH:${PYTHONPATH:-}"
     exec "$PIXI_BIN" run --frozen bash -c "source '$ANDA_V030_WS/install/setup.bash' && ros2 launch anda_ar_v03 anda_v030.launch.py ${launch_args}"
   ) >"$ros_log" 2>&1 &
-  local ros_pid=$!
+  ROS_BG_PID=$!
 
   cleanup() {
-    if kill -0 "$ros_pid" 2>/dev/null; then
-      kill -INT "$ros_pid" 2>/dev/null || true
+    if [[ -n "${ROS_BG_PID:-}" ]] && kill -0 "$ROS_BG_PID" 2>/dev/null; then
+      kill -INT "$ROS_BG_PID" 2>/dev/null || true
       sleep 0.6
-      kill -TERM "$ros_pid" 2>/dev/null || true
-      wait "$ros_pid" 2>/dev/null || true
+      kill -TERM "$ROS_BG_PID" 2>/dev/null || true
+      wait "$ROS_BG_PID" 2>/dev/null || true
     fi
+    ROS_BG_PID=""
     pkill -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
   }
   trap cleanup EXIT
@@ -187,7 +190,7 @@ cmd_run_or_record() {
     if grep -q "ANDA V0.3.0 ready" "$ros_log" 2>/dev/null; then
       break
     fi
-    if ! kill -0 "$ros_pid" 2>/dev/null; then
+    if ! kill -0 "$ROS_BG_PID" 2>/dev/null; then
       echo "ERROR: v03_node termino prematuramente. Log:" >&2
       cat "$ros_log" >&2 || true
       return 1
@@ -199,6 +202,7 @@ cmd_run_or_record() {
   echo "Lanzando AndaAR_v030 (60 Hz, perfil ECO, camara RGB)..."
   "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" \
     --brightness 1 --rgb-cam "${calib_flags[@]}" "${ar_extra[@]}"
+  cleanup
 
   if [[ -n "$record_dir" ]]; then
     echo "Sesion guardada en: $record_dir"

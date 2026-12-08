@@ -53,7 +53,7 @@ class DevViewerNode(Node):
         with self._lock:
             img = None if self._latest_bgr is None else self._latest_bgr
         if img is None:
-            img = np.zeros((540, 1160, 3), dtype=np.uint8)
+            img = np.zeros((540, 1240, 3), dtype=np.uint8)
             cv2.putText(
                 img,
                 "ANDA V0.3.0 Dev Viewer - esperando flujo de v03_node...",
