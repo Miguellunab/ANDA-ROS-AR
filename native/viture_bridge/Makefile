@@ -18,21 +18,21 @@ LDLIBS   := -lglasses -lpthread -lm
 
 BUILD_DIR := build
 BIN_DIR   := bin
-TARGET    := $(BIN_DIR)/viture_carina_bridge
-SRCS      := src/viture_carina_bridge.cpp
+TARGETS   := $(BIN_DIR)/viture_carina_bridge $(BIN_DIR)/viture_6dof_eco
+SRCS      := src/viture_carina_bridge.cpp src/viture_6dof_eco.cpp
 OBJS      := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 DEPS      := $(OBJS:.o=.d)
 
 .PHONY: all clean check-sdk
 
-all: check-sdk $(TARGET)
+all: check-sdk $(TARGETS)
 
 check-sdk:
 	@test -f "$(SDK_INC)/viture_device_carina.h" || { echo "ERROR: No se encuentra $(SDK_INC)/viture_device_carina.h (VITURE_SDK_DIR=$(VITURE_SDK_DIR))"; exit 1; }
 	@test -f "$(SDK_LIB)/libglasses.so" || { echo "ERROR: No se encuentra $(SDK_LIB)/libglasses.so"; exit 1; }
 
-$(TARGET): $(OBJS) | dirs
-	$(CXX) $(OBJS) $(LDFLAGS) $(LDLIBS) -o $@
+$(BIN_DIR)/%: $(BUILD_DIR)/%.o | dirs
+	$(CXX) $< $(LDFLAGS) $(LDLIBS) -o $@
 	@echo "Compilado: $@"
 
 $(BUILD_DIR)/%.o: src/%.cpp | dirs

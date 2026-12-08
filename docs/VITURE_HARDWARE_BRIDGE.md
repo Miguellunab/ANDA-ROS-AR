@@ -105,14 +105,17 @@ Tambien incluye `anda_viture_bridge/fast_pose_adapter.py` conectado a `anda_ar_v
 ## 5. Comandos exactos de ejecucion
 
 ```bash
-# 1. Diagnostico seguro (solo enumeracion USB + SDK; usar --no-probe si no quieres tocar Carina)
+# 1. Diagnostico seguro y mapa de controladores USB xHCI (03:00.3 vs 03:00.4)
 ./scripts/viture-diag --no-probe
-./scripts/viture-diag
+./scripts/viture-usb-map --watch
 
-# 2. Compilar puente nativo (solo 1-2 hilos para cuidar RAM)
+# 2. Compilar herramientas nativas (solo 1-2 hilos para cuidar RAM)
 make -C native/viture_bridge -j2
 
-# 3. Monitor en tiempo real en terminal (6DoF + IMU + frecuencias + validez + estereo)
+# 3. Modo ANDA ECO exclusivo 6DoF (15 s, brillo=0, sin camaras ni callbacks extra; ver docs/ANDA_ECO_Y_DIAGNOSTICO_USB.md)
+./scripts/viture-6dof-eco --dof 6 --duration 15 --record-csv .viture-captures/eco_6dof_pose.csv
+
+# 4. Monitor completo en tiempo real + grabacion CSV (Benchmark 01 / pruebas fisicas)
 ./scripts/viture-monitor
 ./scripts/viture-monitor --dof 3          # Prueba alternativa en 3DoF
 ./scripts/viture-monitor --no-stereo-cb   # Aislamiento sin callback estereo

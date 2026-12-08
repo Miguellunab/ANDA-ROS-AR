@@ -8,13 +8,15 @@ Puente nativo en C++ sobre el SDK oficial de VITURE (Carina **v2.4.3**) y paquet
 
 ```bash
 ./scripts/viture-diag --no-probe
+./scripts/viture-usb-map --watch
 make -C native/viture_bridge -j2
+./scripts/viture-6dof-eco --dof 6 --duration 15 --record-csv .viture-captures/eco_6dof_pose.csv
 ./scripts/viture-monitor --duration 15 --record-csv .viture-captures/benchmark_01
 python3 scripts/viture-analyze-csv.py .viture-captures/benchmark_01_pose.csv --imu .viture-captures/benchmark_01_imu.csv
 ./scripts/viture-stream
 ```
 
-Consulta [la guía de puente hardware VITURE](docs/VITURE_HARDWARE_BRIDGE.md) y [el contrato de datos con Codex](docs/VITURE_CODEX_CONTRACT.md).
+Consulta [la guía ANDA ECO y diagnóstico USB](docs/ANDA_ECO_Y_DIAGNOSTICO_USB.md), [la guía de puente hardware VITURE](docs/VITURE_HARDWARE_BRIDGE.md) y [el contrato de datos con Codex](docs/VITURE_CODEX_CONTRACT.md).
 
 ## ANDA V0.2.6 · Persistencia espacial, referencias transversales y corredor secundario
 
