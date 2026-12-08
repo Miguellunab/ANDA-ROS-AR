@@ -1,0 +1,266 @@
+"""Estimate camera optics and relative transforms from static ChArUco holds."""
+import argparse
+import csv
+from dataclasses import dataclass
+from itertools import combinations
+import json
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+from research.multisensor_benchmark.loader import MultisensorSession
+from .boards import SQUARE_MM, board
+
+CAMERAS = ("left0", "right0", "rgb")
+CRITERIA = (cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 80, 1e-9)
+VIRTUAL_K = np.array([[320., 0, 320.], [0, 320., 240.], [0, 0, 1.]])
+VIRTUAL_SIZE = (640, 480)
+
+
+@dataclass
+class View:
+    ids: np.ndarray
+    xy: np.ndarray
+    size: tuple
+
+
+def detect(image, detector, target):
+    if image is None:
+        return None
+    gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    corners, ids, _, _ = detector.detectBoard(gray)
+    if ids is None or len(ids) < 8 or target.checkCharucoCornersCollinear(ids):
+        return None
+    return View(ids.ravel(), corners.reshape(-1, 2), gray.shape[::-1])
+
+
+def read_holds(path):
+    with path.open(newline="") as stream:
+        holds = [(float(row["inicio_s"]), float(row["fin_s"])) for row in csv.DictReader(stream)]
+    for i, (a, b) in enumerate(holds):
+        if not np.isfinite([a, b]).all() or a < 0 or b-a < .4 or (i and a < holds[i-1][1]):
+            raise ValueError(f"Pausa {i+1}: requiere al menos 0.4 s, sin solapamiento y en orden")
+    return holds
+
+
+def collect(session, holds, target, out):
+    detector = cv.aruco.CharucoDetector(target)
+    stereo, rgb = session.load_stereo_index(), session.load_rgb_index()
+    observations = {}
+    with (out / "capturas.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["pausa", "inicio_s", "fin_s", "estereo_s", "rgb_s", "brecha_host_ms", *CAMERAS])
+        for i, (start, end) in enumerate(holds):
+            mid = (start+end)/2
+            # One independent pose per hold; central samples avoid the motion between poses.
+            scan = [m for m in stereo if start+.1 <= m.t_s <= end-.1 and m.mask & 3 == 3]
+            subset = sorted(scan, key=lambda m: abs(m.t_s-mid))[:7]
+            rgb_subset = [m for m in rgb if start+.1 <= m.t_s <= end-.1]
+            candidates = []
+            rgb_views = {}
+            for s in subset or [None]:
+                reference = s.t_s if s is not None else mid
+                nearest = min(rgb_subset, key=lambda m: abs(m.t_s-reference), default=None)
+                if nearest and abs(nearest.t_s-reference) > .10:
+                    nearest = None
+                planes = session.decode_stereo(s.sequence) if s is not None else {}
+                if nearest:
+                    if nearest.sequence not in rgb_views:
+                        rgb_views[nearest.sequence] = detect(session.decode_rgb(nearest.sequence), detector, target)
+                views = {name: (rgb_views.get(nearest.sequence) if nearest else None)
+                         if name == "rgb" else detect(planes.get(name), detector, target) for name in CAMERAS}
+                views = {name: view for name, view in views.items() if view is not None}
+                score = (len(views), sum(len(v.ids) for v in views.values()), -abs(reference-mid))
+                candidates.append((score, s, nearest, views))
+            _, s, nearest, views = max(candidates, key=lambda item: item[0])
+            observations[i] = views
+            writer.writerow([i+1, start, end, s.t_s if s else "", nearest.t_s if nearest else "",
+                             round(1000*abs(nearest.t_s-s.t_s), 2) if s and nearest else "",
+                             *(len(views[name].ids) if name in views else 0 for name in CAMERAS)])
+    return observations
+
+
+def train_optics(views, corners, model):
+    size, = {view.size for view in views}
+    objs = [corners[v.ids].reshape(-1, 1, 3) for v in views]
+    imgs = [v.xy.reshape(-1, 1, 2) for v in views]
+    if model == "fisheye":
+        flags = cv.fisheye.CALIB_RECOMPUTE_EXTRINSIC | cv.fisheye.CALIB_CHECK_COND | cv.fisheye.CALIB_FIX_SKEW
+        rms, K, D, _, _ = cv.fisheye.calibrate(objs, imgs, size, None, None, flags=flags, criteria=CRITERIA)
+    else:
+        rms, K, D, _, _ = cv.calibrateCamera(objs, imgs, size, None, None, criteria=CRITERIA)
+    if not np.isfinite(K).all() or not np.isfinite(D).all() or min(K[0, 0], K[1, 1]) <= 0:
+        raise ValueError("Parámetros ópticos no finitos o inválidos")
+    return {"model": model, "K": K, "D": D, "size_px": size, "train_rms_px": rms}
+
+
+def normalized(xy, optics):
+    undistort = cv.fisheye.undistortPoints if optics["model"] == "fisheye" else cv.undistortPoints
+    return undistort(xy.reshape(-1, 1, 2), optics["K"], optics["D"]).reshape(-1, 2)
+
+
+def pose(obj, xy, optics):
+    norm = normalized(xy, optics)
+    ok, r, t = cv.solvePnP(obj, norm, np.eye(3), None)
+    if not ok or not np.isfinite(t).all() or t[2, 0] <= 0:
+        raise ValueError("Pose del patrón inválida")
+    return r, t
+
+
+def project(obj, r, t, optics):
+    project_points = cv.fisheye.projectPoints if optics["model"] == "fisheye" else cv.projectPoints
+    return project_points(obj.reshape(-1, 1, 3), r, t, optics["K"], optics["D"])[0].reshape(-1, 2)
+
+
+def optical_scores(views, corners, optics):
+    errors = []
+    for view in views:
+        obj, xy = corners[view.ids], view.xy
+        # Recover pose from a subset, score different corners on the reserved hold.
+        keep = ((view.ids % 4) + (view.ids // 4)) % 2 == 0
+        if min(keep.sum(), (~keep).sum()) < 4:
+            continue
+        r, t = pose(obj[keep], xy[keep], optics)
+        errors.extend(np.linalg.norm(project(obj[~keep], r, t, optics)-xy[~keep], axis=1))
+    if len(errors) < 12 or not np.isfinite(errors).all():
+        raise ValueError("Validación óptica insuficiente")
+    return {"held_out_corner_count": len(errors), "held_out_p50_px": np.median(errors),
+            "held_out_p95_px": np.percentile(errors, 95)}
+
+
+def virtual(xy, optics):
+    return (normalized(xy, optics)*320 + [320, 240]).astype(np.float32)
+
+
+def solve_pair(name_a, name_b, train, test, corners, optics):
+    A, B = optics[name_a], optics[name_b]
+    obj, img_a, img_b = [], [], []
+    for entry in train:
+        if name_a not in entry or name_b not in entry:
+            continue
+        a, b = entry[name_a], entry[name_b]
+        ids, ia, ib = np.intersect1d(a.ids, b.ids, return_indices=True)
+        if len(ids) < 8 or np.linalg.matrix_rank(corners[ids, :2] - corners[ids[0], :2]) < 2:
+            continue
+        obj.append(corners[ids])
+        img_a.append(virtual(a.xy[ia], A))
+        img_b.append(virtual(b.xy[ib], B))
+    test_pairs = [(row[name_a], row[name_b]) for row in test if name_a in row and name_b in row]
+    if len(obj) < 9 or len(test_pairs) < 3:
+        raise ValueError(f"Faltan pausas comunes: {len(obj)} de ajuste y {len(test_pairs)} de validación")
+    zero = np.zeros(5)
+    rms, _, _, _, _, R, T, _, _ = cv.stereoCalibrate(
+        obj, img_a, img_b, VIRTUAL_K.copy(), zero.copy(), VIRTUAL_K.copy(), zero.copy(),
+        VIRTUAL_SIZE, flags=cv.CALIB_FIX_INTRINSIC, criteria=CRITERIA)
+    if not np.isfinite(R).all() or not np.isfinite(T).all() or np.linalg.norm(T) == 0:
+        raise ValueError("Transformación no finita o sin separación")
+    errors = []
+    for a, b in test_pairs:
+        r, t = pose(corners[a.ids], a.xy, A)
+        pred = project(corners[b.ids], cv.Rodrigues(R @ cv.Rodrigues(r)[0])[0], R @ t+T, B)
+        errors.extend(np.linalg.norm(pred-b.xy, axis=1))
+    if not np.isfinite(errors).all():
+        raise ValueError("Error de validación no finito")
+    return {"from": name_a, "to": name_b, "R": R, "t_m": T.ravel(),
+            "train_holds": len(obj), "validation_holds": len(test_pairs),
+            "train_rms_virtual_px": rms, "validation_transfer_p50_px": np.median(errors),
+            "validation_transfer_p95_px": np.percentile(errors, 95)}
+
+
+def solve(observations, target, model_options):
+    corners = target.getChessboardCorners()
+    train = [v for i, v in observations.items() if i % 4 != 3]
+    test = [v for i, v in observations.items() if i % 4 == 3]
+    optics, transformations, diagnostics, warnings = {}, {}, {}, []
+    for name in CAMERAS:
+        a, b = [[v[name] for v in group if name in v] for group in (train, test)]
+        candidates = []
+        diagnostics[name] = {"train_holds": len(a), "validation_holds": len(b), "models": {}}
+        if len(a) < 9 or len(b) < 3:
+            warnings.append(f"{name}: faltan pausas con detecciones (mínimo 9 ajuste, 3 validación)")
+            continue
+        if len({v.size for v in a+b}) != 1:
+            warnings.append(f"{name}: resolución variable; repetir con un solo modo")
+            continue
+        observed = np.vstack([v.xy for v in a])
+        size = a[0].size
+        span = np.ptp(observed, axis=0)/size
+        diagnostics[name]["observed_span_fraction_xy"] = span
+        if min(span) < .65:
+            warnings.append(f"{name}: cobertura escasa; añadir vistas cerca de los bordes")
+        for model in model_options:
+            try:
+                optical = train_optics(a, corners, model)
+                score = optical_scores(b, corners, optical)
+                diagnostics[name]["models"][model] = score
+                candidates.append(optical | score)
+            except (cv.error, ValueError) as error:
+                diagnostics[name]["models"][model] = str(error)
+        if candidates:
+            optics[name] = min(candidates, key=lambda model: model["held_out_p95_px"])
+            if optics[name]["held_out_p95_px"] > 2:
+                warnings.append(f"{name}: error p95 óptico superior a 2 px; revisar capturas")
+        else:
+            warnings.append(f"{name}: ningún modelo válido")
+    for a, b in combinations(CAMERAS, 2):
+        if a not in optics or b not in optics:
+            continue
+        try:
+            transform = solve_pair(a, b, train, test, corners, optics)
+            transformations[f"{a}_a_{b}"] = transform
+            if transform["validation_transfer_p95_px"] > 3:
+                warnings.append(f"{a}→{b}: error de transferencia p95 superior a 3 px")
+        except (cv.error, ValueError) as error:
+            warnings.append(f"{a}→{b}: {error}")
+    if len(transformations) == 3:
+        lr, lc, rc = [transformations[k] for k in ("left0_a_right0", "left0_a_rgb", "right0_a_rgb")]
+        drift = lc["R"].T @ rc["R"] @ lr["R"]
+        diagnostics["closure"] = {
+            "rotation_deg": np.degrees(np.linalg.norm(cv.Rodrigues(drift)[0])),
+            "translation_m": np.linalg.norm(rc["R"] @ lr["t_m"] + rc["t_m"] - lc["t_m"]),
+        }
+    return {"optics": optics, "transforms": transformations, "diagnostics": diagnostics, "warnings": warnings,
+            "complete": len(optics) == 3 and len(transformations) == 3}
+
+
+def serializable(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(type(value))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=Path)
+    parser.add_argument("--holds", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True, help="Carpeta nueva, sin sobreescritura")
+    parser.add_argument("--pattern", choices=SQUARE_MM, required=True)
+    parser.add_argument("--measured-100mm", type=float, required=True,
+                        help="Longitud medida entre las marcas del PDF")
+    parser.add_argument("--model", choices=("auto", "pinhole", "fisheye"), default="auto")
+    args = parser.parse_args()
+    if not .99 <= args.measured_100mm/100 <= 1.01:
+        parser.error("La barra difiere más del 1 %; reimprime al tamaño real")
+    holds = read_holds(args.holds)
+    square_mm = SQUARE_MM[args.pattern]*args.measured_100mm/100
+    target = board(square_mm)
+    args.out.mkdir(parents=True, exist_ok=False)
+    models = ("pinhole", "fisheye") if args.model == "auto" else (args.model,)
+    with MultisensorSession(args.session) as session:
+        observations = collect(session, holds, target, args.out)
+    result = solve(observations, target, models)
+    result.update({"square_mm": square_mm, "pattern": args.pattern,
+                   "convention": "OpenCV optical axes +X right, +Y down, +Z forward. p_to=R*p_from+t_m"})
+    (args.out / "rig.json").write_text(json.dumps(result, ensure_ascii=False, indent=2,
+                                                  default=serializable, allow_nan=False)+"\n")
+    print(f"Cámaras {len(result['optics'])}/3; transformaciones {len(result['transforms'])}/3. {args.out}")
+    for warning in result["warnings"]:
+        print(warning)
+    return 0 if result["complete"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
