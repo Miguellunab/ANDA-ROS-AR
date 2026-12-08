@@ -38,3 +38,7 @@ Atajos en el Dev Viewer: `R` recentra origen y rumbo, `S` alterna máscara semá
 - [`config/v030/viture_calibration.yaml`](../config/v030/viture_calibration.yaml) marca explícitamente `calibrated: false` para parámetros aún no medidos físicamente: intrínsecos `rgb_camera`, extrínseca `rgb_extrinsic`, óptica subjetiva `display_optics` y altura ocular `eye_height_m`.
 - Modelos descargados en `/Volumes/HumanDev/anda_env/models/`: `segformer-b0-ade20k-fp32.onnx` (activo por defecto en M2, ~30 ms/frame en `256x192`) y `segformer-b0-ade20k-int8.onnx`.
 - Pesos presentes originalmente en Fedora que **no** están en el Mac: `segnext_tiny_256x192_fp32.onnx` y `segnext_tiny_320x256_fp32.onnx`. Si se copian a `/Volumes/HumanDev/anda_env/models/`, el perfil `model_id: auto` los seleccionará automáticamente.
+
+## Captura de sensores para investigación
+
+Para preservar los flujos completos de IMU, RGB y estéreo Carina, además de las poses y tiempos originales, usa [el grabador multisensorial](MULTISENSOR_RECORDER.md).
