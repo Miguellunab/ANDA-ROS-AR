@@ -28,6 +28,7 @@ SDK = Path(os.environ.get("VITURE_SDK_DIR", str(
 ))).resolve()
 EXECUTABLE = RUNTIME / "ANDA Recorder.app/Contents/MacOS/anda-sensor-recorder"
 DB = "session.sqlite3"
+ARCHIVE_COMMIT = "$Format:%H$"
 STREAMS = ("rgb", "stereo", "imu", "pose_vio", "pose_current", "pose_predicted", "vsync", "device_state")
 RGB, STEREO, IMU, VIO, CURRENT, PREDICTED, VSYNC, STATE = range(1, 9)
 PLANES = ("left0", "right0", "left1", "right1")
@@ -412,8 +413,12 @@ def record_session(args):
         if root.exists():
             raise ValueError(f"Ya existe {root}")
         build()
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-        revision = head.stdout.strip() if head.returncode == 0 else "archive"
+        revision = ARCHIVE_COMMIT
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            if (ROOT / ".git").exists():
+                revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            else:
+                revision = "unknown"
         process = subprocess.Popen([str(EXECUTABLE), str(root), str(args.duration), str(args.predict_ms),
                                     str(int(args.viewer)), str(args.calibration.resolve()) if args.calibration else "",
                                     revision], cwd=RUNTIME, env={**os.environ, "TMPDIR": str(RUNTIME)})

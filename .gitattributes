@@ -52,3 +52,5 @@ id_ed25519 export-ignore
 /research/outputs export-ignore
 /.v027-lab export-ignore
 /calibration/webcam.yaml export-ignore
+
+/scripts/anda_recorder.py export-subst
