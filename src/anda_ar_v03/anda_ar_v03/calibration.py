@@ -1,0 +1,262 @@
+"""Carga y validación explícita de parámetros calibrados vs nominales para ANDA V0.3.0."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+import numpy as np
+import yaml
+
+
+def rpy_deg_to_rotmat(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarray:
+    """Matriz de rotación ZYX (R_z(yaw) @ R_y(pitch) @ R_x(roll))."""
+    r = math.radians(float(roll_deg))
+    p = math.radians(float(pitch_deg))
+    y = math.radians(float(yaw_deg))
+    cr, sr = math.cos(r), math.sin(r)
+    cp, sp = math.cos(p), math.sin(p)
+    cy, sy = math.cos(y), math.sin(y)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]], dtype=np.float64)
+    ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]], dtype=np.float64)
+    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return rz @ ry @ rx
+
+
+# Nominal ROS body (+X fwd, +Y left, +Z up) -> OpenCV optical (+X right, +Y down, +Z fwd)
+NOMINAL_BODY_TO_OPTICAL_R = np.array(
+    [
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ],
+    dtype=np.float64,
+)
+
+
+@dataclass
+class RgbCameraCalibration:
+    calibrated: bool = False
+    image_width: int = 1920
+    image_height: int = 1080
+    nominal_hfov_deg: float = 72.0
+    camera_matrix: Optional[np.ndarray] = None
+    distortion_coefficients: Optional[np.ndarray] = None
+
+    def intrinsics_for_size(self, width: int, height: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        """Devuelve (K, D) escalados a (width, height)."""
+        w = int(width)
+        h = int(height)
+        if self.camera_matrix is not None and self.camera_matrix.shape == (3, 3):
+            sx = float(w) / float(max(1, self.image_width))
+            sy = float(h) / float(max(1, self.image_height))
+            K = self.camera_matrix.copy()
+            K[0, 0] *= sx
+            K[0, 2] *= sx
+            K[1, 1] *= sy
+            K[1, 2] *= sy
+            D = self.distortion_coefficients.copy() if self.distortion_coefficients is not None else None
+            return K, D
+
+        hfov_rad = math.radians(float(np.clip(self.nominal_hfov_deg, 20.0, 140.0)))
+        fx = (0.5 * float(w)) / math.tan(0.5 * hfov_rad)
+        fy = fx
+        cx = 0.5 * float(w)
+        cy = 0.5 * float(h)
+        K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+        return K, None
+
+
+@dataclass
+class RgbExtrinsicCalibration:
+    calibrated: bool = False
+    parent_frame: str = "anda_glasses_link"
+    child_frame: str = "anda_rgb_optical"
+    translation_m: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
+    rpy_deg: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
+
+    def rotation_matrix(self) -> np.ndarray:
+        """Rotación R_glasses_rgb_optical que lleva puntos del marco óptico al marco corporal."""
+        r_res = rpy_deg_to_rotmat(self.rpy_deg[0], self.rpy_deg[1], self.rpy_deg[2])
+        return r_res @ NOMINAL_BODY_TO_OPTICAL_R
+
+
+@dataclass
+class DisplayOpticsCalibration:
+    calibrated: bool = False
+    hfov_deg: float = 44.5
+    cx_offset_px: float = 0.0
+    cy_offset_px: float = 0.0
+    pitch_offset_deg: float = 0.0
+    yaw_offset_deg: float = 0.0
+    roll_offset_deg: float = 0.0
+    predict_ms: float = 12.0
+
+
+@dataclass
+class GaitCalibration:
+    eye_height_m: float = 1.55
+    eye_height_calibrated: bool = False
+    step_spacing_m: float = 0.55
+    target_length_m: float = 0.72
+    min_length_m: float = 0.20
+    max_length_m: float = 1.00
+    thickness_cm: float = 3.5
+    start_dist_m: float = 0.65
+    max_range_m: float = 4.20
+    max_lines: int = 6
+    perception_target_fps: float = 7.0
+    process_width: int = 640
+    process_height: int = 360
+    model_id: str = "auto"
+    intra_op_threads: int = 2
+
+
+@dataclass
+class AndaCalibrationConfig:
+    rgb_camera: RgbCameraCalibration = field(default_factory=RgbCameraCalibration)
+    rgb_extrinsic: RgbExtrinsicCalibration = field(default_factory=RgbExtrinsicCalibration)
+    display_optics: DisplayOpticsCalibration = field(default_factory=DisplayOpticsCalibration)
+    gait: GaitCalibration = field(default_factory=GaitCalibration)
+    source_path: Optional[str] = None
+
+    def uncalibrated_warnings(self) -> Tuple[str, ...]:
+        warns = []
+        if not self.rgb_camera.calibrated:
+            warns.append("RGB K/D nominal")
+        if not self.rgb_extrinsic.calibrated:
+            warns.append("Extrinseca RGB nominal")
+        if not self.display_optics.calibrated:
+            warns.append("Optica display nominal")
+        if not self.gait.eye_height_calibrated:
+            warns.append(f"Altura ocular nominal ({self.gait.eye_height_m:.2f}m)")
+        return tuple(warns)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "rgb_camera": {
+                "calibrated": self.rgb_camera.calibrated,
+                "image_width": self.rgb_camera.image_width,
+                "image_height": self.rgb_camera.image_height,
+                "nominal_hfov_deg": self.rgb_camera.nominal_hfov_deg,
+                "camera_matrix": self.rgb_camera.camera_matrix.tolist()
+                if self.rgb_camera.camera_matrix is not None
+                else [],
+                "distortion_coefficients": self.rgb_camera.distortion_coefficients.tolist()
+                if self.rgb_camera.distortion_coefficients is not None
+                else [],
+            },
+            "rgb_extrinsic": {
+                "calibrated": self.rgb_extrinsic.calibrated,
+                "translation_m": self.rgb_extrinsic.translation_m.tolist(),
+                "rpy_deg": self.rgb_extrinsic.rpy_deg.tolist(),
+            },
+            "display_optics": {
+                "calibrated": self.display_optics.calibrated,
+                "hfov_deg": self.display_optics.hfov_deg,
+                "cx_offset_px": self.display_optics.cx_offset_px,
+                "cy_offset_px": self.display_optics.cy_offset_px,
+                "pitch_offset_deg": self.display_optics.pitch_offset_deg,
+                "yaw_offset_deg": self.display_optics.yaw_offset_deg,
+                "roll_offset_deg": self.display_optics.roll_offset_deg,
+                "predict_ms": self.display_optics.predict_ms,
+            },
+            "gait": {
+                "eye_height_m": self.gait.eye_height_m,
+                "eye_height_calibrated": self.gait.eye_height_calibrated,
+                "step_spacing_m": self.gait.step_spacing_m,
+                "target_length_m": self.gait.target_length_m,
+                "min_length_m": self.gait.min_length_m,
+                "max_length_m": self.gait.max_length_m,
+                "thickness_cm": self.gait.thickness_cm,
+                "start_dist_m": self.gait.start_dist_m,
+                "max_range_m": self.gait.max_range_m,
+                "max_lines": self.gait.max_lines,
+                "perception_target_fps": self.gait.perception_target_fps,
+                "process_width": self.gait.process_width,
+                "process_height": self.gait.process_height,
+                "model_id": self.gait.model_id,
+                "intra_op_threads": self.gait.intra_op_threads,
+            },
+        }
+
+
+def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibrationConfig:
+    """Carga un YAML de calibración V0.3.0; si no se especifica, devuelve valores nominales."""
+    if not path:
+        return AndaCalibrationConfig()
+    p = Path(path)
+    if not p.is_file():
+        return AndaCalibrationConfig(source_path=str(p))
+
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+
+    rgb_raw = raw.get("rgb_camera") or {}
+    k_list = rgb_raw.get("camera_matrix") or []
+    d_list = rgb_raw.get("distortion_coefficients") or []
+    k_mat = (
+        np.asarray(k_list, dtype=np.float64).reshape(3, 3)
+        if len(k_list) == 9 or (isinstance(k_list, list) and len(k_list) == 3)
+        else None
+    )
+    d_vec = np.asarray(d_list, dtype=np.float64).reshape(-1) if len(d_list) > 0 else None
+    rgb_cam = RgbCameraCalibration(
+        calibrated=bool(rgb_raw.get("calibrated", False)) and (k_mat is not None),
+        image_width=int(rgb_raw.get("image_width", 1920)),
+        image_height=int(rgb_raw.get("image_height", 1080)),
+        nominal_hfov_deg=float(rgb_raw.get("nominal_hfov_deg", 72.0)),
+        camera_matrix=k_mat,
+        distortion_coefficients=d_vec,
+    )
+
+    ext_raw = raw.get("rgb_extrinsic") or {}
+    t_m = np.asarray(ext_raw.get("translation_m", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+    rpy = np.asarray(ext_raw.get("rpy_deg", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+    rgb_ext = RgbExtrinsicCalibration(
+        calibrated=bool(ext_raw.get("calibrated", False)),
+        parent_frame=str(ext_raw.get("parent_frame", "anda_glasses_link")),
+        child_frame=str(ext_raw.get("child_frame", "anda_rgb_optical")),
+        translation_m=t_m,
+        rpy_deg=rpy,
+    )
+
+    disp_raw = raw.get("display_optics") or {}
+    disp = DisplayOpticsCalibration(
+        calibrated=bool(disp_raw.get("calibrated", False)),
+        hfov_deg=float(disp_raw.get("hfov_deg", 44.5)),
+        cx_offset_px=float(disp_raw.get("cx_offset_px", 0.0)),
+        cy_offset_px=float(disp_raw.get("cy_offset_px", 0.0)),
+        pitch_offset_deg=float(disp_raw.get("pitch_offset_deg", 0.0)),
+        yaw_offset_deg=float(disp_raw.get("yaw_offset_deg", 0.0)),
+        roll_offset_deg=float(disp_raw.get("roll_offset_deg", 0.0)),
+        predict_ms=float(disp_raw.get("predict_ms", 12.0)),
+    )
+
+    gait_raw = raw.get("gait") or {}
+    gait = GaitCalibration(
+        eye_height_m=float(gait_raw.get("eye_height_m", 1.55)),
+        eye_height_calibrated=bool(gait_raw.get("eye_height_calibrated", False)),
+        step_spacing_m=float(gait_raw.get("step_spacing_m", 0.55)),
+        target_length_m=float(gait_raw.get("target_length_m", 0.72)),
+        min_length_m=float(gait_raw.get("min_length_m", 0.20)),
+        max_length_m=float(gait_raw.get("max_length_m", 1.00)),
+        thickness_cm=float(gait_raw.get("thickness_cm", 3.5)),
+        start_dist_m=float(gait_raw.get("start_dist_m", 0.65)),
+        max_range_m=float(gait_raw.get("max_range_m", 4.20)),
+        max_lines=int(gait_raw.get("max_lines", 6)),
+        perception_target_fps=float(gait_raw.get("perception_target_fps", 7.0)),
+        process_width=int(gait_raw.get("process_width", 640)),
+        process_height=int(gait_raw.get("process_height", 360)),
+        model_id=str(gait_raw.get("model_id", "auto")),
+        intra_op_threads=int(gait_raw.get("intra_op_threads", 2)),
+    )
+
+    return AndaCalibrationConfig(
+        rgb_camera=rgb_cam,
+        rgb_extrinsic=rgb_ext,
+        display_optics=disp,
+        gait=gait,
+        source_path=str(p),
+    )

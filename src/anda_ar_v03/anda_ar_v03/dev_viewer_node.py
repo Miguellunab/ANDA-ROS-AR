@@ -1,0 +1,103 @@
+"""Visor de desarrollo en la pantalla del MacBook para ANDA V0.3.0."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Optional
+
+import cv2
+import numpy as np
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from sensor_msgs.msg import CompressedImage
+from std_msgs.msg import String
+
+
+class DevViewerNode(Node):
+    """Muestra /anda/v03/debug_image/compressed en una ventana OpenCV y reenvía atajos."""
+
+    def __init__(self) -> None:
+        super().__init__("anda_v03_dev_viewer")
+        self.declare_parameter("topic", "/anda/v03/debug_image/compressed")
+        self.declare_parameter("window_name", "ANDA V0.3.0 Dev Viewer")
+
+        self.topic = str(self.get_parameter("topic").value)
+        self.win_name = str(self.get_parameter("window_name").value)
+
+        self._lock = threading.Lock()
+        self._latest_bgr: Optional[np.ndarray] = None
+        self._last_rx_s: float = 0.0
+
+        self.ctrl_pub = self.create_publisher(String, "/anda/v03/control", 10)
+        self.sub = self.create_subscription(CompressedImage, self.topic, self._on_img, 2)
+        self.get_logger().info(f"Dev viewer subscribed to {self.topic}")
+
+    def _on_img(self, msg: CompressedImage) -> None:
+        arr = np.frombuffer(bytes(msg.data), dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return
+        with self._lock:
+            self._latest_bgr = img
+            self._last_rx_s = time.monotonic()
+
+    def send_ctrl(self, payload: dict) -> None:
+        m = String()
+        m.data = json.dumps(payload)
+        self.ctrl_pub.publish(m)
+
+    def poll_ui(self) -> bool:
+        with self._lock:
+            img = None if self._latest_bgr is None else self._latest_bgr
+        if img is None:
+            img = np.zeros((540, 1160, 3), dtype=np.uint8)
+            cv2.putText(
+                img,
+                "ANDA V0.3.0 Dev Viewer - esperando flujo de v03_node...",
+                (180, 270),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.75,
+                (180, 200, 190),
+                2,
+            )
+        cv2.imshow(self.win_name, img)
+        key = cv2.waitKey(15) & 0xFF
+        if key == 27 or key in (ord("q"), ord("Q")):
+            return False
+        if key in (ord("r"), ord("R")):
+            self.send_ctrl({"cmd": "recenter"})
+        elif key in (ord("s"), ord("S")):
+            self.send_ctrl({"cmd": "toggle_seg"})
+        elif key in (ord("h"), ord("H")):
+            self.send_ctrl({"cmd": "toggle_hud"})
+        elif key in (ord("v"), ord("V")):
+            self.send_ctrl({"cmd": "toggle_record"})
+        elif key in (ord("+"), ord("=")):
+            self.send_ctrl({"cmd": "eye_height_delta", "delta": 0.05})
+        elif key in (ord("-"), ord("_")):
+            self.send_ctrl({"cmd": "eye_height_delta", "delta": -0.05})
+        return True
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = DevViewerNode()
+    try:
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.02)
+            if not node.poll_ui():
+                break
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        cv2.destroyAllWindows()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
