@@ -1,0 +1,338 @@
+#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+export ANDA_EXT_ROOT="${ANDA_EXT_ROOT:-/Volumes/HumanDev/anda_env}"
+export ANDA_V030_NATIVE_DIR="${ANDA_V030_NATIVE_DIR:-$ANDA_EXT_ROOT/v030_native}"
+export ANDA_V030_WS="${ANDA_V030_WS:-$ANDA_EXT_ROOT/v030_ws}"
+export ANDA_V030_PYDEPS="${ANDA_V030_PYDEPS:-$ANDA_EXT_ROOT/v030_pydeps}"
+export ANDA_MODELS_DIR="${ANDA_MODELS_DIR:-$ANDA_EXT_ROOT/models}"
+export ANDA_VITURE_CACHE="${ANDA_VITURE_CACHE:-$ANDA_EXT_ROOT/cache/viture}"
+export ANDA_RECORDINGS_DIR="${ANDA_RECORDINGS_DIR:-/Volumes/HumanDev/ANDA/ANDA-V032-Recordings}"
+export ROS_LOG_DIR="${ROS_LOG_DIR:-$ANDA_EXT_ROOT/logs/ros}"
+export TMPDIR="${TMPDIR:-$ANDA_EXT_ROOT/tmp}"
+export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
+
+PIXI_BIN="$ANDA_EXT_ROOT/pixi/bin/pixi"
+PIXI_WS="$ANDA_EXT_ROOT/ros2_ws"
+PY311="$PIXI_WS/.pixi/envs/default/bin/python3"
+CALIB_YAML="${ANDA_V032_CALIB:-$REPO_DIR/config/v032/viture_preview_profile.yaml}"
+
+mkdir -p "$ANDA_MODELS_DIR" "$ANDA_VITURE_CACHE" "$ANDA_RECORDINGS_DIR" "$ROS_LOG_DIR" "$TMPDIR"
+
+V032_PYPATH="$ANDA_V030_PYDEPS:$REPO_DIR/src/anda_ar_v03:$REPO_DIR/src/anda_ar_v02:$REPO_DIR/src/anda_ar_lines:$REPO_DIR/src/anda_ar_perception"
+
+usage() {
+  cat << 'EOF'
+Uso: ./scripts/anda-v032 [comando] [opciones]
+
+ANDA V0.3.2 Preview (demostracion controlada sobre suelo plano y despejado):
+  - Perfil ECO 60 Hz en gafas VITURE Luma Ultra (solo lineas verdes limpias).
+  - Referencias visibles solo al mirar hacia abajo (conservando anclaje al mirar al frente).
+  - Visor interactivo en Mac para ajustar y guardar parametros en tiempo real (tecla W).
+
+Comandos:
+  run             Inicia ANDA V0.3.2 Preview (comando por defecto)
+  stop            Cierra procesos ANDA activos y restaura las pantallas del Mac
+  record          Inicia e imprime/graba sesion real en ANDA-V032-Recordings
+  build           Compila binario nativo macOS (AndaAR_v030.app, display_ctrl) y ROS 2
+  test            Ejecuta la bateria completa de pruebas (V0.3.2, V0.3.1, V0.3.0, V0.2)
+  verify          Ejecuta verificacion causal sobre P01_B01..B04 y guarda en Results/V032-Preview
+  package-zip     Genera /Volumes/HumanDev/ANDA/Releases/ANDA-V032-Preview.zip limpio desde git
+
+Opciones de run:
+  --hybrid        Inicia en modo Experimental (anticipacion sostenida por mirada en pausa)
+  --locked        Inicia con rumbo de pista bloqueado
+  --always-show   Desactiva compuerta de mirada abajo (lineas siempre visibles)
+  --grid          Muestra rejilla en el visor Mac (nunca en gafas en modo limpio)
+  --spacing M     Separacion inicial en metros (por defecto 0.42)
+  --eye-height M  Altura ocular en metros (conserva calibracion 2.15 m si se omite)
+  --record [dir]  Graba la sesion en ANDA-V032-Recordings
+  --no-viewer     Ejecuta sin visor OpenCV en el Mac
+  --windowed      Ventana de prueba en Mac en lugar de pantalla completa en gafas
+  --allow-builtin Permite abrir ventana nativa en Mac si no hay gafas conectadas
+EOF
+}
+
+cmd_build() {
+  "$REPO_DIR/native/anda_mac_ar/build_native_v030.sh"
+  mkdir -p "$ANDA_V030_WS/src"
+  local pkg
+  for pkg in anda_ar_perception anda_ar_lines anda_ar_v02 anda_ar_v03; do
+    ln -sfn "$REPO_DIR/src/$pkg" "$ANDA_V030_WS/src/$pkg"
+  done
+  (
+    cd "$PIXI_WS"
+    "$PIXI_BIN" run --frozen bash -c "set -e && cd '$ANDA_V030_WS' && colcon build --symlink-install --packages-select anda_ar_perception anda_ar_lines anda_ar_v02 anda_ar_v03"
+  )
+}
+
+ensure_built() {
+  if [[ ! -x "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" || ! -x "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" || ! -d "$ANDA_V030_WS/install/anda_ar_v03" ]]; then
+    cmd_build
+  fi
+}
+
+cmd_stop() {
+  pkill -TERM -f "AndaAR_v030.app/Contents/MacOS/AndaAR" 2>/dev/null || true
+  pkill -TERM -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
+  sleep 0.4
+  pkill -KILL -f "AndaAR_v030.app/Contents/MacOS/AndaAR" 2>/dev/null || true
+  pkill -KILL -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
+  if [[ -x "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" ]]; then
+    "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" restore >/dev/null 2>&1 || true
+  fi
+  echo "ANDA detenido y pantalla del Mac restaurada."
+}
+
+read_calib_flags() {
+  "$PY311" - "$CALIB_YAML" << 'PY'
+import sys, yaml
+from pathlib import Path
+p = Path(sys.argv[1])
+d = yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
+disp = d.get("display_optics") or {}
+gait = d.get("gait") or {}
+print(
+    f"--hfov {disp.get('hfov_deg', 44.5)} "
+    f"--cx-offset {disp.get('cx_offset_px', 0.0)} "
+    f"--cy-offset {disp.get('cy_offset_px', 0.0)} "
+    f"--pitch-offset-deg {disp.get('pitch_offset_deg', 0.0)} "
+    f"--yaw-offset-deg {disp.get('yaw_offset_deg', 0.0)} "
+    f"--roll-offset-deg {disp.get('roll_offset_deg', 0.0)} "
+    f"--predict-ms {disp.get('predict_ms', 12.0)} "
+    f"--eye-height {gait.get('eye_height_m', 2.15)}"
+)
+PY
+}
+
+cmd_run_or_record() {
+  local mode="$1"
+  shift
+
+  local viewer=1
+  local auto_calib="true"
+  local heading_mode=""
+  local down_gaze_arg=""
+  local show_grid="false"
+  local step_spacing="-1.0"
+  local record_dir=""
+  local save_debug=""
+  local eye_height="-1.0"
+  local ar_extra=()
+
+  if [[ "$mode" == "record" ]]; then
+    record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"
+  fi
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-viewer)
+        viewer=0
+        shift
+        ;;
+      --viewer)
+        viewer=1
+        shift
+        ;;
+      --wait-calib)
+        auto_calib="false"
+        shift
+        ;;
+      --hybrid)
+        heading_mode="hybrid_preview"
+        shift
+        ;;
+      --locked|--lock-heading)
+        heading_mode="locked"
+        shift
+        ;;
+      --always-show)
+        down_gaze_arg="false"
+        shift
+        ;;
+      --grid)
+        show_grid="true"
+        shift
+        ;;
+      --spacing)
+        step_spacing="${2:?--spacing requiere metros}"
+        shift 2
+        ;;
+      --record)
+        if [[ -n "${2:-}" && "${2:0:1}" != "-" ]]; then
+          record_dir="$2"
+          shift 2
+        else
+          record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"
+          shift
+        fi
+        ;;
+      --out)
+        record_dir="${2:?--out requiere una ruta}"
+        shift 2
+        ;;
+      --save-debug)
+        save_debug="${2:?--save-debug requiere una ruta}"
+        shift 2
+        ;;
+      --eye-height)
+        eye_height="${2:?--eye-height requiere metros}"
+        ar_extra+=("--eye-height" "$eye_height")
+        shift 2
+        ;;
+      --duration|--hz|--pose-hz|--brightness|--hfov|--predict-ms|--rgb-fps)
+        ar_extra+=("$1" "${2:?falta valor para $1}")
+        shift 2
+        ;;
+      --hud|--diag-anchor|--windowed|--allow-builtin)
+        ar_extra+=("$1")
+        shift
+        ;;
+      *)
+        echo "Opcion desconocida: $1" >&2
+        return 2
+        ;;
+    esac
+  done
+
+  ensure_built
+  pkill -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
+  sleep 0.2
+
+  echo "Configurando pantalla VITURE en modo extendido 1920x1200@60Hz..."
+  "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" extend-60hz >/dev/null || true
+
+  local ros_log="$ROS_LOG_DIR/anda_v032_launch.log"
+  local enable_viewer_str="false"
+  [[ "$viewer" -eq 1 ]] && enable_viewer_str="true"
+
+  local launch_args="calibration_file:='${CALIB_YAML}' models_dir:='${ANDA_MODELS_DIR}' eye_height_m:=${eye_height} enable_perception:=false enable_viewer:=${enable_viewer_str} engine_mode:='spatial_dev' auto_calibrate:=${auto_calib} show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} glasses_clean_mode:=true preview_ui:=true viewer_window_name:='ANDA V0.3.2 Preview'"
+  if [[ -n "$heading_mode" ]]; then
+    launch_args="${launch_args} heading_mode:='${heading_mode}'"
+  fi
+  if [[ -n "$down_gaze_arg" ]]; then
+    launch_args="${launch_args} down_gaze_enabled:='${down_gaze_arg}'"
+  fi
+  if [[ -n "$record_dir" ]]; then
+    mkdir -p "$record_dir"
+    launch_args="${launch_args} record_dir:='${record_dir}'"
+  fi
+  if [[ -n "$save_debug" ]]; then
+    launch_args="${launch_args} save_debug_path:='${save_debug}'"
+  fi
+
+  echo "Iniciando ROS 2 Jazzy (ANDA V0.3.2 Preview, perfil ECO)..."
+  (
+    cd "$PIXI_WS"
+    export PYTHONPATH="$V032_PYPATH:${PYTHONPATH:-}"
+    exec "$PIXI_BIN" run --frozen bash -c "source '$ANDA_V030_WS/install/setup.bash' && ros2 launch anda_ar_v03 anda_v030.launch.py ${launch_args}"
+  ) >"$ros_log" 2>&1 &
+  ROS_BG_PID=$!
+
+  cleanup() {
+    pkill -TERM -f "AndaAR_v030.app/Contents/MacOS/AndaAR" 2>/dev/null || true
+    if [[ -n "${ROS_BG_PID:-}" ]] && kill -0 "$ROS_BG_PID" 2>/dev/null; then
+      kill -INT "$ROS_BG_PID" 2>/dev/null || true
+      sleep 0.6
+      kill -TERM "$ROS_BG_PID" 2>/dev/null || true
+      wait "$ROS_BG_PID" 2>/dev/null || true
+    fi
+    ROS_BG_PID=""
+    pkill -f "anda_ar_v03|v03_node|dev_viewer_node" 2>/dev/null || true
+    if [[ -x "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" ]]; then
+      "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" restore >/dev/null 2>&1 || true
+    fi
+  }
+  trap cleanup EXIT INT TERM
+
+  local _i
+  for _i in $(seq 1 40); do
+    if grep -qE "ANDA V0.3.(0|1|2) ready" "$ros_log" 2>/dev/null; then
+      break
+    fi
+    if ! kill -0 "$ROS_BG_PID" 2>/dev/null; then
+      echo "ERROR: v03_node termino prematuramente. Log:" >&2
+      cat "$ros_log" >&2 || true
+      return 1
+    fi
+    sleep 0.4
+  done
+
+  local calib_flags=()
+  local flag_str
+  flag_str="$(read_calib_flags)"
+  if [[ -n "$flag_str" ]]; then
+    read -r -a calib_flags <<< "$flag_str"
+  fi
+
+  echo "Lanzando AndaAR_v030 (60 Hz, perfil ECO, gafas limpias: solo lineas verdes)..."
+  "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" \
+    --brightness 1 --rgb-cam ${calib_flags[@]+"${calib_flags[@]}"} ${ar_extra[@]+"${ar_extra[@]}"}
+  cleanup
+  trap - EXIT INT TERM
+
+  if [[ -n "$record_dir" ]]; then
+    echo "Sesion guardada en: $record_dir"
+  fi
+  echo "Log ROS 2: $ros_log"
+}
+
+cmd_package_zip() {
+  local out_zip="${1:-/Volumes/HumanDev/ANDA/Releases/ANDA-V032-Preview.zip}"
+  mkdir -p "$(dirname "$out_zip")"
+  rm -f "$out_zip"
+  git -C "$REPO_DIR" archive --format=zip --prefix=ANDA-V032-Preview/ -o "$out_zip" HEAD
+  echo "ZIP generado: $out_zip"
+  ls -lh "$out_zip"
+}
+
+SUBCMD="${1:-run}"
+case "$SUBCMD" in
+  -h|--help|help)
+    usage
+    ;;
+  build)
+    shift
+    cmd_build "$@"
+    ;;
+  run)
+    shift
+    cmd_run_or_record run "$@"
+    ;;
+  stop)
+    shift
+    cmd_stop "$@"
+    ;;
+  record)
+    shift
+    cmd_run_or_record record "$@"
+    ;;
+  verify)
+    shift
+    PYTHONPATH="$V032_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m anda_ar_v03.verify_v032_preview "$@"
+    ;;
+  test)
+    shift
+    PYTHONPATH="$V032_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m pytest -v \
+      -o "cache_dir=$ANDA_EXT_ROOT/tmp/pytest_cache" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v032_preview.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v031_spatial.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v03_core.py" \
+      "$REPO_DIR/src/anda_ar_v02/test/test_v02_anchoring.py" "$@"
+    ;;
+  package-zip)
+    shift
+    cmd_package_zip "$@"
+    ;;
+  --*)
+    cmd_run_or_record run "$@"
+    ;;
+  *)
+    echo "Subcomando desconocido: $SUBCMD" >&2
+    usage
+    exit 2
+    ;;
+esac

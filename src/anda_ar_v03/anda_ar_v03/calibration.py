@@ -133,6 +133,17 @@ class SpatialDevConfig:
     turn_realign_disp_m: float = 0.18
     heading_mode: str = "move_aligned"
     auto_calibrate_on_lock: bool = True
+    down_gaze_enabled: bool = False
+    down_gaze_enter_deg: float = 42.0
+    down_gaze_exit_deg: float = 36.0
+    down_gaze_fade_s: float = 0.16
+    neck_lever_arm_m: float = 0.13
+    handling_jerk_thresh: float = 850.0
+    gaze_anticipate_deg: float = 28.0
+    gaze_anticipate_hold_s: float = 0.65
+    gaze_anticipate_max_omega_rads: float = 0.35
+    gaze_anticipate_cooldown_s: float = 0.85
+    glasses_clean_mode: bool = False
 
 
 @dataclass
@@ -220,6 +231,17 @@ class AndaCalibrationConfig:
                 "turn_realign_disp_m": self.spatial_dev.turn_realign_disp_m,
                 "heading_mode": self.spatial_dev.heading_mode,
                 "auto_calibrate_on_lock": self.spatial_dev.auto_calibrate_on_lock,
+                "down_gaze_enabled": self.spatial_dev.down_gaze_enabled,
+                "down_gaze_enter_deg": self.spatial_dev.down_gaze_enter_deg,
+                "down_gaze_exit_deg": self.spatial_dev.down_gaze_exit_deg,
+                "down_gaze_fade_s": self.spatial_dev.down_gaze_fade_s,
+                "neck_lever_arm_m": self.spatial_dev.neck_lever_arm_m,
+                "handling_jerk_thresh": self.spatial_dev.handling_jerk_thresh,
+                "gaze_anticipate_deg": self.spatial_dev.gaze_anticipate_deg,
+                "gaze_anticipate_hold_s": self.spatial_dev.gaze_anticipate_hold_s,
+                "gaze_anticipate_max_omega_rads": self.spatial_dev.gaze_anticipate_max_omega_rads,
+                "gaze_anticipate_cooldown_s": self.spatial_dev.gaze_anticipate_cooldown_s,
+                "glasses_clean_mode": self.spatial_dev.glasses_clean_mode,
             },
         }
 
@@ -313,6 +335,17 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         turn_realign_disp_m=float(sdev_raw.get("turn_realign_disp_m", 0.18)),
         heading_mode=str(sdev_raw.get("heading_mode", "move_aligned")),
         auto_calibrate_on_lock=bool(sdev_raw.get("auto_calibrate_on_lock", True)),
+        down_gaze_enabled=bool(sdev_raw.get("down_gaze_enabled", False)),
+        down_gaze_enter_deg=float(sdev_raw.get("down_gaze_enter_deg", 42.0)),
+        down_gaze_exit_deg=float(sdev_raw.get("down_gaze_exit_deg", 36.0)),
+        down_gaze_fade_s=float(sdev_raw.get("down_gaze_fade_s", 0.16)),
+        neck_lever_arm_m=float(sdev_raw.get("neck_lever_arm_m", 0.13)),
+        handling_jerk_thresh=float(sdev_raw.get("handling_jerk_thresh", 850.0)),
+        gaze_anticipate_deg=float(sdev_raw.get("gaze_anticipate_deg", 28.0)),
+        gaze_anticipate_hold_s=float(sdev_raw.get("gaze_anticipate_hold_s", 0.65)),
+        gaze_anticipate_max_omega_rads=float(sdev_raw.get("gaze_anticipate_max_omega_rads", 0.35)),
+        gaze_anticipate_cooldown_s=float(sdev_raw.get("gaze_anticipate_cooldown_s", 0.85)),
+        glasses_clean_mode=bool(sdev_raw.get("glasses_clean_mode", False)),
     )
 
     return AndaCalibrationConfig(
@@ -325,15 +358,28 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
     )
 
 
+def _clean_yaml_values(obj: Any) -> Any:
+    if isinstance(obj, bool):
+        return obj
+    if isinstance(obj, float):
+        return round(obj, 4)
+    if isinstance(obj, dict):
+        return {k: _clean_yaml_values(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clean_yaml_values(v) for v in obj]
+    return obj
+
+
 def save_calibration_config(calib: AndaCalibrationConfig, path: Optional[str | Path] = None) -> Path:
     """Actualiza el archivo YAML de calibración preservando claves existentes."""
-    target = Path(path or calib.source_path or "/Volumes/HumanDev/ANDA-ROS-AR/config/v030/viture_calibration.yaml")
+    default_yaml = Path(__file__).resolve().parents[3] / "config" / "v030" / "viture_calibration.yaml"
+    target = Path(path or calib.source_path or default_yaml)
     data: Dict[str, Any] = {}
     if target.is_file():
         data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
 
     data.setdefault("schema_version", 1)
-    d_new = calib.to_dict()
+    d_new = _clean_yaml_values(calib.to_dict())
     for sec in ("display_optics", "gait", "spatial_dev"):
         merged = dict(data.get(sec) or {})
         merged.update(d_new[sec])

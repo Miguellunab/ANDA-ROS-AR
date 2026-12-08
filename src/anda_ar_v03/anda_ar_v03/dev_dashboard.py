@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -505,4 +505,363 @@ def compose_spatial_dashboard(
             1,
             cv2.LINE_AA,
         )
+    return canvas
+
+
+PREVIEW_PARAM_SPECS: List[Tuple[str, str, float]] = [
+    ("spacing", "[1] Sep", 0.02),
+    ("width", "[2] Ancho", 0.05),
+    ("thickness", "[3] Grosor", 0.25),
+    ("max_lines", "[4] MaxLin", 1.0),
+    ("gaze_angle", "[5] Mirada", 2.0),
+    ("eye_height", "[6] Altura", 0.02),
+    ("pitch_offset", "[7] PitchOpt", 0.5),
+    ("hfov", "[8] HFOV", 0.5),
+]
+
+PREVIEW_ACTION_SPECS: List[Tuple[str, Dict[str, Any]]] = [
+    ("[C] Calib.Suelo", {"cmd": "calibrate_floor"}),
+    ("[T] Toque", {"cmd": "calibrate_touch"}),
+    ("[L] Modo Rumbo", {"cmd": "cycle_heading_mode"}),
+    ("[D] Solo Abajo", {"cmd": "toggle_down_gaze"}),
+    ("[R] Recentrar", {"cmd": "recenter"}),
+    ("[W] Guardar", {"cmd": "save_calibration"}),
+    ("[Q] Salir", {"cmd": "quit"}),
+]
+
+
+def get_preview_button_rects() -> List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]]:
+    """Devuelve lista de ((x0, y0, x1, y1), cmd_payload, label) para clics en el visor Mac V0.3.2."""
+    rects: List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]] = []
+    card_w, card_h, gap = 150, 68, 7
+    x_start, y_cards = 14, 526
+    for idx, (param, label, step) in enumerate(PREVIEW_PARAM_SPECS):
+        x0 = x_start + idx * (card_w + gap)
+        y0 = y_cards
+        rects.append(((x0, y0, x0 + card_w, y0 + 40), {"cmd": "select_param", "param": param}, label))
+        rects.append(((x0 + 6, y0 + 42, x0 + 70, y0 + 64), {"cmd": "adjust_param", "param": param, "delta": -step}, "-"))
+        rects.append(((x0 + 80, y0 + 42, x0 + 144, y0 + 64), {"cmd": "adjust_param", "param": param, "delta": step}, "+"))
+
+    btn_w, btn_h, btn_gap = 172, 36, 8
+    y_btn = 606
+    for idx, (label, payload) in enumerate(PREVIEW_ACTION_SPECS):
+        bx0 = 14 + idx * (btn_w + btn_gap)
+        rects.append(((bx0, y_btn, bx0 + btn_w, y_btn + btn_h), dict(payload), label))
+    return rects
+
+
+def compose_preview_dashboard(
+    core: SpatialFloorCore,
+    status: SpatialStatus,
+    recording: bool = False,
+    selected_param: str = "spacing",
+    save_toast: str = "",
+) -> np.ndarray:
+    """Compone panel interactivo 1280x680 para ANDA V0.3.2 Preview en la pantalla del Mac."""
+    cam_w, cam_h = 768, 432
+    panel_w, panel_h = 1280, 680
+    canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
+    canvas[:] = (16, 18, 22)
+
+    # Franja superior
+    cv2.rectangle(canvas, (0, 0), (panel_w, 34), (24, 34, 46), -1)
+    cv2.putText(
+        canvas,
+        "ANDA V0.3.2 PREVIEW | ECO 60Hz | GAFAS: SOLO LINEAS VERDES | SUELO PLANO",
+        (14, 22),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.47,
+        (115, 225, 255),
+        1,
+        cv2.LINE_AA,
+    )
+
+    mode_map = {
+        "move_aligned": ("MODO: ESTABLE", (45, 210, 95)),
+        "hybrid_preview": ("MODO: EXPERIMENTAL", (40, 195, 255)),
+        "locked": ("MODO: BLOQUEADO", (70, 145, 255)),
+    }
+    mode_txt, mode_col = mode_map.get(status.heading_mode, (status.heading_mode, (200, 200, 200)))
+    cv2.rectangle(canvas, (panel_w - 230, 5), (panel_w - 12, 29), (16, 20, 26), -1)
+    cv2.rectangle(canvas, (panel_w - 230, 5), (panel_w - 12, 29), mode_col, 1)
+    cv2.putText(canvas, mode_txt, (panel_w - 220, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, mode_col, 1, cv2.LINE_AA)
+
+    if save_toast:
+        cv2.rectangle(canvas, (panel_w - 490, 5), (panel_w - 240, 29), (26, 75, 42), -1)
+        cv2.putText(canvas, save_toast[:28], (panel_w - 480, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (170, 255, 190), 1, cv2.LINE_AA)
+
+    # 1. Vista cámara RGB
+    if core.latest_rgb_bgr is not None:
+        rgb_view = cv2.resize(core.latest_rgb_bgr, (cam_w, cam_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        rgb_view = np.full((cam_h, cam_w, 3), 24, dtype=np.uint8)
+        cv2.putText(
+            rgb_view,
+            "Esperando camara RGB frontal VITURE...",
+            (130, cam_h // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (180, 180, 180),
+            2,
+        )
+
+    synced = (
+        core.pose_buffer.lookup(core.latest_rgb_mono_ns, expected_gen=status.recenter_gen)
+        if core.latest_rgb_mono_ns > 0
+        else None
+    )
+    latest_pose = core.pose_buffer.latest
+    pose_pos = synced[0] if synced is not None else (latest_pose.pos_ros if latest_pose is not None else None)
+    pose_quat = synced[1] if synced is not None else (latest_pose.quat_ros_xyzw if latest_pose is not None else None)
+    pose_ok = (synced is not None) or (latest_pose is not None and latest_pose.status == 0)
+    sync_ms_val = synced[2] if synced is not None else None
+
+    if pose_ok and pose_pos is not None and pose_quat is not None and status.z_floor_m is not None:
+        K_view, D_view = core.calib.rgb_camera.intrinsics_for_size(cam_w, cam_h)
+        t_gr = core.calib.rgb_extrinsic.translation_m
+        r_gr = core.calib.rgb_extrinsic.rotation_matrix()
+        z_fl = float(status.z_floor_m)
+
+        fov_uv = project_display_fov_to_rgb(
+            pose_pos, pose_quat, z_fl, core.calib.display_optics, t_gr, r_gr, K_view, D_view
+        )
+        if fov_uv is not None:
+            fov_poly = np.round(fov_uv).astype(np.int32).reshape(-1, 1, 2)
+            cv2.polylines(rgb_view, [fov_poly], True, (200, 185, 65), 1, cv2.LINE_AA)
+
+        for line in status.lines_snapshot:
+            pts_w = line.corners_world()
+            uv, front = project_world_points_to_rgb(
+                pts_w, pose_pos, pose_quat, t_gr, r_gr, K_view, D_view
+            )
+            if not np.all(front) or not np.all(np.isfinite(uv)):
+                continue
+            poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+            if line.in_glasses_fov and status.state_code != "ACTIVE_GAZE_HIDDEN":
+                cv2.fillPoly(rgb_view, [poly], (35, 230, 75))
+                cv2.polylines(rgb_view, [poly], True, (185, 255, 195), 1, cv2.LINE_AA)
+            else:
+                cv2.polylines(rgb_view, [poly], True, (40, 200, 225), 2, cv2.LINE_AA)
+            ctr = np.mean(uv, axis=0)
+            if 0 <= ctr[0] < cam_w and 0 <= ctr[1] < cam_h:
+                cv2.putText(
+                    rgb_view,
+                    f"#{line.line_id}",
+                    (int(ctr[0]) - 10, int(ctr[1]) - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.36,
+                    (240, 255, 240) if line.in_glasses_fov else (180, 240, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+    state_colors = {
+        "ACTIVE_VISIBLE": (40, 220, 80),
+        "ACTIVE_OUT_OF_FOV": (0, 200, 255),
+        "ACTIVE_GAZE_HIDDEN": (210, 180, 50),
+        "WAIT_FLOOR_CALIB": (0, 165, 255),
+        "TRACKING_LOST": (60, 60, 245),
+    }
+    badge_col = state_colors.get(status.state_code, (180, 180, 180))
+    cv2.rectangle(rgb_view, (10, 10), (410, 40), (14, 15, 18), -1)
+    cv2.rectangle(rgb_view, (10, 10), (410, 40), badge_col, 2)
+    badge_txt = (
+        f"OCULTO AL FRENTE ({status.world_lines} ancladas)"
+        if status.state_code == "ACTIVE_GAZE_HIDDEN"
+        else f"{status.state_code} ({status.glasses_visible_lines}/{status.world_lines})"
+    )
+    cv2.putText(rgb_view, badge_txt, (18, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.50, badge_col, 2, cv2.LINE_AA)
+
+    mot_colors = {
+        "WALKING": (50, 225, 95),
+        "PAUSE": (165, 180, 195),
+        "HEAD_SCAN": (45, 210, 250),
+        "HANDLING": (210, 90, 245),
+    }
+    mot_col = mot_colors.get(status.motion_state, (190, 190, 190))
+    cv2.rectangle(rgb_view, (cam_w - 145, 10), (cam_w - 10, 38), (14, 15, 18), -1)
+    cv2.rectangle(rgb_view, (cam_w - 145, 10), (cam_w - 10, 38), mot_col, 1)
+    cv2.putText(rgb_view, status.motion_state, (cam_w - 135, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.48, mot_col, 1, cv2.LINE_AA)
+
+    if recording:
+        cv2.circle(rgb_view, (cam_w - 196, 24), 7, (40, 40, 245), -1)
+        cv2.putText(rgb_view, "REC", (cam_w - 183, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (70, 70, 255), 2)
+
+    y_cam0 = 42
+    canvas[y_cam0 : y_cam0 + cam_h, 12 : 12 + cam_w] = rgb_view
+
+    # Info bajo cámara
+    warns = core.calib.uncalibrated_warnings()
+    warn_txt = "Calib: OK" if not warns else "Nominal: " + ", ".join(warns)
+    warn_col = (100, 220, 130) if not warns else (80, 200, 255)
+    cv2.putText(
+        canvas,
+        f"Suelo={status.floor_calib_state} | Pitch={status.ypr_deg[1]:+.1f} deg (umbral={status.down_gaze_enter_deg:.0f}) | {warn_txt}"[:98],
+        (14, y_cam0 + cam_h + 22),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.41,
+        warn_col,
+        1,
+        cv2.LINE_AA,
+    )
+    ev_tail = " | ".join(f"{e.t_s:.1f}s:{e.kind}" for e in status.recent_events[-3:]) if status.recent_events else "sin eventos"
+    cv2.putText(
+        canvas,
+        f"Eventos: {ev_tail}"[:98],
+        (14, y_cam0 + cam_h + 44),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.40,
+        (185, 200, 210),
+        1,
+        cv2.LINE_AA,
+    )
+
+    # 2. Mapa BEV derecha arriba
+    bx = cam_w + 24
+    bev_w, bev_h = 468, 276
+    bev = np.full((bev_h, bev_w, 3), 22, dtype=np.uint8)
+    span_m = 6.0
+    px_per_m = 42.0
+    cx_bev = bev_w // 2
+    cy_bev = bev_h // 2 + 12
+    ux, uy = float(status.pos_ros[0]), float(status.pos_ros[1])
+
+    def world_to_bev(wx: float, wy: float) -> Tuple[int, int]:
+        dx = wx - ux
+        dy = wy - uy
+        return int(round(cx_bev - dy * px_per_m)), int(round(cy_bev - dx * px_per_m))
+
+    x_min = math.floor((ux - span_m * 0.5) * 2.0) * 0.5
+    x_max = math.ceil((ux + span_m * 0.5) * 2.0) * 0.5
+    y_min = math.floor((uy - span_m * 0.5) * 2.0) * 0.5
+    y_max = math.ceil((uy + span_m * 0.5) * 2.0) * 0.5
+    gx = x_min
+    while gx <= x_max + 1e-6:
+        col = (44, 48, 54) if abs(round(gx) - gx) > 0.05 else (58, 64, 72)
+        cv2.line(bev, world_to_bev(gx, y_min), world_to_bev(gx, y_max), col, 1)
+        gx += 0.5
+    gy = y_min
+    while gy <= y_max + 1e-6:
+        col = (44, 48, 54) if abs(round(gy) - gy) > 0.05 else (58, 64, 72)
+        cv2.line(bev, world_to_bev(x_min, gy), world_to_bev(x_max, gy), col, 1)
+        gy += 0.5
+
+    if core.calib_origin_xy is not None:
+        ox, oy = world_to_bev(float(core.calib_origin_xy[0]), float(core.calib_origin_xy[1]))
+        if 0 <= ox < bev_w and 28 <= oy < bev_h:
+            cv2.circle(bev, (ox, oy), 4, (200, 140, 60), 1, cv2.LINE_AA)
+
+    if len(core.trail_xy) >= 2:
+        pts_tr = [world_to_bev(float(p[0]), float(p[1])) for p in core.trail_xy]
+        cv2.polylines(bev, [np.asarray(pts_tr, dtype=np.int32)], False, (120, 170, 210), 1, cv2.LINE_AA)
+
+    for ln in status.lines_snapshot:
+        c_xy = ln.corners_xy()
+        poly = np.asarray([world_to_bev(float(p[0]), float(p[1])) for p in c_xy], dtype=np.int32).reshape(-1, 1, 2)
+        col = (40, 225, 80) if (ln.in_glasses_fov and status.state_code != "ACTIVE_GAZE_HIDDEN") else (40, 165, 195)
+        cv2.fillPoly(bev, [poly], col)
+
+    cv2.circle(bev, (cx_bev, cy_bev), 5, (255, 255, 255), -1)
+    tr_rad = math.radians(status.track_heading_deg)
+    cv2.arrowedLine(bev, (cx_bev, cy_bev), world_to_bev(ux + 0.90 * math.cos(tr_rad), uy + 0.90 * math.sin(tr_rad)), (230, 230, 230), 1, cv2.LINE_AA, tipLength=0.20)
+    hd_rad = math.radians(status.head_yaw_deg)
+    cv2.arrowedLine(bev, (cx_bev, cy_bev), world_to_bev(ux + 0.72 * math.cos(hd_rad), uy + 0.72 * math.sin(hd_rad)), (255, 215, 40), 2, cv2.LINE_AA, tipLength=0.25)
+    if status.move_heading_deg is not None:
+        mv_rad = math.radians(status.move_heading_deg)
+        cv2.arrowedLine(bev, (cx_bev, cy_bev), world_to_bev(ux + 0.85 * math.cos(mv_rad), uy + 0.85 * math.sin(mv_rad)), (40, 225, 255), 2, cv2.LINE_AA, tipLength=0.25)
+
+    cv2.rectangle(bev, (0, 0), (bev_w, 24), (16, 18, 22), -1)
+    cv2.putText(bev, "BEV (0.5m) | Cian=Cabeza  Amarillo=Mov  Blanco=Pista", (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (215, 225, 235), 1, cv2.LINE_AA)
+    cv2.rectangle(bev, (0, 0), (bev_w - 1, bev_h - 1), (55, 62, 72), 1)
+    canvas[y_cam0 : y_cam0 + bev_h, bx : bx + bev_w] = bev
+
+    # 3. Telemetría derecha medio
+    ty = y_cam0 + bev_h + 22
+    h_cur = f"{status.current_height_above_floor_m:.2f}m" if status.current_height_above_floor_m is not None else "N/A"
+    sync_str = f"{sync_ms_val:.1f}ms" if sync_ms_val is not None else "N/A"
+    tele = [
+        (f"Motivo: {status.visibility_reason}", badge_col),
+        (f"6DoF={'OK' if status.pose_status == 0 else 'LOST'} gen={status.recenter_gen} | dist={status.total_distance_m:.2f}m | v_comp={status.v_comp_mps:.2f}m/s", (225, 230, 235)),
+        (f"Altura H={status.eye_height_m:.2f}m (actual={h_cur}) | sync={sync_str} | az={status.az_rms:.2f}", (225, 230, 235)),
+        (f"YPR={status.ypr_deg[0]:+.1f}/{status.ypr_deg[1]:+.1f}/{status.ypr_deg[2]:+.1f} | Cab-Pista={status.head_vs_track_deg:+.1f} deg", (225, 230, 235)),
+        (f"Gafas={status.glasses_visible_lines}/{status.world_lines} | SoloAbajo={'ON' if status.gaze_gate_enabled else 'OFF'} | Opac={status.gaze_opacity:.2f}", (225, 230, 235)),
+        (f"Optica: pitch_off={core.calib.display_optics.pitch_offset_deg:+.1f} deg | hfov={core.calib.display_optics.hfov_deg:.1f} deg", (215, 225, 235)),
+    ]
+    for idx, (txt, col) in enumerate(tele):
+        cv2.putText(canvas, txt[:62], (bx, ty + idx * 23), cv2.FONT_HERSHEY_SIMPLEX, 0.39, col, 1, cv2.LINE_AA)
+
+    # Barra de anticipación de giro (y = ty + 6*23 - 6)
+    ay = ty + 6 * 23 - 10
+    if status.heading_mode == "hybrid_preview":
+        cv2.putText(canvas, "Anticipacion:", (bx, ay + 11), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (180, 225, 255), 1, cv2.LINE_AA)
+        bar_x0, bar_x1 = bx + 98, bx + bev_w - 6
+        cv2.rectangle(canvas, (bar_x0, ay), (bar_x1, ay + 14), (42, 48, 56), -1)
+        fill_w = int(round((bar_x1 - bar_x0) * max(0.0, min(1.0, status.anticipate_progress))))
+        if fill_w > 0:
+            cv2.rectangle(canvas, (bar_x0, ay), (bar_x0 + fill_w, ay + 14), (40, 200, 255), -1)
+        cv2.rectangle(canvas, (bar_x0, ay), (bar_x1, ay + 14), (80, 95, 110), 1)
+    else:
+        cv2.putText(canvas, "Pulsa [L] para alternar Estable / Experimental / Bloq.", (bx, ay + 11), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (170, 185, 200), 1, cv2.LINE_AA)
+
+    # 4. Panel inferior interactivo (8 tarjetas de parámetros + botones de acción)
+    val_map = {
+        "spacing": f"{status.step_spacing_m * 100.0:.0f} cm",
+        "width": f"{status.line_length_m * 100.0:.0f} cm",
+        "thickness": f"{status.thickness_cm:.1f} cm",
+        "max_lines": f"{status.max_lines}",
+        "gaze_angle": f"{status.down_gaze_enter_deg:.0f} deg",
+        "eye_height": f"{status.eye_height_m:.2f} m",
+        "pitch_offset": f"{core.calib.display_optics.pitch_offset_deg:+.1f} d",
+        "hfov": f"{core.calib.display_optics.hfov_deg:.1f} d",
+    }
+
+    card_w, card_h, gap = 150, 68, 7
+    x_start, y_cards = 14, 526
+    for idx, (param, label, _) in enumerate(PREVIEW_PARAM_SPECS):
+        x0 = x_start + idx * (card_w + gap)
+        y0 = y_cards
+        is_sel = param == selected_param
+        bg = (30, 38, 48) if is_sel else (24, 27, 33)
+        bd = (70, 215, 255) if is_sel else (58, 64, 74)
+        cv2.rectangle(canvas, (x0, y0), (x0 + card_w, y0 + card_h), bg, -1)
+        cv2.rectangle(canvas, (x0, y0), (x0 + card_w, y0 + card_h), bd, 2 if is_sel else 1)
+        cv2.putText(canvas, label, (x0 + 8, y0 + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (185, 205, 220), 1, cv2.LINE_AA)
+        cv2.putText(canvas, val_map.get(param, ""), (x0 + 8, y0 + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 250, 240), 1, cv2.LINE_AA)
+
+        # Botones [-] y [+]
+        cv2.rectangle(canvas, (x0 + 6, y0 + 42), (x0 + 70, y0 + 64), (44, 50, 58), -1)
+        cv2.rectangle(canvas, (x0 + 6, y0 + 42), (x0 + 70, y0 + 64), (82, 92, 106), 1)
+        cv2.putText(canvas, "-", (x0 + 32, y0 + 58), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (230, 235, 240), 2, cv2.LINE_AA)
+
+        cv2.rectangle(canvas, (x0 + 80, y0 + 42), (x0 + 144, y0 + 64), (44, 50, 58), -1)
+        cv2.rectangle(canvas, (x0 + 80, y0 + 42), (x0 + 144, y0 + 64), (82, 92, 106), 1)
+        cv2.putText(canvas, "+", (x0 + 106, y0 + 58), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (230, 235, 240), 2, cv2.LINE_AA)
+
+    btn_w, btn_h, btn_gap = 172, 36, 8
+    y_btn = 606
+    for idx, (label, payload) in enumerate(PREVIEW_ACTION_SPECS):
+        bx0 = 14 + idx * (btn_w + btn_gap)
+        cmd = payload.get("cmd", "")
+        if cmd == "save_calibration":
+            bcol, bdr = (28, 64, 38), (75, 210, 110)
+        elif cmd == "quit":
+            bcol, bdr = (68, 30, 32), (215, 85, 85)
+        elif cmd == "toggle_down_gaze" and status.gaze_gate_enabled:
+            bcol, bdr = (28, 56, 72), (75, 195, 235)
+        else:
+            bcol, bdr = (30, 34, 42), (76, 86, 98)
+        cv2.rectangle(canvas, (bx0, y_btn), (bx0 + btn_w, y_btn + btn_h), bcol, -1)
+        cv2.rectangle(canvas, (bx0, y_btn), (bx0 + btn_w, y_btn + btn_h), bdr, 1)
+        cv2.putText(canvas, label, (bx0 + 14, y_btn + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (235, 240, 245), 1, cv2.LINE_AA)
+
+    cv2.putText(
+        canvas,
+        "Atajos: [1-8] Elegir param  [,/. o <-/->] Ajustar  [+/-] 5cm  [[/]] 1cm  [C] Calib  [L] Modo  [D] Mirada  [W] Guardar  [Q] Salir",
+        (14, panel_h - 14),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.41,
+        (205, 212, 222),
+        1,
+        cv2.LINE_AA,
+    )
     return canvas

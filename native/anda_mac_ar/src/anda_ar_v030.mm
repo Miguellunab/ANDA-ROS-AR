@@ -209,6 +209,12 @@ struct SharedState {
 
     float last_imu[6] = {0, 0, 0, 0, 0, 0};
     double last_imu_ts = 0.0;
+    double imu_acc_sum[3] = {0.0, 0.0, 0.0};
+    double imu_gyr_sq_sum = 0.0;
+    double imu_jerk_max = 0.0;
+    uint32_t imu_agg_count = 0;
+    float imu_prev_acc[3] = {0.0f, 0.0f, 0.0f};
+    uint64_t imu_prev_ns = 0;
     int stereo_w = 0;
     int stereo_h = 0;
     double stereo_mean_l = 0.0;
@@ -260,9 +266,37 @@ static void vsync_cb(double /*timestamp*/) {
 static void imu_cb(float* imu, double ts) {
     g_state.imu_cb_count++;
     if (!imu) return;
+    const uint64_t now_ns = steady_now_ns();
     std::lock_guard<std::mutex> lk(g_state.mtx);
     std::memcpy(g_state.last_imu, imu, sizeof(float) * 6);
     g_state.last_imu_ts = ts;
+    if (std::isfinite(imu[0]) && std::isfinite(imu[1]) && std::isfinite(imu[2]) &&
+        std::isfinite(imu[3]) && std::isfinite(imu[4]) && std::isfinite(imu[5])) {
+        g_state.imu_acc_sum[0] += imu[0];
+        g_state.imu_acc_sum[1] += imu[1];
+        g_state.imu_acc_sum[2] += imu[2];
+        double g2 = static_cast<double>(imu[3]) * imu[3]
+                  + static_cast<double>(imu[4]) * imu[4]
+                  + static_cast<double>(imu[5]) * imu[5];
+        g_state.imu_gyr_sq_sum += g2;
+        if (g_state.imu_prev_ns != 0) {
+            double dt = static_cast<double>(now_ns - g_state.imu_prev_ns) * 1e-9;
+            if (dt >= 0.0002 && dt <= 0.05) {
+                double dx = static_cast<double>(imu[0]) - g_state.imu_prev_acc[0];
+                double dy = static_cast<double>(imu[1]) - g_state.imu_prev_acc[1];
+                double dz = static_cast<double>(imu[2]) - g_state.imu_prev_acc[2];
+                double j = std::sqrt(dx * dx + dy * dy + dz * dz) / dt;
+                if (j > g_state.imu_jerk_max) {
+                    g_state.imu_jerk_max = j;
+                }
+            }
+        }
+        g_state.imu_prev_acc[0] = imu[0];
+        g_state.imu_prev_acc[1] = imu[1];
+        g_state.imu_prev_acc[2] = imu[2];
+        g_state.imu_prev_ns = now_ns;
+        g_state.imu_agg_count++;
+    }
 }
 
 static double sample_mean_u8(const uint8_t* ptr, int w, int h) {
@@ -465,6 +499,11 @@ static bool parse_scene_or_cmd_json(
             out_is_cmd = true;
             out_cmd = "banner";
             extract_string_for_key(buf, len, "\"text\"", out_text_val);
+            return true;
+        }
+        if (std::strstr(buf, "\"quit\"")) {
+            out_is_cmd = true;
+            out_cmd = "quit";
             return true;
         }
         if (std::strstr(buf, "\"optics\"")) {
@@ -728,6 +767,9 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
     bool tx_err_logged = false;
     bool diag_logged = false;
     bool first_pose_logged = false;
+    bool lost_timer_active = false;
+    auto lost_since = t0;
+    auto last_usb_check = t0;
     char rx_buf[65536];
     std::vector<Quad3D> parsed_quads;
     std::vector<LineSeg3D> parsed_lines;
@@ -767,6 +809,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                                 std::lock_guard<std::mutex> lk(g_state.mtx);
                                 g_state.hud_banner = text_val;
                             }
+                        } else if (cmd == "quit") {
+                            g_running = false;
                         } else if (cmd == "optics") {
                             if (optics_val.has_hfov && optics_val.hfov >= 20.0f && optics_val.hfov <= 110.0f) {
                                 g_cfg.hfov_deg = optics_val.hfov;
@@ -823,6 +867,22 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
 
         if (rc == VITURE_GLASSES_SUCCESS && finite_ok) {
             consec_err = 0;
+            if (status == 0) {
+                lost_timer_active = false;
+            } else {
+                if (!lost_timer_active) {
+                    lost_timer_active = true;
+                    lost_since = now;
+                } else if (std::chrono::duration<double>(now - lost_since).count() >= 2.0 &&
+                           std::chrono::duration<double>(now - last_usb_check).count() >= 1.0) {
+                    last_usb_check = now;
+                    if (find_carina_pids().empty()) {
+                        printf("VITURE glasses disconnected over USB. Exiting cleanly.\n");
+                        g_running = false;
+                        break;
+                    }
+                }
+            }
             g_state.pose_poll_ok++;
             if (status == 0) g_state.pose_poll_stable++;
             const uint64_t seq_out = ++g_state.pose_seq;
@@ -836,6 +896,9 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
             float rel_out[7] = {};
             float imu_copy[6] = {};
             double imu_ts_copy = 0.0;
+            double agg_ax = 0.0, agg_ay = 0.0, agg_az = 0.0;
+            double agg_gyr_rms = 0.0, agg_jerk_max = 0.0;
+            uint32_t agg_n = 0;
             uint64_t gen_out = 1;
             {
                 std::lock_guard<std::mutex> lk(g_state.mtx);
@@ -843,6 +906,22 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                 g_state.pose_status = status;
                 std::memcpy(imu_copy, g_state.last_imu, sizeof(imu_copy));
                 imu_ts_copy = g_state.last_imu_ts;
+
+                agg_n = g_state.imu_agg_count;
+                if (agg_n > 0) {
+                    double inv_n = 1.0 / static_cast<double>(agg_n);
+                    agg_ax = g_state.imu_acc_sum[0] * inv_n;
+                    agg_ay = g_state.imu_acc_sum[1] * inv_n;
+                    agg_az = g_state.imu_acc_sum[2] * inv_n;
+                    agg_gyr_rms = std::sqrt(g_state.imu_gyr_sq_sum * inv_n);
+                    agg_jerk_max = g_state.imu_jerk_max;
+                    g_state.imu_acc_sum[0] = 0.0;
+                    g_state.imu_acc_sum[1] = 0.0;
+                    g_state.imu_acc_sum[2] = 0.0;
+                    g_state.imu_gyr_sq_sum = 0.0;
+                    g_state.imu_jerk_max = 0.0;
+                    g_state.imu_agg_count = 0;
+                }
 
                 Mat3 r_wc = quat_to_mat3(pose[3], pose[4], pose[5], pose[6]);
                 // Gimbal-safe horizontal yaw: use +X right axis in XZ plane when looking steeply down
@@ -913,13 +992,14 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
             }
 
             if (tx_sock >= 0) {
-                char msg[1400];
+                char msg[1600];
                 int len = snprintf(
                     msg, sizeof(msg),
                     "{\"mono_ns\":%llu,\"seq\":%llu,\"t\":%.4f,\"gen\":%llu,\"predict_ms\":%.1f,"
                     "\"pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                     "\"raw_pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                     "\"imu\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],\"imu_ts\":%.4f,"
+                    "\"imu_agg\":[%.5f,%.5f,%.5f,%.5f,%.2f,%u],"
                     "\"status\":%d,\"imu_count\":%llu,\"stereo_count\":%llu,\"rgb_count\":%llu}",
                     static_cast<unsigned long long>(sample_mono_ns),
                     static_cast<unsigned long long>(seq_out),
@@ -929,6 +1009,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                     rel_out[0], rel_out[1], rel_out[2], rel_out[3], rel_out[4], rel_out[5], rel_out[6],
                     pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6],
                     imu_copy[0], imu_copy[1], imu_copy[2], imu_copy[3], imu_copy[4], imu_copy[5], imu_ts_copy,
+                    agg_ax, agg_ay, agg_az, agg_gyr_rms, agg_jerk_max, agg_n,
                     status,
                     g_state.imu_cb_count.load(),
                     g_state.stereo_cb_count.load(),
@@ -1030,6 +1111,7 @@ static std::vector<Vec3> clip_poly_near_z(const Vec3* pts, size_t n, float near_
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    CGContextSetShouldAntialias(ctx, true);
     NSRect bounds = [self bounds];
     float W = static_cast<float>(bounds.size.width);
     float H = static_cast<float>(bounds.size.height);
@@ -1571,10 +1653,15 @@ int main(int argc, const char* argv[]) {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification*) {
-            if (g_cfg.windowed) return;
+            if (g_cfg.windowed || g_cfg.allow_builtin) return;
             NSScreen* s = pick_external_or_viture_screen();
             if (s) {
                 [win setFrame:s.frame display:YES];
+            } else {
+                [win setLevel:NSNormalWindowLevel];
+                [win orderOut:nil];
+                g_running = false;
+                printf("External VITURE display disconnected. Restored Mac screen and stopping.\n");
             }
         }];
 
@@ -1588,7 +1675,19 @@ int main(int argc, const char* argv[]) {
         NSTimer* timer = [NSTimer scheduledTimerWithTimeInterval:interval
                                                          repeats:YES
                                                            block:^(NSTimer* t) {
+            if (!g_cfg.windowed && !g_cfg.allow_builtin) {
+                NSScreen* cur_s = win.screen;
+                CGDirectDisplayID cur_did = cur_s ? screen_display_id(cur_s) : 0;
+                if (!cur_s || cur_did == 0 || CGDisplayIsBuiltin(cur_did)) {
+                    [win setLevel:NSNormalWindowLevel];
+                    [win orderOut:nil];
+                    g_running = false;
+                    printf("Window moved to builtin/nil screen on disconnect. Hiding window cleanly.\n");
+                }
+            }
             if (!g_running) {
+                [win setLevel:NSNormalWindowLevel];
+                [win orderOut:nil];
                 [t invalidate];
                 [NSApp stop:nil];
                 NSEvent* ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
@@ -1611,9 +1710,11 @@ int main(int argc, const char* argv[]) {
         g_running = false;
         g_rgb.cv.notify_all();
         [[NSNotificationCenter defaultCenter] removeObserver:screen_obs];
+        [win setLevel:NSNormalWindowLevel];
+        [win orderOut:nil];
+        [win close];
         if (worker.joinable()) worker.join();
         if (rgb_srv.joinable()) rgb_srv.join();
-        [win orderOut:nil];
 
         if (cam_handle) {
             xr_camera_provider_stop(cam_handle);

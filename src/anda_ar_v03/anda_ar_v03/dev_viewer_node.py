@@ -15,6 +15,8 @@ from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 
+from anda_ar_v03.dev_dashboard import PREVIEW_PARAM_SPECS, get_preview_button_rects
+
 
 class DevViewerNode(Node):
     """Muestra /anda/v03/debug_image/compressed en una ventana OpenCV y reenvía atajos."""
@@ -23,17 +25,24 @@ class DevViewerNode(Node):
         super().__init__("anda_v03_dev_viewer")
         self.declare_parameter("topic", "/anda/v03/debug_image/compressed")
         self.declare_parameter("window_name", "ANDA V0.3.0 Dev Viewer")
+        self.declare_parameter("preview_ui", False)
 
         self.topic = str(self.get_parameter("topic").value)
         self.win_name = str(self.get_parameter("window_name").value)
+        self.preview_ui = bool(self.get_parameter("preview_ui").value)
 
         self._lock = threading.Lock()
         self._latest_bgr: Optional[np.ndarray] = None
         self._last_rx_s: float = 0.0
+        self._ui_initialized: bool = False
+        self._quit_requested: bool = False
+        self._selected_param: str = "spacing"
+        self._param_steps = {p: step for p, _, step in PREVIEW_PARAM_SPECS}
+        self._button_rects = get_preview_button_rects()
 
         self.ctrl_pub = self.create_publisher(String, "/anda/v03/control", 10)
         self.sub = self.create_subscription(CompressedImage, self.topic, self._on_img, 2)
-        self.get_logger().info(f"Dev viewer subscribed to {self.topic}")
+        self.get_logger().info(f"Dev viewer subscribed to {self.topic} (preview_ui={self.preview_ui})")
 
     def _on_img(self, msg: CompressedImage) -> None:
         arr = np.frombuffer(bytes(msg.data), dtype=np.uint8)
@@ -49,29 +58,77 @@ class DevViewerNode(Node):
         m.data = json.dumps(payload)
         self.ctrl_pub.publish(m)
 
+    def _on_mouse(self, event: int, x: int, y: int, flags: int, userdata: object) -> None:
+        del flags, userdata
+        if not self.preview_ui or event != cv2.EVENT_LBUTTONDOWN:
+            return
+        for (x0, y0, x1, y1), payload, _ in self._button_rects:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                cmd = payload.get("cmd", "")
+                if cmd in ("select_param", "adjust_param"):
+                    self._selected_param = str(payload.get("param", self._selected_param))
+                if cmd == "quit":
+                    self.send_ctrl({"cmd": "quit"})
+                    self._quit_requested = True
+                else:
+                    self.send_ctrl(payload)
+                return
+
     def poll_ui(self) -> bool:
+        if self._quit_requested:
+            return False
         with self._lock:
             img = None if self._latest_bgr is None else self._latest_bgr
         if img is None:
-            img = np.zeros((540, 1240, 3), dtype=np.uint8)
+            h_init = 680 if self.preview_ui else 540
+            w_init = 1280 if self.preview_ui else 1240
+            img = np.zeros((h_init, w_init, 3), dtype=np.uint8)
             cv2.putText(
                 img,
-                "ANDA V0.3.0 Dev Viewer - esperando flujo de v03_node...",
-                (180, 270),
+                "ANDA Preview Viewer - esperando flujo de v03_node...",
+                (180, h_init // 2),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.75,
                 (180, 200, 190),
                 2,
             )
+        if not self._ui_initialized:
+            cv2.namedWindow(self.win_name, cv2.WINDOW_AUTOSIZE)
+            if self.preview_ui:
+                cv2.setMouseCallback(self.win_name, self._on_mouse)
+            self._ui_initialized = True
+
         cv2.imshow(self.win_name, img)
-        key = cv2.waitKey(15) & 0xFF
+        try:
+            if cv2.getWindowProperty(self.win_name, cv2.WND_PROP_VISIBLE) < 1:
+                self.send_ctrl({"cmd": "quit"})
+                return False
+        except cv2.error:
+            pass
+
+        key_raw = cv2.waitKey(15)
+        if key_raw == -1:
+            return True
+        key = key_raw & 0xFF
         if key == 27 or key in (ord("q"), ord("Q")):
+            self.send_ctrl({"cmd": "quit"})
             return False
-        if key in (ord("r"), ord("R")):
+        if self.preview_ui and ord("1") <= key <= ord("8"):
+            idx = key - ord("1")
+            p_name = PREVIEW_PARAM_SPECS[idx][0]
+            self._selected_param = p_name
+            self.send_ctrl({"cmd": "select_param", "param": p_name})
+        elif self.preview_ui and key in (ord(","), ord("<"), 2, 81):
+            step = self._param_steps.get(self._selected_param, 0.02)
+            self.send_ctrl({"cmd": "adjust_param", "param": self._selected_param, "delta": -step})
+        elif self.preview_ui and key in (ord("."), ord(">"), 3, 83):
+            step = self._param_steps.get(self._selected_param, 0.02)
+            self.send_ctrl({"cmd": "adjust_param", "param": self._selected_param, "delta": step})
+        elif key in (ord("r"), ord("R")):
             self.send_ctrl({"cmd": "recenter"})
         elif key in (ord("s"), ord("S")):
             self.send_ctrl({"cmd": "toggle_seg"})
-        elif key in (ord("h"), ord("H")):
+        elif key in (ord("h"), ord("H")) and not self.preview_ui:
             self.send_ctrl({"cmd": "toggle_hud"})
         elif key in (ord("v"), ord("V")):
             self.send_ctrl({"cmd": "toggle_record"})
@@ -90,7 +147,9 @@ class DevViewerNode(Node):
         elif key in (ord("g"), ord("G")):
             self.send_ctrl({"cmd": "toggle_grid"})
         elif key in (ord("l"), ord("L")):
-            self.send_ctrl({"cmd": "toggle_heading_lock"})
+            self.send_ctrl({"cmd": "cycle_heading_mode" if self.preview_ui else "toggle_heading_lock"})
+        elif key in (ord("d"), ord("D")):
+            self.send_ctrl({"cmd": "toggle_down_gaze"})
         elif key in (ord("w"), ord("W")):
             self.send_ctrl({"cmd": "save_calibration"})
         return True

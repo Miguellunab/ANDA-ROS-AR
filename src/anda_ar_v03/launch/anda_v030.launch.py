@@ -18,10 +18,13 @@ def generate_launch_description():
             DeclareLaunchArgument("enable_viewer", default_value="true"),
             DeclareLaunchArgument("engine_mode", default_value="ai_v030"),
             DeclareLaunchArgument("auto_calibrate", default_value="true"),
-            DeclareLaunchArgument("heading_mode", default_value=""),
+            DeclareLaunchArgument("heading_mode", default_value="auto"),
             DeclareLaunchArgument("show_tile_grid", default_value="false"),
             DeclareLaunchArgument("step_spacing_m", default_value="-1.0"),
             DeclareLaunchArgument("tile_grid_spacing_m", default_value="-1.0"),
+            DeclareLaunchArgument("glasses_clean_mode", default_value="false"),
+            DeclareLaunchArgument("preview_ui", default_value="false"),
+            DeclareLaunchArgument("down_gaze_enabled", default_value="auto"),
             DeclareLaunchArgument("viewer_window_name", default_value="ANDA Dev Viewer"),
             DeclareLaunchArgument("record_dir", default_value=""),
             DeclareLaunchArgument("save_debug_path", default_value=""),
@@ -45,6 +48,9 @@ def generate_launch_description():
                         "show_tile_grid": LaunchConfiguration("show_tile_grid"),
                         "step_spacing_m": LaunchConfiguration("step_spacing_m"),
                         "tile_grid_spacing_m": LaunchConfiguration("tile_grid_spacing_m"),
+                        "glasses_clean_mode": LaunchConfiguration("glasses_clean_mode"),
+                        "preview_ui": LaunchConfiguration("preview_ui"),
+                        "down_gaze_enabled": LaunchConfiguration("down_gaze_enabled"),
                         "record_dir": LaunchConfiguration("record_dir"),
                         "save_debug_path": LaunchConfiguration("save_debug_path"),
                     }
@@ -55,7 +61,12 @@ def generate_launch_description():
                 executable="dev_viewer_node",
                 name="anda_v03_dev_viewer",
                 output="screen",
-                parameters=[{"window_name": LaunchConfiguration("viewer_window_name")}],
+                parameters=[
+                    {
+                        "window_name": LaunchConfiguration("viewer_window_name"),
+                        "preview_ui": LaunchConfiguration("preview_ui"),
+                    }
+                ],
                 condition=IfCondition(LaunchConfiguration("enable_viewer")),
             ),
         ]

@@ -22,7 +22,7 @@ from std_msgs.msg import Int32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from anda_ar_v03.calibration import load_calibration_config, save_calibration_config
-from anda_ar_v03.dev_dashboard import compose_dev_dashboard, compose_spatial_dashboard
+from anda_ar_v03.dev_dashboard import compose_dev_dashboard, compose_preview_dashboard, compose_spatial_dashboard
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
 from anda_ar_v03.session_io import SessionRecorder
 from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
@@ -65,10 +65,13 @@ class AndaV03Node(Node):
         self.declare_parameter("perception_target_fps", -1.0)
         self.declare_parameter("engine_mode", "ai_v030")
         self.declare_parameter("auto_calibrate", True)
-        self.declare_parameter("heading_mode", "")
+        self.declare_parameter("heading_mode", "auto")
         self.declare_parameter("show_tile_grid", False)
         self.declare_parameter("step_spacing_m", -1.0)
         self.declare_parameter("tile_grid_spacing_m", -1.0)
+        self.declare_parameter("glasses_clean_mode", False)
+        self.declare_parameter("preview_ui", False)
+        self.declare_parameter("down_gaze_enabled", "auto")
         self.declare_parameter("udp_rx_port", 50051)
         self.declare_parameter("udp_tx_port", 50052)
         self.declare_parameter("rgb_tcp_port", 50053)
@@ -103,7 +106,13 @@ class AndaV03Node(Node):
         self.spatial_core: Optional[SpatialFloorCore] = None
         if self.engine_mode == "spatial_dev":
             auto_cal = bool(self.get_parameter("auto_calibrate").value)
-            hdg_mode = str(self.get_parameter("heading_mode").value or "").strip() or None
+            raw_hdg = str(self.get_parameter("heading_mode").value or "").strip()
+            hdg_mode = None if raw_hdg in ("", "auto") else raw_hdg
+            raw_dg = str(self.get_parameter("down_gaze_enabled").value or "").strip().lower()
+            if raw_dg in ("true", "1", "yes"):
+                self.calib.spatial_dev.down_gaze_enabled = True
+            elif raw_dg in ("false", "0", "no"):
+                self.calib.spatial_dev.down_gaze_enabled = False
             show_grid = bool(self.get_parameter("show_tile_grid").value)
             self.spatial_core = SpatialFloorCore(
                 self.calib,
@@ -153,6 +162,13 @@ class AndaV03Node(Node):
 
         self._show_seg = True
         self._hud_on = False
+        self.glasses_clean_mode = bool(self.get_parameter("glasses_clean_mode").value) or bool(
+            self.calib.spatial_dev.glasses_clean_mode
+        )
+        self.preview_ui = bool(self.get_parameter("preview_ui").value)
+        self._selected_param = "spacing"
+        self._save_toast = ""
+        self._save_toast_until = 0.0
         self._recorder_lock = threading.Lock()
         self._recorder: Optional[SessionRecorder] = None
         rec_dir = str(self.get_parameter("record_dir").value or "")
@@ -269,12 +285,62 @@ class AndaV03Node(Node):
             with self._lock:
                 mode_val = self.spatial_core.toggle_heading_mode(now_s)
             self._record_event("HEADING_MODE", {"mode": mode_val})
+        elif cmd == "cycle_heading_mode" and self.spatial_core is not None:
+            with self._lock:
+                mode_val = self.spatial_core.cycle_heading_mode(now_s)
+            self._record_event("HEADING_MODE", {"mode": mode_val})
+        elif cmd == "toggle_down_gaze" and self.spatial_core is not None:
+            with self._lock:
+                dg = self.spatial_core.toggle_down_gaze(now_s)
+            self._record_event("DOWN_GAZE_GATE", {"enabled": dg})
+        elif cmd == "select_param":
+            p_name = str(data.get("param", "spacing"))
+            if p_name in ("spacing", "width", "thickness", "max_lines", "gaze_angle", "eye_height", "pitch_offset", "hfov"):
+                self._selected_param = p_name
+        elif cmd == "adjust_param" and self.spatial_core is not None:
+            p_name = str(data.get("param", self._selected_param))
+            delta = float(data.get("delta", 0.0))
+            self._selected_param = p_name
+            optics_cmd: Optional[dict] = None
+            with self._lock:
+                if p_name == "spacing":
+                    self.spatial_core.set_line_spacing(self.spatial_core.cfg.step_spacing_m + delta, now_s)
+                elif p_name == "width":
+                    self.spatial_core.set_line_length(self.spatial_core.cfg.line_length_m + delta, now_s)
+                elif p_name == "thickness":
+                    self.spatial_core.set_line_thickness_cm(self.spatial_core.cfg.thickness_cm + delta, now_s)
+                elif p_name == "max_lines":
+                    self.spatial_core.set_max_lines(self.spatial_core.cfg.max_lines + int(round(delta)), now_s)
+                elif p_name == "gaze_angle":
+                    self.spatial_core.set_down_gaze_enter_deg(self.spatial_core.cfg.down_gaze_enter_deg + delta, now_s)
+                elif p_name == "eye_height":
+                    self.spatial_core.adjust_floor_height(delta, now_s)
+                elif p_name == "pitch_offset":
+                    val = round(float(np.clip(self.calib.display_optics.pitch_offset_deg + delta, -20.0, 20.0)), 2)
+                    self.calib.display_optics.pitch_offset_deg = val
+                    self.calib.display_optics.calibrated = True
+                    optics_cmd = {"cmd": "optics", "pitch_offset_deg": val}
+                elif p_name == "hfov":
+                    val = round(float(np.clip(self.calib.display_optics.hfov_deg + delta, 25.0, 75.0)), 2)
+                    self.calib.display_optics.hfov_deg = val
+                    self.calib.display_optics.calibrated = True
+                    optics_cmd = {"cmd": "optics", "hfov": val}
+            if optics_cmd is not None:
+                self._send_native_cmd(optics_cmd)
+            self._record_event("ADJUST_PARAM", {"param": p_name, "delta": delta})
         elif cmd == "save_calibration":
             try:
                 saved = save_calibration_config(self.calib)
+                self._save_toast = f"GUARDADO OK: {Path(saved).name}"
+                self._save_toast_until = now_s + 3.5
                 self.get_logger().info(f"Saved calibration to {saved}")
             except Exception as exc:
+                self._save_toast = "ERROR AL GUARDAR"
+                self._save_toast_until = now_s + 3.5
                 self.get_logger().warn(f"Failed saving calibration: {exc}")
+        elif cmd == "quit":
+            self._send_native_cmd({"cmd": "quit"})
+            self._record_event("QUIT_CMD")
 
     def _rgb_tcp_loop(self) -> None:
         while not self._stop_evt.is_set():
@@ -433,8 +499,18 @@ class AndaV03Node(Node):
                 st_msg.data = status
                 self.tracking_pub.publish(st_msg)
 
+            imu_agg = pkt.get("imu_agg")
+            if imu_agg and len(imu_agg) == 6 and self.spatial_core is not None:
+                with self._lock:
+                    self.spatial_core.ingest_imu_agg(
+                        imu_agg[:3], float(imu_agg[3]), float(imu_agg[4]), int(imu_agg[5]), now_s
+                    )
+
             imu = pkt.get("imu")
             if imu and len(imu) == 6:
+                if (not imu_agg) and self.spatial_core is not None:
+                    with self._lock:
+                        self.spatial_core.ingest_imu_sample(imu, now_s)
                 im = Imu()
                 im.header.stamp = self.get_clock().now().to_msg()
                 im.header.frame_id = "anda_imu"
@@ -452,12 +528,15 @@ class AndaV03Node(Node):
         if self.spatial_core is not None:
             if not self._banner_sent:
                 self._banner_sent = True
-                self._send_native_cmd({"cmd": "banner", "text": "ANDA V0.3.1 [SPATIAL DEV - KNOWN FLAT FLOOR]"})
+                if self.glasses_clean_mode:
+                    self._send_native_cmd({"cmd": "hud", "show": False})
+                else:
+                    self._send_native_cmd({"cmd": "banner", "text": "ANDA V0.3.1 [SPATIAL DEV - KNOWN FLAT FLOOR]"})
             with self._lock:
                 st_sp: SpatialStatus = self.spatial_core.step(now_s)
             try:
                 payload_dict = {"gen": st_sp.recenter_gen, "quads": st_sp.quads_gl}
-                if st_sp.grid_lines_gl:
+                if (not self.glasses_clean_mode) and st_sp.grid_lines_gl:
                     payload_dict["lines"] = st_sp.grid_lines_gl
                 payload = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
                 self.tx_sock.sendto(payload, self.tx_addr)
@@ -470,8 +549,18 @@ class AndaV03Node(Node):
             if (need_debug and (now_s - self._last_debug_tp) >= 0.06) or need_save:
                 with self._recorder_lock:
                     is_rec = self._recorder is not None
+                toast = self._save_toast if now_s <= self._save_toast_until else ""
                 with self._lock:
-                    dash = compose_spatial_dashboard(self.spatial_core, st_sp, recording=is_rec)
+                    if self.preview_ui:
+                        dash = compose_preview_dashboard(
+                            self.spatial_core,
+                            st_sp,
+                            recording=is_rec,
+                            selected_param=self._selected_param,
+                            save_toast=toast,
+                        )
+                    else:
+                        dash = compose_spatial_dashboard(self.spatial_core, st_sp, recording=is_rec)
                 ok, enc = cv2.imencode(".jpg", dash, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 if ok:
                     jpg_bytes = enc.tobytes()
