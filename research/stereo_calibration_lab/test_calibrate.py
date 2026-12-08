@@ -4,8 +4,8 @@ import unittest
 import cv2 as cv
 import numpy as np
 
-from .boards import board
-from .calibrate import CAMERAS, View, detect, project, solve
+from research.stereo_calibration_lab.boards import board
+from research.stereo_calibration_lab.calibrate import CAMERAS, View, detect, project, solve
 
 
 class CalibrationTests(unittest.TestCase):
