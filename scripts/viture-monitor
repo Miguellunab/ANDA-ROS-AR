@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ARCH="$(uname -m)"
+if [[ "$ARCH" == "aarch64" ]]; then
+    DEFAULT_SDK="${HOME}/opt/viture-sdk/viture_arm64"
+    LIB_SUB="aarch64"
+else
+    DEFAULT_SDK="${HOME}/opt/viture-sdk/viture_x86_64"
+    LIB_SUB="x86_64"
+fi
+
+SDK_DIR="${VITURE_SDK_DIR:-$DEFAULT_SDK}"
+SDK_LIB="${SDK_DIR}/${LIB_SUB}"
+BIN="${ROOT}/native/viture_bridge/bin/viture_carina_bridge"
+
+if [[ ! -x "$BIN" ]]; then
+    echo "Falta $BIN. Compila primero con: make -C native/viture_bridge -j2" >&2
+    exit 1
+fi
+
+export LD_LIBRARY_PATH="${SDK_LIB}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$BIN" --mode live "$@"
