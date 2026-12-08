@@ -1,15 +1,18 @@
-"""Herramienta CLI de reproducción offline de sesiones grabadas para ANDA V0.3.0."""
+"""Herramienta CLI de reproducción offline de sesiones grabadas para ANDA V0.3.0 / V0.3.1."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+from dataclasses import asdict
+import json
 import os
 from pathlib import Path
 from typing import List, Optional
 
 import cv2
 
+from anda_ar_v03.benchmark_v031 import evaluate_spatial_session, format_report_text
 from anda_ar_v03.calibration import load_calibration_config
 from anda_ar_v03.dev_dashboard import compose_dev_dashboard
 from anda_ar_v03.gait_engine import GaitEngine
@@ -17,8 +20,14 @@ from anda_ar_v03.session_io import SessionPlayer
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Reproductor offline de sesiones ANDA V0.3.0")
+    parser = argparse.ArgumentParser(description="Reproductor offline de sesiones ANDA V0.3.0 / V0.3.1")
     parser.add_argument("session_dir", type=Path, help="Carpeta con poses.jsonl, frames.jsonl y rgb/")
+    parser.add_argument(
+        "--mode",
+        choices=("ai_v030", "spatial_dev"),
+        default="ai_v030",
+        help="Modo de reproducción (ai_v030 o spatial_dev sin IA)",
+    )
     parser.add_argument(
         "--calibration",
         type=Path,
@@ -31,8 +40,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--model", type=str, default="auto")
     parser.add_argument("--eye-height", type=float, default=-1.0)
+    parser.add_argument("--calib-at-s", type=float, default=None, help="[spatial_dev] Segundo para simular calibración [C]")
+    parser.add_argument("--wait-calib", action="store_true", help="[spatial_dev] Esperar calibración manual")
+    parser.add_argument("--lock-heading", action="store_true", help="[spatial_dev] Bloquear orientación de pista")
+    parser.add_argument("--grid", action="store_true", help="[spatial_dev] Mostrar rejilla del suelo")
     parser.add_argument("--save-video", type=Path, default=None)
     parser.add_argument("--save-snapshot", type=Path, default=None)
+    parser.add_argument("--save-report", type=Path, default=None, help="[spatial_dev] Guardar reporte JSON")
     parser.add_argument("--headless", action="store_true", help="No abrir ventana OpenCV")
     parser.add_argument("--show", action="store_true", help="Mostrar Dev Viewer durante el replay")
     parser.add_argument("--max-frames", type=int, default=0)
@@ -41,6 +55,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     calib = load_calibration_config(args.calibration)
     if args.eye_height > 0.2:
         calib.gait.eye_height_m = args.eye_height
+
+    if args.mode == "spatial_dev":
+        rep = evaluate_spatial_session(
+            args.session_dir,
+            calib=calib,
+            calib_at_s=args.calib_at_s,
+            auto_calibrate=not args.wait_calib,
+            heading_mode="locked" if args.lock_heading else None,
+            show_grid=args.grid,
+            save_video=args.save_video,
+            save_snapshot=args.save_snapshot,
+            show=bool(args.show and not args.headless),
+            max_frames=args.max_frames,
+        )
+        print(format_report_text(rep))
+        if args.save_video is not None:
+            print(f"Video saved  : {args.save_video}")
+        if args.save_snapshot is not None:
+            print(f"Snapshot     : {args.save_snapshot}")
+        if args.save_report is not None:
+            args.save_report.parent.mkdir(parents=True, exist_ok=True)
+            args.save_report.write_text(json.dumps(asdict(rep), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(f"Report JSON  : {args.save_report}")
+        return 0
 
     player = SessionPlayer(args.session_dir)
     engine = GaitEngine(calib, models_dir=args.models_dir, model_id=args.model, enable_perception=True)
@@ -67,6 +105,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             if t0_ns is None:
                 t0_ns = mono_ns
             now_s = (mono_ns - t0_ns) * 1e-9
+
+            if kind == "event":
+                continue
 
             if kind == "pose":
                 pose = payload.get("pose")

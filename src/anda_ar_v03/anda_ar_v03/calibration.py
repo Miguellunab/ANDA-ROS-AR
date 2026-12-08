@@ -115,11 +115,33 @@ class GaitCalibration:
 
 
 @dataclass
+class SpatialDevConfig:
+    step_spacing_m: float = 0.50
+    line_length_m: float = 0.72
+    thickness_cm: float = 3.5
+    start_dist_m: float = 0.20
+    max_range_m: float = 4.20
+    behind_retire_m: float = -0.35
+    lateral_retire_m: float = 1.60
+    max_lines: int = 10
+    touch_offset_m: float = 0.03
+    tile_grid_spacing_m: float = 0.60
+    move_window_s: float = 0.45
+    move_min_disp_m: float = 0.12
+    move_min_speed_mps: float = 0.15
+    turn_realign_deg: float = 25.0
+    turn_realign_disp_m: float = 0.18
+    heading_mode: str = "move_aligned"
+    auto_calibrate_on_lock: bool = True
+
+
+@dataclass
 class AndaCalibrationConfig:
     rgb_camera: RgbCameraCalibration = field(default_factory=RgbCameraCalibration)
     rgb_extrinsic: RgbExtrinsicCalibration = field(default_factory=RgbExtrinsicCalibration)
     display_optics: DisplayOpticsCalibration = field(default_factory=DisplayOpticsCalibration)
     gait: GaitCalibration = field(default_factory=GaitCalibration)
+    spatial_dev: SpatialDevConfig = field(default_factory=SpatialDevConfig)
     source_path: Optional[str] = None
 
     def uncalibrated_warnings(self) -> Tuple[str, ...]:
@@ -179,6 +201,25 @@ class AndaCalibrationConfig:
                 "process_height": self.gait.process_height,
                 "model_id": self.gait.model_id,
                 "intra_op_threads": self.gait.intra_op_threads,
+            },
+            "spatial_dev": {
+                "step_spacing_m": self.spatial_dev.step_spacing_m,
+                "line_length_m": self.spatial_dev.line_length_m,
+                "thickness_cm": self.spatial_dev.thickness_cm,
+                "start_dist_m": self.spatial_dev.start_dist_m,
+                "max_range_m": self.spatial_dev.max_range_m,
+                "behind_retire_m": self.spatial_dev.behind_retire_m,
+                "lateral_retire_m": self.spatial_dev.lateral_retire_m,
+                "max_lines": self.spatial_dev.max_lines,
+                "touch_offset_m": self.spatial_dev.touch_offset_m,
+                "tile_grid_spacing_m": self.spatial_dev.tile_grid_spacing_m,
+                "move_window_s": self.spatial_dev.move_window_s,
+                "move_min_disp_m": self.spatial_dev.move_min_disp_m,
+                "move_min_speed_mps": self.spatial_dev.move_min_speed_mps,
+                "turn_realign_deg": self.spatial_dev.turn_realign_deg,
+                "turn_realign_disp_m": self.spatial_dev.turn_realign_disp_m,
+                "heading_mode": self.spatial_dev.heading_mode,
+                "auto_calibrate_on_lock": self.spatial_dev.auto_calibrate_on_lock,
             },
         }
 
@@ -253,10 +294,52 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         intra_op_threads=int(gait_raw.get("intra_op_threads", 2)),
     )
 
+    sdev_raw = raw.get("spatial_dev") or {}
+    sdev = SpatialDevConfig(
+        step_spacing_m=float(sdev_raw.get("step_spacing_m", 0.50)),
+        line_length_m=float(sdev_raw.get("line_length_m", 0.72)),
+        thickness_cm=float(sdev_raw.get("thickness_cm", 3.5)),
+        start_dist_m=float(sdev_raw.get("start_dist_m", 0.20)),
+        max_range_m=float(sdev_raw.get("max_range_m", 4.20)),
+        behind_retire_m=float(sdev_raw.get("behind_retire_m", -0.35)),
+        lateral_retire_m=float(sdev_raw.get("lateral_retire_m", 1.60)),
+        max_lines=int(sdev_raw.get("max_lines", 10)),
+        touch_offset_m=float(sdev_raw.get("touch_offset_m", 0.03)),
+        tile_grid_spacing_m=float(sdev_raw.get("tile_grid_spacing_m", 0.60)),
+        move_window_s=float(sdev_raw.get("move_window_s", 0.45)),
+        move_min_disp_m=float(sdev_raw.get("move_min_disp_m", 0.12)),
+        move_min_speed_mps=float(sdev_raw.get("move_min_speed_mps", 0.15)),
+        turn_realign_deg=float(sdev_raw.get("turn_realign_deg", 25.0)),
+        turn_realign_disp_m=float(sdev_raw.get("turn_realign_disp_m", 0.18)),
+        heading_mode=str(sdev_raw.get("heading_mode", "move_aligned")),
+        auto_calibrate_on_lock=bool(sdev_raw.get("auto_calibrate_on_lock", True)),
+    )
+
     return AndaCalibrationConfig(
         rgb_camera=rgb_cam,
         rgb_extrinsic=rgb_ext,
         display_optics=disp,
         gait=gait,
+        spatial_dev=sdev,
         source_path=str(p),
     )
+
+
+def save_calibration_config(calib: AndaCalibrationConfig, path: Optional[str | Path] = None) -> Path:
+    """Actualiza el archivo YAML de calibración preservando claves existentes."""
+    target = Path(path or calib.source_path or "/Volumes/HumanDev/ANDA-ROS-AR/config/v030/viture_calibration.yaml")
+    data: Dict[str, Any] = {}
+    if target.is_file():
+        data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+
+    data.setdefault("schema_version", 1)
+    d_new = calib.to_dict()
+    for sec in ("display_optics", "gait", "spatial_dev"):
+        merged = dict(data.get(sec) or {})
+        merged.update(d_new[sec])
+        data[sec] = merged
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    calib.source_path = str(target)
+    return target
