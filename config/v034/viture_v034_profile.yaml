@@ -95,14 +95,14 @@ spatial_dev:
   motion_filter_fs_hz: 30.303
 audio_cueing:
   # Valores experimentales configurables para pruebas de ingenieria (no prescripcion terapeutica)
-  enabled_on_start: false
+  enabled_on_start: true
   visual_enabled_on_start: true
   bpm_presets:
   - 80.0
   - 100.0
   - 120.0
-  default_bpm_index: 1
-  bpm: 100.0
+  default_bpm_index: 0
+  bpm: 80.0
   volume: 0.7
   volume_step: 0.1
   click_freq_hz: 1046.5

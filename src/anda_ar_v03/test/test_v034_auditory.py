@@ -68,10 +68,10 @@ def test_v034_profile_preserves_v033_and_loads_audio_config(tmp_path: Path):
     assert calib.spatial_dev.near_proximity_enabled is True
     assert calib.spatial_dev.motion_filter_rate_mode == "adaptive"
 
-    assert calib.audio_cueing.enabled_on_start is False
+    assert calib.audio_cueing.enabled_on_start is True
     assert calib.audio_cueing.visual_enabled_on_start is True
     assert tuple(calib.audio_cueing.bpm_presets) == (80.0, 100.0, 120.0)
-    assert abs(calib.audio_cueing.bpm - 100.0) < 1e-4
+    assert abs(calib.audio_cueing.bpm - 80.0) < 1e-4
     assert abs(calib.audio_cueing.volume - 0.70) < 1e-4
     assert calib.audio_cueing.device_policy == "auto"
 
