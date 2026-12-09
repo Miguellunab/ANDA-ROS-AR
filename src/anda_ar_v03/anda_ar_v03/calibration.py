@@ -166,12 +166,28 @@ class SpatialDevConfig:
 
 
 @dataclass
+class AudioCueingConfig:
+    enabled_on_start: bool = False
+    visual_enabled_on_start: bool = True
+    bpm_presets: Tuple[float, ...] = (80.0, 100.0, 120.0)
+    default_bpm_index: int = 1
+    bpm: float = 100.0
+    volume: float = 0.70
+    volume_step: float = 0.10
+    click_freq_hz: float = 1046.5
+    click_duration_ms: float = 35.0
+    device_policy: str = "auto"
+    prefer_device_keywords: Tuple[str, ...] = ("viture", "luma")
+
+
+@dataclass
 class AndaCalibrationConfig:
     rgb_camera: RgbCameraCalibration = field(default_factory=RgbCameraCalibration)
     rgb_extrinsic: RgbExtrinsicCalibration = field(default_factory=RgbExtrinsicCalibration)
     display_optics: DisplayOpticsCalibration = field(default_factory=DisplayOpticsCalibration)
     gait: GaitCalibration = field(default_factory=GaitCalibration)
     spatial_dev: SpatialDevConfig = field(default_factory=SpatialDevConfig)
+    audio_cueing: AudioCueingConfig = field(default_factory=AudioCueingConfig)
     source_path: Optional[str] = None
 
     def uncalibrated_warnings(self) -> Tuple[str, ...]:
@@ -280,6 +296,19 @@ class AndaCalibrationConfig:
                 "near_display_margin_frac": self.spatial_dev.near_display_margin_frac,
                 "motion_filter_rate_mode": self.spatial_dev.motion_filter_rate_mode,
                 "motion_filter_fs_hz": self.spatial_dev.motion_filter_fs_hz,
+            },
+            "audio_cueing": {
+                "enabled_on_start": bool(self.audio_cueing.enabled_on_start),
+                "visual_enabled_on_start": bool(self.audio_cueing.visual_enabled_on_start),
+                "bpm_presets": [float(v) for v in self.audio_cueing.bpm_presets],
+                "default_bpm_index": int(self.audio_cueing.default_bpm_index),
+                "bpm": float(self.audio_cueing.bpm),
+                "volume": float(self.audio_cueing.volume),
+                "volume_step": float(self.audio_cueing.volume_step),
+                "click_freq_hz": float(self.audio_cueing.click_freq_hz),
+                "click_duration_ms": float(self.audio_cueing.click_duration_ms),
+                "device_policy": str(self.audio_cueing.device_policy),
+                "prefer_device_keywords": [str(k) for k in self.audio_cueing.prefer_device_keywords],
             },
         }
 
@@ -410,12 +439,35 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         motion_filter_fs_hz=float(sdev_raw.get("motion_filter_fs_hz", 30.303)),
     )
 
+    ac_raw = raw.get("audio_cueing") or {}
+    presets_raw = ac_raw.get("bpm_presets") or [80.0, 100.0, 120.0]
+    bpm_presets = tuple(float(v) for v in presets_raw) if presets_raw else (80.0, 100.0, 120.0)
+    def_idx = int(ac_raw.get("default_bpm_index", 1))
+    if def_idx < 0 or def_idx >= len(bpm_presets):
+        def_idx = min(1, max(0, len(bpm_presets) - 1))
+    kw_raw = ac_raw.get("prefer_device_keywords") or ["viture", "luma"]
+    prefer_kw = tuple(str(k).strip().lower() for k in kw_raw if str(k).strip()) or ("viture", "luma")
+    audio_cue = AudioCueingConfig(
+        enabled_on_start=bool(ac_raw.get("enabled_on_start", False)),
+        visual_enabled_on_start=bool(ac_raw.get("visual_enabled_on_start", True)),
+        bpm_presets=bpm_presets,
+        default_bpm_index=def_idx,
+        bpm=float(ac_raw.get("bpm", bpm_presets[def_idx])),
+        volume=float(np.clip(float(ac_raw.get("volume", 0.70)), 0.0, 1.0)),
+        volume_step=float(np.clip(float(ac_raw.get("volume_step", 0.10)), 0.01, 0.50)),
+        click_freq_hz=float(ac_raw.get("click_freq_hz", 1046.5)),
+        click_duration_ms=float(ac_raw.get("click_duration_ms", 35.0)),
+        device_policy=str(ac_raw.get("device_policy", "auto")),
+        prefer_device_keywords=prefer_kw,
+    )
+
     return AndaCalibrationConfig(
         rgb_camera=rgb_cam,
         rgb_extrinsic=rgb_ext,
         display_optics=disp,
         gait=gait,
         spatial_dev=sdev,
+        audio_cueing=audio_cue,
         source_path=source_path,
     )
 
@@ -442,7 +494,7 @@ def save_calibration_config(calib: AndaCalibrationConfig, path: Optional[str | P
 
     data.setdefault("schema_version", 1)
     d_new = _clean_yaml_values(calib.to_dict())
-    for sec in ("display_optics", "gait", "spatial_dev"):
+    for sec in ("display_optics", "gait", "spatial_dev", "audio_cueing"):
         merged = dict(data.get(sec) or {})
         merged.update(d_new[sec])
         data[sec] = merged

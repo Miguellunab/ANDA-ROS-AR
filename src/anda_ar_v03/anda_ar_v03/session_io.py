@@ -22,10 +22,13 @@ class SessionRecorder:
         self._frames_fp = (self.root / "frames.jsonl").open("w", encoding="utf-8")
         self._events_fp = (self.root / "events.jsonl").open("w", encoding="utf-8")
         self._states_fp: Optional[Any] = None
+        self._audio_events_fp: Optional[Any] = None
         self._frame_idx = 0
         self._pose_idx = 0
         self._event_idx = 0
         self._state_idx = 0
+        self._audio_event_idx = 0
+        self._metronome_beat_count = 0
         self._incident_count = 0
 
         self._first_pose_ns: Optional[int] = None
@@ -131,6 +134,24 @@ class SessionRecorder:
         if (self._state_idx % 30) == 0:
             self._states_fp.flush()
 
+    def write_audio_event(self, event_rec: Dict[str, Any]) -> None:
+        if self._audio_events_fp is None:
+            self._audio_events_fp = (self.root / "audio_events.jsonl").open("w", encoding="utf-8")
+        rec = {"idx": self._audio_event_idx}
+        rec.update(event_rec)
+        self._audio_events_fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
+        self._audio_events_fp.flush()
+        self._audio_event_idx += 1
+        if str(rec.get("type", "")) == "METRONOME_BEAT":
+            self._metronome_beat_count += 1
+
+    def update_meta(self, patch: Dict[str, Any]) -> None:
+        self._meta.update(patch)
+        (self.root / "meta.json").write_text(
+            json.dumps(self._meta, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
     def close(self) -> Dict[str, Any]:
         self._poses_fp.flush()
         self._frames_fp.flush()
@@ -139,6 +160,10 @@ class SessionRecorder:
             self._states_fp.flush()
             self._states_fp.close()
             self._states_fp = None
+        if self._audio_events_fp is not None:
+            self._audio_events_fp.flush()
+            self._audio_events_fp.close()
+            self._audio_events_fp = None
         self._poses_fp.close()
         self._frames_fp.close()
         self._events_fp.close()
@@ -153,6 +178,8 @@ class SessionRecorder:
             "frames": self._frame_idx,
             "events": self._event_idx,
             "states": self._state_idx,
+            "audio_events": self._audio_event_idx,
+            "metronome_beats": self._metronome_beat_count,
             "incident_marks": self._incident_count,
             "duration_s": round(dur_s, 3),
             "pose_stable_count": self._pose_stable_count,
@@ -209,6 +236,13 @@ class SessionPlayer:
             for line in states_path.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     self.states.append(json.loads(line))
+
+        self.audio_events: List[Dict[str, Any]] = []
+        audio_events_path = self.root / "audio_events.jsonl"
+        if audio_events_path.is_file():
+            for line in audio_events_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    self.audio_events.append(json.loads(line))
 
     def iter_events(self) -> Iterator[Tuple[str, int, Dict[str, Any]]]:
         """Genera ('pose'|'frame'|'event', mono_ns, payload) ordenados por tiempo monotónico."""

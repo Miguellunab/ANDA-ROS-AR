@@ -20,7 +20,38 @@ from anda_ar_v03.dev_dashboard import (
     V033_PARAM_SPECS,
     get_preview_button_rects,
     get_v033_button_rects,
+    get_v034_button_rects,
 )
+
+
+V034_KEYBINDINGS = {
+    "esc": "quit",
+    "q": "quit",
+    "1-9,0": "select_param",
+    ",/. / left/right": "adjust_param",
+    "r": "recenter",
+    "s": "toggle_seg",
+    "v": "toggle_record",
+    "m/space": "mark_incident",
+    "b": "toggle_stable_hybrid",
+    "p": "toggle_near_proximity",
+    "f": "toggle_motion_filter_mode",
+    "o": "toggle_projection_overlay",
+    "k": "save_config_copy",
+    "+/-": "eye_height_delta_5cm",
+    "[/]": "eye_height_delta_1cm",
+    "c": "calibrate_floor",
+    "t": "calibrate_touch",
+    "g": "toggle_grid",
+    "l": "cycle_heading_mode",
+    "d": "toggle_down_gaze",
+    "w": "save_calibration",
+    "a": "toggle_audio",
+    "i": "toggle_visual",
+    "n": "cycle_bpm_preset",
+    "z": "volume_down",
+    "x": "volume_up",
+}
 
 
 class DevViewerNode(Node):
@@ -38,7 +69,7 @@ class DevViewerNode(Node):
         self.preview_ui = bool(self.get_parameter("preview_ui").value)
         raw_ui_mode = str(self.get_parameter("ui_mode").value or "").strip().lower()
         self.ui_mode = raw_ui_mode if raw_ui_mode else ("v032" if self.preview_ui else "legacy")
-        if self.ui_mode == "v033":
+        if self.ui_mode in ("v033", "v034"):
             self.preview_ui = True
 
         self._lock = threading.Lock()
@@ -48,10 +79,15 @@ class DevViewerNode(Node):
         self._ui_initialized: bool = False
         self._quit_requested: bool = False
         self._selected_param: str = "spacing"
-        specs = V033_PARAM_SPECS if self.ui_mode == "v033" else PREVIEW_PARAM_SPECS
+        specs = V033_PARAM_SPECS if self.ui_mode in ("v033", "v034") else PREVIEW_PARAM_SPECS
         self._param_specs = specs
         self._param_steps = {p: step for p, _, step in specs}
-        self._button_rects = get_v033_button_rects() if self.ui_mode == "v033" else get_preview_button_rects()
+        if self.ui_mode == "v034":
+            self._button_rects = get_v034_button_rects()
+        elif self.ui_mode == "v033":
+            self._button_rects = get_v033_button_rects()
+        else:
+            self._button_rects = get_preview_button_rects()
 
         self.ctrl_pub = self.create_publisher(String, "/anda/v03/control", 10)
         self.sub = self.create_subscription(CompressedImage, self.topic, self._on_img, 2)
@@ -96,7 +132,7 @@ class DevViewerNode(Node):
             fresh = self._new_img
             self._new_img = False
         if img is None:
-            h_init = 760 if self.ui_mode == "v033" else (680 if self.preview_ui else 540)
+            h_init = 820 if self.ui_mode == "v034" else (760 if self.ui_mode == "v033" else (680 if self.preview_ui else 540))
             w_init = 1280 if self.preview_ui else 1240
             img = np.zeros((h_init, w_init, 3), dtype=np.uint8)
             cv2.putText(
@@ -130,7 +166,7 @@ class DevViewerNode(Node):
         if key == 27 or key in (ord("q"), ord("Q")):
             self.send_ctrl({"cmd": "quit"})
             return False
-        if self.ui_mode == "v033" and (ord("1") <= key <= ord("9") or key == ord("0")):
+        if self.ui_mode in ("v033", "v034") and (ord("1") <= key <= ord("9") or key == ord("0")):
             idx = 9 if key == ord("0") else (key - ord("1"))
             p_name = self._param_specs[idx][0]
             self._selected_param = p_name
@@ -186,6 +222,16 @@ class DevViewerNode(Node):
             self.send_ctrl({"cmd": "toggle_down_gaze"})
         elif key in (ord("w"), ord("W")):
             self.send_ctrl({"cmd": "save_calibration"})
+        elif key in (ord("a"), ord("A")):
+            self.send_ctrl({"cmd": "toggle_audio"})
+        elif key in (ord("i"), ord("I")):
+            self.send_ctrl({"cmd": "toggle_visual"})
+        elif key in (ord("n"), ord("N")):
+            self.send_ctrl({"cmd": "cycle_bpm_preset"})
+        elif key in (ord("z"), ord("Z")):
+            self.send_ctrl({"cmd": "adjust_volume", "delta": -0.10})
+        elif key in (ord("x"), ord("X")):
+            self.send_ctrl({"cmd": "adjust_volume", "delta": 0.10})
         return True
 
 

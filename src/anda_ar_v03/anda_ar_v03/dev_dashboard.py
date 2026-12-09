@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
@@ -11,6 +13,14 @@ import numpy as np
 from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
 from anda_ar_v02.v02_renderer import render_memory_map_bgr
 
+from anda_ar_v03.audio_metronome import (
+    MODALITY_AUDIO_ONLY,
+    MODALITY_COMBINED,
+    MODALITY_NONE,
+    MODALITY_VISUAL_ONLY,
+    AudioCueStatus,
+    modality_label_es,
+)
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
 from anda_ar_v03.pose_buffer import (
     project_display_floor_footprint_world,
@@ -1238,6 +1248,289 @@ def compose_v033_dashboard(
         (14, panel_h - 14),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.37,
+        (205, 212, 222),
+        1,
+        cv2.LINE_AA,
+    )
+    return canvas
+
+
+V034_AUDIO_Y_OFFSET = 60
+
+V034_AUDIO_CONTROLS: List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]] = [
+    ((14, 534, 158, 578), {"cmd": "toggle_visual"}, "[I] Visual"),
+    ((166, 534, 310, 578), {"cmd": "toggle_audio"}, "[A] Audio"),
+    ((322, 534, 396, 578), {"cmd": "set_bpm_preset", "index": 0}, "80"),
+    ((402, 534, 476, 578), {"cmd": "set_bpm_preset", "index": 1}, "100"),
+    ((482, 534, 556, 578), {"cmd": "set_bpm_preset", "index": 2}, "120"),
+    ((564, 534, 678, 578), {"cmd": "cycle_bpm_preset"}, "[N] BPM"),
+    ((688, 534, 738, 578), {"cmd": "adjust_volume", "delta": -0.10}, "[Z] -"),
+    ((840, 534, 890, 578), {"cmd": "adjust_volume", "delta": 0.10}, "[X] +"),
+]
+
+
+def get_v034_button_rects() -> List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]]:
+    """Devuelve zonas clicables para el panel interactivo ANDA V0.3.4 (1280x820)."""
+    rects: List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]] = [
+        (box, dict(payload), label) for box, payload, label in V034_AUDIO_CONTROLS
+    ]
+    for (x0, y0, x1, y1), payload, label in get_v033_button_rects():
+        rects.append(((x0, y0 + V034_AUDIO_Y_OFFSET, x1, y1 + V034_AUDIO_Y_OFFSET), dict(payload), label))
+    return rects
+
+
+def compose_v034_dashboard(
+    core: SpatialFloorCore,
+    status: SpatialStatus,
+    audio_status: Optional[AudioCueStatus] = None,
+    recording: bool = False,
+    selected_param: str = "spacing",
+    save_toast: str = "",
+    highlight_projection_area: bool = True,
+    incident_count: int = 0,
+    now_mono_ns: Optional[int] = None,
+) -> np.ndarray:
+    """Compone panel interactivo 1280x820 para ANDA V0.3.4 Preview (visual + auditivo independiente)."""
+    ast = audio_status or AudioCueStatus(
+        visual_enabled=True,
+        audio_enabled=False,
+        modality=MODALITY_VISUAL_ONLY,
+        bpm=100.0,
+        bpm_level="medium",
+        bpm_presets=(80.0, 100.0, 120.0),
+        volume=0.70,
+        device_name="Sin inicializar",
+        device_uid="",
+        device_transport="",
+        device_matched_viture=False,
+        device_mode="",
+        sample_rate=48000.0,
+        output_latency_ms=0.0,
+        beat_count=0,
+        last_beat_mono_ns=0,
+        last_beat_error_ms=0.0,
+        backend_ready=False,
+        estimated_cadence_spm=status.estimated_cadence_spm,
+    )
+
+    st_vis = (
+        status
+        if ast.visual_enabled
+        else dataclasses.replace(status, lines_snapshot=[])
+    )
+    base = compose_v033_dashboard(
+        core,
+        st_vis,
+        recording=recording,
+        selected_param=selected_param,
+        save_toast="",
+        highlight_projection_area=highlight_projection_area and ast.visual_enabled,
+        incident_count=incident_count,
+    )
+
+    panel_w, panel_h = 1280, 820
+    canvas = np.empty((panel_h, panel_w, 3), dtype=np.uint8)
+    cv2.rectangle(canvas, (0, 0), (panel_w, panel_h), (16, 18, 22), -1)
+
+    # Sección superior (cámara RGB, BEV, telemetría, franja de filtro) hasta y=526
+    canvas[:526, :] = base[:526, :]
+    # Tarjetas y botones V0.3.3 desplazados +60 px (y=536..740 -> 596..800)
+    canvas[596:790, :] = base[536:730, :]
+
+    # Cabecera V0.3.4 con modalidad activa
+    cv2.rectangle(canvas, (0, 0), (panel_w, 34), (24, 34, 46), -1)
+    cv2.putText(
+        canvas,
+        "ANDA V0.3.4 PREVIEW | VISUAL + METRONOMO AUDITIVO | RECORDER A/V",
+        (14, 22),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.45,
+        (115, 225, 255),
+        1,
+        cv2.LINE_AA,
+    )
+
+    mod_palette = {
+        MODALITY_COMBINED: ((24, 72, 40), (70, 225, 110)),
+        MODALITY_VISUAL_ONLY: ((26, 56, 74), (75, 200, 235)),
+        MODALITY_AUDIO_ONLY: ((32, 54, 86), (60, 190, 255)),
+        MODALITY_NONE: ((42, 44, 52), (165, 170, 180)),
+    }
+    mod_bg, mod_fg = mod_palette.get(ast.modality, ((32, 36, 44), (220, 225, 230)))
+    cv2.rectangle(canvas, (838, 5), (1058, 29), mod_bg, -1)
+    cv2.rectangle(canvas, (838, 5), (1058, 29), mod_fg, 1)
+    cv2.putText(
+        canvas,
+        f"MOD: {modality_label_es(ast.modality)}",
+        (846, 22),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.42,
+        mod_fg,
+        1,
+        cv2.LINE_AA,
+    )
+
+    mode_map = {
+        "move_aligned": ("MODO: ESTABLE", (45, 210, 95)),
+        "hybrid_preview": ("MODO: HIBRIDO", (40, 195, 255)),
+        "locked": ("MODO: BLOQUEADO", (70, 145, 255)),
+    }
+    mode_txt, mode_col = mode_map.get(status.heading_mode, (status.heading_mode, (200, 200, 200)))
+    cv2.rectangle(canvas, (panel_w - 214, 5), (panel_w - 12, 29), (16, 20, 26), -1)
+    cv2.rectangle(canvas, (panel_w - 214, 5), (panel_w - 12, 29), mode_col, 1)
+    cv2.putText(canvas, mode_txt, (panel_w - 204, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.44, mode_col, 1, cv2.LINE_AA)
+
+    if save_toast:
+        is_inc = "INCIDENCIA" in save_toast.upper()
+        t_bg = (30, 56, 86) if is_inc else (26, 75, 42)
+        t_fg = (120, 220, 255) if is_inc else (170, 255, 190)
+        cv2.rectangle(canvas, (560, 5), (830, 29), t_bg, -1)
+        cv2.putText(canvas, save_toast[:28], (568, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.41, t_fg, 1, cv2.LINE_AA)
+
+    # Si visual está desactivado, reflejarlo claramente sobre la vista RGB (x=12..780, y=42..474)
+    if not ast.visual_enabled:
+        cv2.rectangle(canvas, (22, 52), (422, 82), (24, 26, 34), -1)
+        cv2.rectangle(canvas, (22, 52), (422, 82), (60, 190, 255), 2)
+        cv2.putText(
+            canvas,
+            f"VISUAL OFF - {modality_label_es(ast.modality)}",
+            (30, 72),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (95, 210, 255),
+            1,
+            cv2.LINE_AA,
+        )
+
+    # Indicador LED de pulso auditivo en vivo (útil para inspección visual de sincronía A/V)
+    t_now_ns = int(time.monotonic_ns() if now_mono_ns is None else now_mono_ns)
+    beat_flash = (
+        ast.audio_enabled
+        and ast.last_beat_mono_ns > 0
+        and 0 <= (t_now_ns - ast.last_beat_mono_ns) <= 120_000_000
+    )
+    led_x, led_y = 758, 86
+    if ast.audio_enabled:
+        led_fill = (60, 235, 120) if beat_flash else (32, 62, 42)
+        led_edge = (180, 255, 200) if beat_flash else (65, 130, 85)
+        cv2.rectangle(canvas, (626, 72), (772, 100), (16, 20, 26), -1)
+        cv2.rectangle(canvas, (626, 72), (772, 100), led_edge, 1)
+        cv2.circle(canvas, (led_x, led_y), 8, led_fill, -1)
+        cv2.putText(
+            canvas,
+            f"{ast.bpm:.0f} BPM",
+            (634, 91),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.46,
+            (190, 255, 205) if beat_flash else (150, 205, 165),
+            1,
+            cv2.LINE_AA,
+        )
+    else:
+        cv2.rectangle(canvas, (626, 72), (772, 100), (16, 20, 26), -1)
+        cv2.rectangle(canvas, (626, 72), (772, 100), (70, 76, 86), 1)
+        cv2.putText(canvas, "AUDIO OFF", (646, 91), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (150, 160, 172), 1, cv2.LINE_AA)
+
+    # Franja dedicada de asistencia auditiva y modalidades (y=528..586)
+    cv2.rectangle(canvas, (14, 528), (panel_w - 14, 584), (21, 25, 32), -1)
+    cv2.rectangle(canvas, (14, 528), (panel_w - 14, 584), (50, 58, 70), 1)
+
+    # [I] Visual ON/OFF
+    v_bg = (24, 66, 44) if ast.visual_enabled else (46, 34, 34)
+    v_bd = (75, 220, 120) if ast.visual_enabled else (175, 95, 95)
+    cv2.rectangle(canvas, (14, 534), (158, 578), v_bg, -1)
+    cv2.rectangle(canvas, (14, 534), (158, 578), v_bd, 1)
+    cv2.putText(
+        canvas,
+        f"[I] Vis: {'ON' if ast.visual_enabled else 'OFF'}",
+        (24, 561),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.44,
+        (235, 248, 240),
+        1,
+        cv2.LINE_AA,
+    )
+
+    # [A] Audio ON/OFF
+    a_bg = (26, 62, 78) if ast.audio_enabled else (42, 44, 52)
+    a_bd = (75, 205, 240) if ast.audio_enabled else (105, 112, 125)
+    cv2.rectangle(canvas, (166, 534), (310, 578), a_bg, -1)
+    cv2.rectangle(canvas, (166, 534), (310, 578), a_bd, 1)
+    cv2.putText(
+        canvas,
+        f"[A] Aud: {'ON' if ast.audio_enabled else 'OFF'}",
+        (176, 561),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.44,
+        (235, 245, 250),
+        1,
+        cv2.LINE_AA,
+    )
+
+    # 3 presets BPM (Lento / Intermedio / Rápido)
+    preset_boxes = [(322, 534, 396, 578), (402, 534, 476, 578), (482, 534, 556, 578)]
+    preset_tags = ("Lento", "Med", "Rap")
+    for idx, (bx0, by0, bx1, by1) in enumerate(preset_boxes):
+        p_val = float(ast.bpm_presets[idx]) if idx < len(ast.bpm_presets) else (80.0, 100.0, 120.0)[idx]
+        is_act = abs(ast.bpm - p_val) <= 0.5
+        p_bg = (30, 74, 48) if is_act else (30, 35, 43)
+        p_bd = (85, 230, 130) if is_act else (72, 82, 96)
+        cv2.rectangle(canvas, (bx0, by0), (bx1, by1), p_bg, -1)
+        cv2.rectangle(canvas, (bx0, by0), (bx1, by1), p_bd, 2 if is_act else 1)
+        cv2.putText(canvas, f"{p_val:.0f}", (bx0 + 18, by0 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 250, 242), 1, cv2.LINE_AA)
+        cv2.putText(canvas, preset_tags[idx], (bx0 + 18, by0 + 38), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (175, 200, 185), 1, cv2.LINE_AA)
+
+    # [N] Ciclar BPM
+    cv2.rectangle(canvas, (564, 534), (678, 578), (30, 36, 46), -1)
+    cv2.rectangle(canvas, (564, 534), (678, 578), (82, 135, 170), 1)
+    cv2.putText(canvas, f"[N] {ast.bpm:.0f} BPM", (572, 555), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (225, 240, 250), 1, cv2.LINE_AA)
+    cv2.putText(canvas, f"niv={ast.bpm_level}", (582, 571), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (165, 195, 215), 1, cv2.LINE_AA)
+
+    # Volumen [Z] - / Vol / [X] +
+    cv2.rectangle(canvas, (688, 534), (738, 578), (38, 44, 52), -1)
+    cv2.rectangle(canvas, (688, 534), (738, 578), (84, 96, 112), 1)
+    cv2.putText(canvas, "[Z]-", (694, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (230, 238, 245), 1, cv2.LINE_AA)
+
+    vol_pct = int(round(ast.volume * 100.0))
+    cv2.putText(canvas, f"Vol {vol_pct:3d}%", (746, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (235, 245, 240), 1, cv2.LINE_AA)
+
+    cv2.rectangle(canvas, (840, 534), (890, 578), (38, 44, 52), -1)
+    cv2.rectangle(canvas, (840, 534), (890, 578), (84, 96, 112), 1)
+    cv2.putText(canvas, "[X]+", (846, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (230, 238, 245), 1, cv2.LINE_AA)
+
+    # Salida de audio + cadencia estimada
+    dev_short = (ast.device_name or "N/A")[:24]
+    if not ast.backend_ready:
+        dev_txt = f"Audio: OFF/ERR ({ast.backend_error[:16]})"
+        dev_col = (90, 125, 235)
+    elif ast.device_matched_viture:
+        dev_txt = f"Salida: VITURE ({dev_short})"
+        dev_col = (95, 230, 130)
+    else:
+        dev_txt = f"Salida: {dev_short} ({ast.device_mode})"
+        dev_col = (95, 205, 245)
+
+    cad_val = ast.estimated_cadence_spm if ast.estimated_cadence_spm is not None else status.estimated_cadence_spm
+    cad_str = f"{cad_val:.1f} spm" if cad_val is not None else "--"
+    err_str = f"{ast.last_beat_error_ms:+.2f}ms" if ast.beat_count > 0 else "--"
+    cv2.putText(canvas, dev_txt[:38], (904, 552), cv2.FONT_HERSHEY_SIMPLEX, 0.39, dev_col, 1, cv2.LINE_AA)
+    cv2.putText(
+        canvas,
+        f"Cad={cad_str} | Pulsos={ast.beat_count} | err={err_str}",
+        (904, 572),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.38,
+        (205, 220, 232),
+        1,
+        cv2.LINE_AA,
+    )
+
+    cv2.putText(
+        canvas,
+        "Atajos: [I] Visual  [A] Audio  [N] BPM  [Z/X] Vol  [1-9,0] Param  [,/.] Ajuste  [B/L] Rumbo  [P] Prox  [D] Mirada  [F] Filtro  [V] Rec  [M/ESP] Incid  [W/K] Guardar  [Q] Salir",
+        (14, panel_h - 14),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.35,
         (205, 212, 222),
         1,
         cv2.LINE_AA,
