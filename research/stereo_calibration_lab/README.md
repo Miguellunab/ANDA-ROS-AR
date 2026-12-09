@@ -1,5 +1,7 @@
 # Stereo Calibration Lab
 
+Para recalibrar las tres cámaras, abre la [herramienta gráfica ChArUco](../../docs/CALIBRACION_CAMARAS.md).
+
 - [Informe de geometría, coste, SDK y benchmarks](INFORME.md)
 - [Guía de calibración física para RGB, L0 y R0](GUIA-CALIBRACION.md)
 - Los MP4, los ejemplos comparativos, las gráficas y los patrones se generan en `/Volumes/HumanDev/ANDA/Results/Stereo-Calibration-Lab`.

@@ -14,6 +14,8 @@
 #include <cmath>
 #include <csignal>
 #include <limits>
+#include <iomanip>
+#include <sstream>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -308,7 +310,7 @@ static void anchor(Store& store, const std::string& prefix) {
     store.put((prefix + "_monotonic_after_ns").c_str(), std::to_string(after));
 }
 
-static void record(Store& store, const char* cache, double duration, double predictMs, bool viewer) {
+static void record(Store& store, const char* cache, double duration, double predictMs, bool viewer, bool liveDb) {
     recorder = &store;
     [NSApplication sharedApplication];
     cameraPermission();
@@ -325,6 +327,16 @@ static void record(Store& store, const char* cache, double duration, double pred
                "Registrar pose, IMU y estéreo");
     requireSdk(xr_device_provider_start(device.handle), "Iniciar Carina");
     device.started = true;
+    if (liveDb) {
+        std::array<uint8_t, 32> hash{};
+        if (xr_device_provider_get_sn_hash(device.handle, hash.data()) == VITURE_GLASSES_SUCCESS &&
+            std::any_of(hash.begin(), hash.end(), [](uint8_t value) { return value != 0; })) {
+            std::ostringstream serial;
+            serial << std::hex << std::setfill('0');
+            for (auto byte : hash) serial << std::setw(2) << static_cast<int>(byte);
+            store.put("device_sn_sha256", serial.str());
+        }
+    }
     eco(store, device.handle);
     const int colorVid = xr_camera_provider_get_camera_vid(pid);
     const int colorPid = xr_camera_provider_get_camera_pid(pid);
@@ -388,7 +400,8 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         std::signal(SIGINT, [](int) { interrupted = 1; });
         std::signal(SIGTERM, [](int) { interrupted = 1; });
-        if (argc != 7) {
+        const bool liveDb = argc == 8 && std::string(argv[7]) == "--live-db";
+        if (argc != 7 && !liveDb) {
             std::fprintf(stderr, "Usa scripts/anda-recorder record\n");
             return 2;
         }
@@ -404,7 +417,7 @@ int main(int argc, char** argv) {
             if (!calibration.empty() && (!fs::is_regular_file(calibration) || fs::file_size(calibration) > (1 << 20)))
                 throw std::runtime_error("El archivo de calibración debe existir y pesar hasta 1 MiB");
             if (!fs::create_directory(root)) throw std::runtime_error("Ya existe la sesión " + root.string());
-            Store store(root / "session.sqlite3", viewer);
+            Store store(root / "session.sqlite3", viewer, 32 << 20, liveDb);
             store.put("profile", "ECO");
             store.put("source", "viture_carina");
             store.put("session_name", root.filename().string());
@@ -426,7 +439,7 @@ int main(int argc, char** argv) {
             if (::mkdir(cache.c_str(), 0700) != 0)
                 throw std::runtime_error("Crear caché privada de calibración");
             try {
-                record(store, cache.c_str(), duration, predictMs, viewer);
+                record(store, cache.c_str(), duration, predictMs, viewer, liveDb);
                 if (fs::is_empty(cache)) fs::remove(cache);
             } catch (const std::exception& error) {
                 store.drain();

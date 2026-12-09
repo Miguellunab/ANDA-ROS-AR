@@ -1,0 +1,113 @@
+"""Exercise capture gating, partitions and persisted results without opening USB."""
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+import cv2 as cv
+import numpy as np
+
+from research.stereo_calibration_lab.acquisition import Acquisition, BoardTracker, Sample, descriptor, settings
+from research.stereo_calibration_lab.boards import board
+from research.stereo_calibration_lab.calibrate import CAMERAS, PAIRS, View, project
+from research.stereo_calibration_lab.live_source import ANDA, verify_unit
+from research.stereo_calibration_lab.results import calibrate_attempt
+
+
+class AcquisitionTests(unittest.TestCase):
+    def test_quiet_sharp_image_and_duplicate_rejection(self):
+        pattern = board(25)
+        image = cv.copyMakeBorder(pattern.generateImage((300, 420)), 30, 30, 50, 50,
+                                  cv.BORDER_CONSTANT, value=255)
+        tracker = BoardTracker(pattern)
+        for i in range(7):
+            _, stable, _ = tracker.screen("rgb", image, {"host_ns": i*90_000_000 + 1})
+            self.assertEqual(stable is not None, i >= 5)
+        blurred = cv.GaussianBlur(image, (39, 39), 10)
+        self.assertIsNone(tracker.screen("rgb", blurred, {"host_ns": 640_000_001})[1])
+        with tempfile.TemporaryDirectory(dir=ANDA) as directory:
+            root = Path(directory) / "session"
+            acquisition = Acquisition.create(root, settings("unidad-prueba", "compacto", 100.))
+            record = acquisition.accept({"rgb": stable}, "fuentes/prueba")
+            self.assertEqual(record["pairs"], [])
+            self.assertIsNone(acquisition.accept({"rgb": stable}, "fuentes/prueba"))
+            verify_unit(root, "prueba1")
+            self.assertRaisesRegex(ValueError, "no coincide", verify_unit, root, "prueba2")
+            self.assertEqual(len(Acquisition(root).captures), 1)
+
+    def test_explicit_partitions_and_rectified_artifacts(self):
+        with tempfile.TemporaryDirectory(dir=ANDA) as directory:
+            root = Path(directory) / "session"
+            acq = Acquisition.create(root, settings("unidad-prueba", "compacto", 99.9))
+            source = "fuentes/sintetica"
+            (root / source).mkdir()
+            corners = acq.corners
+            rng = np.random.default_rng(12)
+            sizes = ((640, 480), (640, 480), (800, 600))
+            positions = np.array([[0., 0., 0.], [-.065, .0001, 0.], [-.028, -.01, .004]])
+            for i in range(90):
+                rotation = rng.uniform(-.47, .47, size=3)
+                offset = np.r_[rng.uniform(-.22, .13), rng.uniform(-.23, .09), rng.uniform(.29, .53)]
+                views = {}
+                for name, size, t in zip(CAMERAS, sizes, positions):
+                    w, h = size
+                    optics = {"model": "pinhole", "K": np.array([[420*w/640, 0., w/2],
+                                                                  [0., 418*h/480, h/2], [0., 0., 1.]]),
+                              "D": np.array([-.04, .006, 0., 0., 0.])}
+                    xy = project(corners, rotation, offset+t, optics)
+                    valid = np.all((xy > 6) & (xy < np.asarray(size)-6), axis=1)
+                    if sum(valid) < 12:
+                        continue
+                    view = View(np.flatnonzero(valid), xy[valid], size)
+                    d = descriptor(view, corners)
+                    if d is not None:
+                        frame = {"sequence": i, "host_ns": i*1_000_000_000 + (30_000_000 if name == "rgb" else 0),
+                                 "sdk_time": None, "sdk_ns": None, "sdk_sequence": None}
+                        views[name] = Sample(view, frame, 100., d)
+                acq.accept(views, source)
+                if acq.progress()[-1]:
+                    break
+            self.assertTrue(acq.progress()[-1], acq.progress()[0])
+            totals = acq.progress()[0]
+            for a, b in PAIRS:
+                self.assertGreaterEqual(totals[a, b][2], 3)
+            self.write_source(root / source, acq.captures, sizes)
+            restored = Acquisition(root)
+            out, result = calibrate_attempt(root, restored.captures, restored.config, restored.target, "test")
+            self.assertTrue(result["passes_quality_checks"], result["warnings"])
+            np.testing.assert_allclose(result["transforms"]["left0_a_right0"]["t_m"], positions[1], atol=.0005)
+            self.assertLess(result["rectification"]["p95_px"], .10)
+            self.assertEqual(result["validation_pose_ids"], [record["id"] for record in restored.captures
+                                                              if record["partition"] == "test"])
+            self.assertEqual(len(list(out.glob("*.png"))), 7)
+            self.assertIn(source, result["sources"])
+
+    @staticmethod
+    def write_source(path, records, sizes):
+        with sqlite3.connect(path / "session.sqlite3") as conn:
+            conn.executescript("""
+                PRAGMA user_version=1;
+                CREATE TABLE metadata(key TEXT, value TEXT);
+                INSERT INTO metadata VALUES ('format','anda-multisensor'), ('start_host_ns','1'),
+                                            ('end_host_ns','100000000000'), ('sdk_runtime_version','test');
+                CREATE TABLE counts(stream INTEGER, received INTEGER, written INTEGER,
+                                    invalid INTEGER, queue_dropped INTEGER);
+                CREATE TABLE events(stream INTEGER, sequence INTEGER, host_ns INTEGER, sdk_time REAL,
+                                    sdk_ns INTEGER, sdk_sequence INTEGER, width INTEGER, height INTEGER,
+                                    mask INTEGER, payload BLOB, PRIMARY KEY(stream, sequence));
+            """)
+            # A fixture supplies original bytes for the preview. The fitted coordinates above are projections.
+            raw_w, raw_h = sizes[0]
+            rgb_w, rgb_h = sizes[-1]
+            raw = np.zeros((raw_h, raw_w), np.uint8)
+            rgb = np.zeros((rgb_h, rgb_w), np.uint8)
+            jpeg = cv.imencode(".jpg", rgb)[1].tobytes()
+            for record in records:
+                if record["partition"] != "test":
+                    continue
+                for name, observation in record["views"].items():
+                    is_rgb = name == "rgb"
+                    conn.execute("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                 (1 if is_rgb else 2, observation["sequence"], observation["host_ns"],
+                                  None, None, None, rgb_w if is_rgb else raw_w, rgb_h if is_rgb else raw_h,
+                                  None if is_rgb else 3, jpeg if is_rgb else raw.tobytes()*2))

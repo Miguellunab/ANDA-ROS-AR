@@ -123,7 +123,7 @@ class StereoMeta:
 class MultisensorSession:
     """Strictly read-only reader for ANDA `session.sqlite3` multisensor captures."""
 
-    def __init__(self, session_path: str | Path) -> None:
+    def __init__(self, session_path: str | Path, *, live: bool = False) -> None:
         p = Path(session_path)
         if p.is_dir():
             p = p / "session.sqlite3"
@@ -160,8 +160,13 @@ class MultisensorSession:
                 "queue_dropped": int(r["queue_dropped"]),
             }
 
-        self.start_host_ns = int(self.metadata["start_host_ns"])
-        self.end_host_ns = int(self.metadata["end_host_ns"])
+        if live:
+            self.start_host_ns = int(self.metadata.get("start_host_ns",
+                                     self.metadata.get("start_anchor_monotonic_after_ns", 0)))
+            self.end_host_ns = int(self.metadata.get("end_host_ns", self.start_host_ns))
+        else:
+            self.start_host_ns = int(self.metadata["start_host_ns"])
+            self.end_host_ns = int(self.metadata["end_host_ns"])
         self.duration_s = (self.end_host_ns - self.start_host_ns) * 1e-9
 
     def close(self) -> None:
@@ -297,6 +302,58 @@ class MultisensorSession:
                 )
             )
         return out
+
+    def latest_calibration_frames(self, after, cutoff_ns=None):
+        """Newest first-pair callback and a fresh nearby RGB frame, by host receipt."""
+        cutoff = 2**63 - 1 if cutoff_ns is None else cutoff_ns
+
+        def latest(stream):
+            if cutoff_ns is not None:
+                return recent(stream, max(0, cutoff-500_000_000), cutoff)
+            return self._conn.execute(
+                "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
+                "WHERE stream=? AND sequence>? ORDER BY sequence DESC LIMIT 1",
+                (stream, after.get(stream, -1)),
+            ).fetchone()
+
+        def recent(stream, lower, upper):
+            return self._conn.execute(
+                "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
+                "WHERE stream=? AND host_ns BETWEEN ? AND ? AND sequence>? "
+                "ORDER BY host_ns DESC LIMIT 1",
+                (stream, lower, upper, after.get(stream, -1)),
+            ).fetchone()
+
+        stereo = latest(STREAM_STEREO)
+        rgb = None
+        if stereo:
+            center = stereo["host_ns"]
+            gap = 100_000_000
+            before = recent(STREAM_RGB, max(0, center-gap), center)
+            following = self._conn.execute(
+                "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
+                "WHERE stream=? AND host_ns BETWEEN ? AND ? AND sequence>? "
+                "ORDER BY host_ns LIMIT 1",
+                (STREAM_RGB, center, min(center+gap, cutoff), after.get(STREAM_RGB, -1)),
+            ).fetchone()
+            rgb = min((row for row in (before, following) if row is not None),
+                      key=lambda row: abs(row["host_ns"]-center), default=None)
+        if rgb is None:
+            rgb = latest(STREAM_RGB)
+        frames = {}
+        if stereo is not None:
+            planes = self.decode_stereo(stereo["sequence"])
+            for name in ("left0", "right0"):
+                if planes[name] is not None:
+                    frames[name] = (planes[name], dict(stereo))
+        if rgb is not None:
+            image = self.decode_rgb(rgb["sequence"])
+            if image is not None:
+                frames["rgb"] = (image, dict(rgb))
+        for stream, row in ((STREAM_RGB, rgb), (STREAM_STEREO, stereo)):
+            if row is not None:
+                after[stream] = row["sequence"]
+        return frames
 
     def decode_rgb(self, sequence: int) -> Optional[np.ndarray]:
         row = self._conn.execute(

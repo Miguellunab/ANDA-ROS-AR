@@ -1,10 +1,13 @@
 """Run the asynchronous writer, validator and lossless export with synthetic inputs."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 CLI = HERE.parents[2] / "scripts/anda-recorder"
@@ -15,6 +18,29 @@ def run(*args, code=0):
     result = subprocess.run(args, text=True, capture_output=True)
     assert result.returncode == code, result.stderr + result.stdout
     return result.stdout
+
+
+def check_live_writer(binary, root):
+    root.mkdir()
+    db = root / "session.sqlite3"
+    with subprocess.Popen([binary, db, "live"]) as process:
+        deadline = time.monotonic() + 2.5
+        while process.poll() is None and time.monotonic() < deadline:
+            try:
+                with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as reader:
+                    rows = reader.execute("SELECT count(*) FROM events WHERE stream=2").fetchone()[0]
+                    if rows > 0:
+                        assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+                        assert reader.execute("SELECT value FROM metadata WHERE key='state'").fetchone()[0] == "open"
+                        break
+            except sqlite3.OperationalError:
+                pass
+            time.sleep(.04)
+        else:
+            raise AssertionError("El lector no recibió cuadros mientras seguía activo el escritor")
+        assert process.wait(timeout=8) == 0
+    report = json.loads(run(CLI, "inspect", root, "--deep", "--json"))
+    assert report["valid"] and report["streams"]["stereo"]["received"] == 75
 
 
 def main():
@@ -51,6 +77,7 @@ def main():
         assert [e["host_ns"] for e in events] == sorted(e["host_ns"] for e in events)
         assert next(e for e in events if e["stream"] == "imu")["values"][1] == -9.5
 
+        check_live_writer(binary, root / "live")
         load = sessions["load"]
         report = json.loads(run(CLI, "inspect", load, "--strict", "--json"))
         assert report["streams"]["stereo"]["pair1"] == 75

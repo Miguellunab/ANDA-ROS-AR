@@ -1,6 +1,6 @@
 # Calibración de las tres cámaras VITURE
 
-La misma toma permite estimar intrínsecos y distorsión de RGB, L0 y R0, más las tres transformaciones entre cámaras. Las gafas están en uso hoy. Estos pasos están preparados para ejecutar cuando Antigravity libere el dispositivo.
+Usa la [aplicación de calibración](../../docs/CALIBRACION_CAMARAS.md) para una sesión con adquisición automática. El procedimiento de esta guía permite procesar grabaciones offline con pausas anotadas y obtener los intrínsecos, la distorsión y las tres transformaciones.
 
 ## Imprime y mide
 

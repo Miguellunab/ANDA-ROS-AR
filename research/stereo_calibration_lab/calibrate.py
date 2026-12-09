@@ -13,6 +13,8 @@ from research.multisensor_benchmark.loader import MultisensorSession
 from .boards import SQUARE_MM, board
 
 CAMERAS = ("left0", "right0", "rgb")
+PAIRS = tuple(combinations(CAMERAS, 2))
+MIN_TRAIN, MIN_HELD_OUT = 9, 3
 CRITERIA = (cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 80, 1e-9)
 VIRTUAL_K = np.array([[320., 0, 320.], [0, 320., 240.], [0, 0, 1.]])
 VIRTUAL_SIZE = (640, 480)
@@ -113,24 +115,41 @@ def project(obj, r, t, optics):
     return project_points(obj.reshape(-1, 1, 3), r, t, optics["K"], optics["D"])[0].reshape(-1, 2)
 
 
+def validation_points(view, corners, optics):
+    obj, xy = corners[view.ids], view.xy
+    # Recover pose from a subset, score different corners on the reserved hold.
+    keep = ((view.ids % 4) + (view.ids // 4)) % 2 == 0
+    if min(keep.sum(), (~keep).sum()) < 4:
+        return None
+    r, t = pose(obj[keep], xy[keep], optics)
+    return xy[~keep], project(obj[~keep], r, t, optics)
+
+
 def optical_scores(views, corners, optics):
-    errors = []
+    errors, per_view = [], []
     for view in views:
-        obj, xy = corners[view.ids], view.xy
-        # Recover pose from a subset, score different corners on the reserved hold.
-        keep = ((view.ids % 4) + (view.ids // 4)) % 2 == 0
-        if min(keep.sum(), (~keep).sum()) < 4:
+        points = validation_points(view, corners, optics)
+        if points is None:
             continue
-        r, t = pose(obj[keep], xy[keep], optics)
-        errors.extend(np.linalg.norm(project(obj[~keep], r, t, optics)-xy[~keep], axis=1))
+        measured, predicted = points
+        residuals = np.linalg.norm(predicted-measured, axis=1)
+        errors.extend(residuals)
+        per_view.append(float(np.sqrt(np.mean(residuals**2))))
     if len(errors) < 12 or not np.isfinite(errors).all():
         raise ValueError("Validación óptica insuficiente")
     return {"held_out_corner_count": len(errors), "held_out_p50_px": np.median(errors),
-            "held_out_p95_px": np.percentile(errors, 95)}
+            "held_out_p95_px": np.percentile(errors, 95), "held_out_per_view_rms_px": per_view}
 
 
 def virtual(xy, optics):
     return (normalized(xy, optics)*320 + [320, 240]).astype(np.float32)
+
+
+def common_corners(a, b, corners):
+    ids, ia, ib = np.intersect1d(a.ids, b.ids, return_indices=True)
+    if len(ids) >= 8 and np.linalg.matrix_rank(corners[ids, :2] - corners[ids[0], :2]) == 2:
+        return ids, ia, ib
+    return None
 
 
 def solve_pair(name_a, name_b, train, test, corners, optics):
@@ -140,14 +159,15 @@ def solve_pair(name_a, name_b, train, test, corners, optics):
         if name_a not in entry or name_b not in entry:
             continue
         a, b = entry[name_a], entry[name_b]
-        ids, ia, ib = np.intersect1d(a.ids, b.ids, return_indices=True)
-        if len(ids) < 8 or np.linalg.matrix_rank(corners[ids, :2] - corners[ids[0], :2]) < 2:
+        common = common_corners(a, b, corners)
+        if common is None:
             continue
+        ids, ia, ib = common
         obj.append(corners[ids])
         img_a.append(virtual(a.xy[ia], A))
         img_b.append(virtual(b.xy[ib], B))
     test_pairs = [(row[name_a], row[name_b]) for row in test if name_a in row and name_b in row]
-    if len(obj) < 9 or len(test_pairs) < 3:
+    if len(obj) < MIN_TRAIN or len(test_pairs) < MIN_HELD_OUT:
         raise ValueError(f"Faltan pausas comunes: {len(obj)} de ajuste y {len(test_pairs)} de validación")
     zero = np.zeros(5)
     rms, _, _, _, _, R, T, _, _ = cv.stereoCalibrate(
@@ -168,16 +188,22 @@ def solve_pair(name_a, name_b, train, test, corners, optics):
             "validation_transfer_p95_px": np.percentile(errors, 95)}
 
 
-def solve(observations, target, model_options):
+def solve(observations, target, model_options, *, splits=None, pair_observations=None):
+    """Use explicit capture partitions when provided, preserving the offline CLI defaults."""
     corners = target.getChessboardCorners()
-    train = [v for i, v in observations.items() if i % 4 != 3]
-    test = [v for i, v in observations.items() if i % 4 == 3]
+    if splits is None:
+        splits = {i: "train" if i % 4 != 3 else "test" for i in observations}
+
+    def partition(rows, name):
+        return [views for i, views in rows.items() if splits[i] == name]
+
+    train, validation, test = [partition(observations, group) for group in ("train", "tune", "test")]
     optics, transformations, diagnostics, warnings = {}, {}, {}, []
     for name in CAMERAS:
         a, b = [[v[name] for v in group if name in v] for group in (train, test)]
         candidates = []
         diagnostics[name] = {"train_holds": len(a), "validation_holds": len(b), "models": {}}
-        if len(a) < 9 or len(b) < 3:
+        if len(a) < MIN_TRAIN or len(b) < MIN_HELD_OUT:
             warnings.append(f"{name}: faltan pausas con detecciones (mínimo 9 ajuste, 3 validación)")
             continue
         if len({v.size for v in a+b}) != 1:
@@ -189,25 +215,39 @@ def solve(observations, target, model_options):
         diagnostics[name]["observed_span_fraction_xy"] = span
         if min(span) < .65:
             warnings.append(f"{name}: cobertura escasa; añadir vistas cerca de los bordes")
+        tuning = [v[name] for v in validation if name in v]
+        independent = bool(validation)
+        if independent and len(tuning) < MIN_HELD_OUT:
+            warnings.append(f"{name}: faltan vistas para comparar modelos")
+            continue
         for model in model_options:
             try:
                 optical = train_optics(a, corners, model)
-                score = optical_scores(b, corners, optical)
+                score = optical_scores(tuning if independent else b, corners, optical)
                 diagnostics[name]["models"][model] = score
                 candidates.append(optical | score)
             except (cv.error, ValueError) as error:
                 diagnostics[name]["models"][model] = str(error)
         if candidates:
-            optics[name] = min(candidates, key=lambda model: model["held_out_p95_px"])
+            selected = min(candidates, key=lambda model: model["held_out_p95_px"])
+            try:
+                optics[name] = selected | optical_scores(b, corners, selected) if independent else selected
+            except (cv.error, ValueError) as error:
+                warnings.append(f"{name}: validación independiente fallida ({error})")
+                continue
             if optics[name]["held_out_p95_px"] > 2:
                 warnings.append(f"{name}: error p95 óptico superior a 2 px; revisar capturas")
         else:
             warnings.append(f"{name}: ningún modelo válido")
-    for a, b in combinations(CAMERAS, 2):
+    for a, b in PAIRS:
         if a not in optics or b not in optics:
             continue
         try:
-            transform = solve_pair(a, b, train, test, corners, optics)
+            pair_train, pair_test = train, test
+            if pair_observations is not None:
+                rows = pair_observations[a, b]
+                pair_train, pair_test = partition(rows, "train"), partition(rows, "test")
+            transform = solve_pair(a, b, pair_train, pair_test, corners, optics)
             transformations[f"{a}_a_{b}"] = transform
             if transform["validation_transfer_p95_px"] > 3:
                 warnings.append(f"{a}→{b}: error de transferencia p95 superior a 3 px")

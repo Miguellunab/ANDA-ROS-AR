@@ -52,16 +52,18 @@ inline bool isImage(Stream stream) { return stream == RGB || stream == Stereo; }
 
 class Store {
 public:
-    explicit Store(const std::filesystem::path& path, bool preview, size_t imageLimit = 32 << 20)
-        : preview_(preview), imageLimit_(imageLimit) {
+    explicit Store(const std::filesystem::path& path, bool preview, size_t imageLimit = 32 << 20,
+                   bool live = false)
+        : preview_(preview), live_(live), imageLimit_(imageLimit) {
         if (sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK) {
             std::string error = sqlite3_errmsg(db_);
             sqlite3_close(db_);
             throw std::runtime_error(error);
         }
         try {
+            sql(live_ ? "PRAGMA journal_mode = WAL" : "PRAGMA journal_mode = DELETE");
+            if (live_) sql("PRAGMA wal_autocheckpoint = 8192");
             sql(R"sql(
-                PRAGMA journal_mode = DELETE;
                 PRAGMA synchronous = FULL;
                 PRAGMA temp_store = MEMORY;
                 PRAGMA cache_size = -8192;
@@ -271,7 +273,7 @@ private:
                 if (event) {
                     if (!pending) {
                         sql("BEGIN");
-                        deadline = steady_clock::now() + seconds(1);
+                        deadline = steady_clock::now() + (live_ ? milliseconds(80) : milliseconds(1000));
                         pending = true;
                     }
                     write(s.ptr, *event);
@@ -295,6 +297,7 @@ private:
 
     sqlite3* db_ = nullptr;
     const bool preview_;
+    const bool live_;
     const size_t imageLimit_;
     uint64_t startNs_ = 0;
     std::atomic<bool> accepting_{false}, failed_{false};
