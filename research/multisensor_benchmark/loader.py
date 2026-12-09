@@ -329,15 +329,32 @@ class MultisensorSession:
         if stereo and "rgb" in cameras:
             center = stereo["host_ns"]
             gap = 100_000_000
-            before = recent(STREAM_RGB, max(0, center-gap), center)
-            following = self._conn.execute(
-                "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
-                "WHERE stream=? AND host_ns BETWEEN ? AND ? AND sequence>? "
-                "ORDER BY host_ns LIMIT 1",
-                (STREAM_RGB, center, min(center+gap, cutoff), after.get(STREAM_RGB, -1)),
-            ).fetchone()
-            rgb = min((row for row in (before, following) if row is not None),
-                      key=lambda row: abs(row["host_ns"]-center), default=None)
+            if cutoff_ns is None:
+                candidates = self._conn.execute(
+                    "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
+                    "WHERE stream=? AND sequence>? ORDER BY sequence DESC LIMIT 12",
+                    (STREAM_RGB, after.get(STREAM_RGB, -1)),
+                ).fetchall()
+                rgb = min(
+                    (row for row in candidates if abs(row["host_ns"] - center) <= gap),
+                    key=lambda row: abs(row["host_ns"] - center),
+                    default=None,
+                )
+                if candidates and rgb is None:
+                    after[STREAM_RGB] = max(after.get(STREAM_RGB, -1), candidates[0]["sequence"])
+            else:
+                before = recent(STREAM_RGB, max(0, center - gap), center)
+                following = self._conn.execute(
+                    "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
+                    "WHERE stream=? AND host_ns BETWEEN ? AND ? AND sequence>? "
+                    "ORDER BY host_ns LIMIT 1",
+                    (STREAM_RGB, center, min(center + gap, cutoff), after.get(STREAM_RGB, -1)),
+                ).fetchone()
+                rgb = min(
+                    (row for row in (before, following) if row is not None),
+                    key=lambda row: abs(row["host_ns"] - center),
+                    default=None,
+                )
         if rgb is None and "rgb" in cameras:
             rgb = latest(STREAM_RGB)
         frames = {}

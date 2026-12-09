@@ -68,6 +68,7 @@ def analyze_frames(vision, acquisition, source, paused, incoming, ready, done, o
     pending_since = None
     has_priors = bool(prior_info)
     stereo_mode = mode in ("stereo", "stereo_rgb")
+    tick = 0
     try:
         while not done.is_set():
             if not ready.wait(0.15):
@@ -81,9 +82,24 @@ def analyze_frames(vision, acquisition, source, paused, incoming, ready, done, o
                 vision.reset_motion()
                 pending_since = None
                 continue
+            tick += 1
             now = time.monotonic()
             stable, screens = {}, {}
-            for name, (image, frame) in frames.items():
+
+            ordered_names = [n for n in ("left0", "right0") if n in frames] + [
+                n for n in frames if n not in ("left0", "right0")
+            ]
+            both_mono_seen = False
+            for name in ordered_names:
+                image, frame = frames[name]
+                if (
+                    name == "rgb"
+                    and mode == "stereo_rgb"
+                    and not both_mono_seen
+                    and (tick % 4 != 0)
+                ):
+                    vision.history["rgb"].clear()
+                    continue
                 res = vision.screen_detailed(name, image, frame)
                 expected = acquisition.sizes.get(name) if acquisition else None
                 if expected and (image.shape[1], image.shape[0]) != expected:
@@ -99,6 +115,13 @@ def analyze_frames(vision, acquisition, source, paused, incoming, ready, done, o
                 elif res.sample:
                     stable[name] = res.sample
                 screens[name] = (res, frame["host_ns"])
+                if (
+                    name == "right0"
+                    and "left0" in screens
+                    and screens["left0"][0].view is not None
+                    and res.view is not None
+                ):
+                    both_mono_seen = True
 
             stereo_state = None
             if "left0" in screens and "right0" in screens:
@@ -208,6 +231,8 @@ def show_frames(
     active_flash = None
     flash_until = 0.0
     last_rejection_sent = ("", 0.0)
+    cached_capture_count = -1
+    session_maps = {}
     try:
         while not stop.is_set() and (process is None or process.poll() is None):
             now = time.monotonic()
@@ -221,7 +246,7 @@ def show_frames(
             if frames and now >= next_analysis:
                 incoming.append(frames)
                 ready.set()
-                next_analysis = now + 0.085
+                next_analysis = now + 0.075
             pending_record = None
             pending_rejection = None
             while True:
@@ -248,22 +273,20 @@ def show_frames(
             if now > flash_until:
                 active_flash = None
 
-            live_map = {
-                name: res
-                for name, (res, stamp) in latest_screens.items()
-                if name in cameras
-            }
-            goal = next_goal(mode, acquisition, prior_info, live_map)
-            session_maps = (
-                acquisition.progress(mode, prior_coverage=prior_masks)[1]
-                if acquisition
-                else {}
-            )
+            if acquisition and len(acquisition.captures) != cached_capture_count:
+                cached_capture_count = len(acquisition.captures)
+                session_maps = acquisition.progress(mode, prior_coverage=prior_masks)[1]
 
             changed = False
             if frames or pending_record or pending_rejection:
                 if frames:
                     last_frame = now
+                live_map = {
+                    name: res
+                    for name, (res, stamp) in latest_screens.items()
+                    if name in cameras
+                }
+                goal = next_goal(mode, acquisition, prior_info, live_map)
                 enhance = bool(enhance_event and enhance_event.is_set())
                 for name, (image, frame) in frames.items():
                     stalled.discard(name)
@@ -273,7 +296,7 @@ def show_frames(
                         timestamps.popleft()
                     fps = (len(timestamps) - 1) / (now - timestamps[0]) if len(timestamps) > 1 else 0.0
                     res, stamp = latest_screens.get(name, (None, 0))
-                    fresh_res = res if (res is not None and abs(frame["host_ns"] - stamp) <= 180_000_000) else None
+                    fresh_res = res if (res is not None and abs(frame["host_ns"] - stamp) <= 450_000_000) else None
                     preview = render_overlay(
                         image,
                         name,
@@ -284,7 +307,7 @@ def show_frames(
                         enhance_display=enhance,
                         stereo_state=stereo_state,
                         flash=active_flash,
-                        preview_width=760,
+                        preview_width=380 if name == "rgb" else 520,
                     )
                     display[name] = preview
                     hint = fresh_res.hint if fresh_res is not None else "Buscando el tablero"
