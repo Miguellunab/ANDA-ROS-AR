@@ -26,9 +26,22 @@ class CausalBiquad:
     """Filtro IIR biquad pasa-banda de 2º orden causal (Direct-Form II Transposed)."""
 
     def __init__(self, fs: float = 60.0, f_lo: float = 0.85, f_hi: float = 3.0) -> None:
-        self.fs = float(fs)
         self.f_lo = float(f_lo)
         self.f_hi = float(f_hi)
+        self.fs = 60.0
+        self.b0 = 0.0
+        self.b1 = 0.0
+        self.b2 = 0.0
+        self.a1 = 0.0
+        self.a2 = 0.0
+        self._z1 = 0.0
+        self._z2 = 0.0
+        self.set_sample_rate(fs)
+
+    def set_sample_rate(self, fs: float) -> None:
+        fs_min = max(10.0, 2.2 * self.f_hi)
+        fs_clamped = min(240.0, max(fs_min, float(fs)))
+        self.fs = fs_clamped
         f0 = math.sqrt(self.f_lo * self.f_hi)
         bw = max(1e-4, self.f_hi - self.f_lo)
         q = f0 / bw
@@ -41,8 +54,6 @@ class CausalBiquad:
         self.b2 = -alpha / a0
         self.a1 = (-2.0 * cosw0) / a0
         self.a2 = (1.0 - alpha) / a0
-        self._z1 = 0.0
-        self._z2 = 0.0
 
     def reset(self) -> None:
         self._z1 = 0.0
@@ -77,6 +88,14 @@ class MotionEstimate:
     pause_duration_s: float
     move_dir_xy: Optional[np.ndarray]
     imu_active: bool
+    effective_hz: float = 0.0
+    biquad_fs_hz: float = 60.0
+    rate_mode: str = "legacy_60hz"
+
+
+def _normalize_rate_mode(mode: str) -> str:
+    m = str(mode or "legacy_60hz").strip().lower()
+    return m if m in ("adaptive", "fixed", "legacy_60hz") else "legacy_60hz"
 
 
 class RealtimeMotionFilter:
@@ -90,6 +109,8 @@ class RealtimeMotionFilter:
         neck_lever_arm_m: float = 0.13,
         handling_jerk_thresh: float = 850.0,
         gravity_mps2: float = 9.72,
+        biquad_fs_hz: float = 60.0,
+        rate_mode: str = "legacy_60hz",
     ) -> None:
         self.move_window_s = float(move_window_s)
         self.move_min_disp_m = float(move_min_disp_m)
@@ -97,8 +118,13 @@ class RealtimeMotionFilter:
         self.neck_lever_arm_m = float(neck_lever_arm_m)
         self.handling_jerk_thresh = float(handling_jerk_thresh)
         self.gravity_mps2 = float(gravity_mps2)
+        self.rate_mode = _normalize_rate_mode(rate_mode)
+        self.biquad_fs_hz = float(biquad_fs_hz)
 
-        self._biquad = CausalBiquad(fs=60.0, f_lo=0.85, f_hi=3.0)
+        init_fs = 60.0 if self.rate_mode == "legacy_60hz" else self.biquad_fs_hz
+        self._biquad = CausalBiquad(fs=init_fs, f_lo=0.85, f_hi=3.0)
+        self._dt_ema: Optional[float] = None
+        self._dt_samples: int = 0
         self._pose_hist: Deque[Tuple[float, np.ndarray, float]] = deque()
         self._az_hist: Deque[Tuple[float, float]] = deque()
         self._jerk_hist: Deque[Tuple[float, float]] = deque()
@@ -121,6 +147,8 @@ class RealtimeMotionFilter:
 
     def reset(self) -> None:
         self._biquad.reset()
+        self._dt_ema = None
+        self._dt_samples = 0
         self._pose_hist.clear()
         self._az_hist.clear()
         self._jerk_hist.clear()
@@ -136,6 +164,23 @@ class RealtimeMotionFilter:
         self._hang_handle_until = -1.0
         self._pause_since_s = None
         self._last_move_dir_xy = None
+
+    def set_rate_mode(self, rate_mode: str, fs_hz: Optional[float] = None) -> str:
+        """Alterna en vivo entre 'adaptive', 'fixed' y 'legacy_60hz'."""
+        mode = _normalize_rate_mode(rate_mode)
+        self.rate_mode = mode
+        if fs_hz is not None and math.isfinite(float(fs_hz)):
+            self.biquad_fs_hz = float(fs_hz)
+        if mode == "legacy_60hz":
+            self._biquad.set_sample_rate(60.0)
+        elif mode == "fixed":
+            self._biquad.set_sample_rate(self.biquad_fs_hz)
+        else:
+            eff = (1.0 / self._dt_ema) if (self._dt_ema is not None and self._dt_ema > 0.0) else (
+                float(fs_hz) if fs_hz is not None else self.biquad_fs_hz
+            )
+            self._biquad.set_sample_rate(eff)
+        return self.rate_mode
 
     def ingest_imu_agg(
         self,
@@ -200,6 +245,16 @@ class RealtimeMotionFilter:
 
         dt_tick = (t_now - self._last_tick_s) if self._last_tick_s is not None else None
         self._last_tick_s = t_now
+        if dt_tick is not None and 0.004 < dt_tick < 0.20:
+            self._dt_ema = dt_tick if self._dt_ema is None else (0.90 * self._dt_ema + 0.10 * dt_tick)
+            self._dt_samples += 1
+
+        effective_hz = (1.0 / self._dt_ema) if (self._dt_ema is not None and self._dt_ema > 0.0) else self._biquad.fs
+        if self.rate_mode == "adaptive" and self._dt_samples >= 10:
+            fs_min = max(10.0, 2.2 * self._biquad.f_hi)
+            clamped_hz = min(240.0, max(fs_min, effective_hz))
+            if abs(clamped_hz - self._biquad.fs) / max(1.0, self._biquad.fs) >= 0.06:
+                self._biquad.set_sample_rate(clamped_hz)
 
         if self._last_raw_yaw is None:
             self._unwrapped_yaw = raw_yaw
@@ -355,4 +410,7 @@ class RealtimeMotionFilter:
             pause_duration_s=pause_duration_s,
             move_dir_xy=self._last_move_dir_xy.copy() if self._last_move_dir_xy is not None else None,
             imu_active=imu_active,
+            effective_hz=float(effective_hz),
+            biquad_fs_hz=float(self._biquad.fs),
+            rate_mode=self.rate_mode,
         )

@@ -21,9 +21,12 @@ class SessionRecorder:
         self._poses_fp = (self.root / "poses.jsonl").open("w", encoding="utf-8")
         self._frames_fp = (self.root / "frames.jsonl").open("w", encoding="utf-8")
         self._events_fp = (self.root / "events.jsonl").open("w", encoding="utf-8")
+        self._states_fp: Optional[Any] = None
         self._frame_idx = 0
         self._pose_idx = 0
         self._event_idx = 0
+        self._state_idx = 0
+        self._incident_count = 0
 
         self._first_pose_ns: Optional[int] = None
         self._last_pose_ns: Optional[int] = None
@@ -115,11 +118,27 @@ class SessionRecorder:
         self._events_fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
         self._events_fp.flush()
         self._event_idx += 1
+        if str(event_type) == "USER_INCIDENT_MARK":
+            self._incident_count += 1
+
+    def write_state(self, state_rec: Dict[str, Any]) -> None:
+        if self._states_fp is None:
+            self._states_fp = (self.root / "states.jsonl").open("w", encoding="utf-8")
+        rec = {"idx": self._state_idx}
+        rec.update(state_rec)
+        self._states_fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
+        self._state_idx += 1
+        if (self._state_idx % 30) == 0:
+            self._states_fp.flush()
 
     def close(self) -> Dict[str, Any]:
         self._poses_fp.flush()
         self._frames_fp.flush()
         self._events_fp.flush()
+        if self._states_fp is not None:
+            self._states_fp.flush()
+            self._states_fp.close()
+            self._states_fp = None
         self._poses_fp.close()
         self._frames_fp.close()
         self._events_fp.close()
@@ -133,6 +152,8 @@ class SessionRecorder:
             "poses": self._pose_idx,
             "frames": self._frame_idx,
             "events": self._event_idx,
+            "states": self._state_idx,
+            "incident_marks": self._incident_count,
             "duration_s": round(dur_s, 3),
             "pose_stable_count": self._pose_stable_count,
             "pose_stable_pct": round(stable_pct, 2),
@@ -181,6 +202,13 @@ class SessionPlayer:
             for line in events_path.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     self.events.append(json.loads(line))
+
+        self.states: List[Dict[str, Any]] = []
+        states_path = self.root / "states.jsonl"
+        if states_path.is_file():
+            for line in states_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    self.states.append(json.loads(line))
 
     def iter_events(self) -> Iterator[Tuple[str, int, Dict[str, Any]]]:
         """Genera ('pose'|'frame'|'event', mono_ns, payload) ordenados por tiempo monotónico."""

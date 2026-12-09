@@ -161,6 +161,8 @@ class SpatialDevConfig:
     near_proximity_enabled: bool = False
     near_min_dist_m: float = 0.12
     near_display_margin_frac: float = 0.05
+    motion_filter_rate_mode: str = "legacy_60hz"
+    motion_filter_fs_hz: float = 30.303
 
 
 @dataclass
@@ -276,6 +278,8 @@ class AndaCalibrationConfig:
                 "near_proximity_enabled": self.spatial_dev.near_proximity_enabled,
                 "near_min_dist_m": self.spatial_dev.near_min_dist_m,
                 "near_display_margin_frac": self.spatial_dev.near_display_margin_frac,
+                "motion_filter_rate_mode": self.spatial_dev.motion_filter_rate_mode,
+                "motion_filter_fs_hz": self.spatial_dev.motion_filter_fs_hz,
             },
         }
 
@@ -397,6 +401,8 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         near_proximity_enabled=bool(sdev_raw.get("near_proximity_enabled", False)),
         near_min_dist_m=float(sdev_raw.get("near_min_dist_m", 0.12)),
         near_display_margin_frac=float(sdev_raw.get("near_display_margin_frac", 0.05)),
+        motion_filter_rate_mode=str(sdev_raw.get("motion_filter_rate_mode", "legacy_60hz")),
+        motion_filter_fs_hz=float(sdev_raw.get("motion_filter_fs_hz", 30.303)),
     )
 
     return AndaCalibrationConfig(
