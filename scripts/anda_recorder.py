@@ -9,8 +9,10 @@ import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
+import select
 import signal
 import sqlite3
 import struct
@@ -389,39 +391,73 @@ def recorder_lock():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Hay otra instancia de ANDA Recorder en ejecución") from error
-        yield
+        yield lock
 
 
-def build(force=False):
+def build(force=False, runtime=RUNTIME):
     sdk_inputs = [SDK / "include/viture_version.h", SDK / "aarch64/libglasses.dylib"]
     inputs = (*NATIVE.iterdir(), *sdk_inputs)
-    build_stamp = RUNTIME / "sdk-path.txt"
-    if (force or not EXECUTABLE.is_file() or not build_stamp.is_file()
+    executable = runtime / EXECUTABLE.relative_to(RUNTIME)
+    build_stamp = runtime / "sdk-path.txt"
+    if (force or not executable.is_file() or not build_stamp.is_file()
             or build_stamp.read_text() != str(SDK)
-            or any(p.stat().st_mtime_ns > EXECUTABLE.stat().st_mtime_ns for p in inputs)):
-        subprocess.run([str(NATIVE / "build.sh"), str(RUNTIME)], check=True,
+            or any(p.stat().st_mtime_ns > executable.stat().st_mtime_ns for p in inputs)):
+        subprocess.run([str(NATIVE / "build.sh"), str(runtime)], check=True,
                        env={**os.environ, "VITURE_SDK_DIR": str(SDK)})
         build_stamp.write_text(str(SDK))
+    return executable
+
+
+def check_live_device():
+    # USB enumeration and process listing do not open a camera or start the SDK.
+    usb = plistlib.loads(subprocess.check_output(
+        ["/usr/sbin/ioreg", "-a", "-r", "-c", "IOUSBHostDevice"], timeout=5))
+    if not any(device.get("idVendor") == 0x35CA for device in usb):
+        raise ValueError("No se detecta una VITURE por USB. Conecta una Luma Ultra con cable de datos.")
+    commands = subprocess.check_output(
+        ["/bin/ps", "-axo", "command="], text=True, timeout=5).splitlines()
+    consumers = re.compile(
+        r"(?:^|[/\s])(?:anda-sensor-recorder|AndaAR(?:_v\w+)?|anda_ar_v030|"
+        r"viture_\w+|rgb_ros|ros_bridge)(?=[.\s]|$)|ros2 launch anda_ar_v03", re.I)
+    if any(consumers.search(command) for command in commands):
+        raise ValueError("Hay un proceso de ANDA o VITURE activo. Libera las gafas antes de abrirlas.")
 
 
 def record_session(args):
-    with recorder_lock():
-        name = args.name or dt.datetime.now().strftime("sesion-%Y%m%d-%H%M%S")
-        if not re.fullmatch(r"[\w][\w.-]{0,95}", name):
-            raise ValueError("Nombre de sesión inválido. Usa letras, números, guiones o puntos internos.")
-        root = DATASET / name
+    live = getattr(args, "live_db", False)
+    with recorder_lock() as lock:
+        if live:
+            root = args.output.resolve()
+            if not root.is_relative_to(VOLUME / "ANDA/Calibraciones"):
+                raise ValueError("La fuente de calibración debe quedar en ANDA/Calibraciones")
+            check_live_device()
+        else:
+            name = args.name or dt.datetime.now().strftime("sesion-%Y%m%d-%H%M%S")
+            if not re.fullmatch(r"[\w][\w.-]{0,95}", name):
+                raise ValueError("Nombre de sesión inválido. Usa letras, números, guiones o puntos internos.")
+            root = DATASET / name
         if root.exists():
             raise ValueError(f"Ya existe {root}")
-        build()
+        runtime = RUNTIME / "charuco" if live else RUNTIME
+        executable = build(runtime=runtime)
         revision = ARCHIVE_COMMIT
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             if (ROOT / ".git").exists():
                 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             else:
                 revision = "unknown"
-        process = subprocess.Popen([str(EXECUTABLE), str(root), str(args.duration), str(args.predict_ms),
-                                    str(int(args.viewer)), str(args.calibration.resolve()) if args.calibration else "",
-                                    revision], cwd=RUNTIME, env={**os.environ, "TMPDIR": str(RUNTIME)})
+        if live:
+            ready, _, _ = select.select([sys.stdin], [], [], 0)
+            if ready and not os.read(sys.stdin.fileno(), 1):
+                return 0
+            check_live_device()
+        command = [str(executable), str(root), str(args.duration), str(args.predict_ms),
+                   str(int(args.viewer)), str(args.calibration.resolve()) if args.calibration else "",
+                   revision]
+        if live:
+            command.append("--live-db")
+        process = subprocess.Popen(command, cwd=runtime, env={**os.environ, "TMPDIR": str(runtime)},
+                                   pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL if live else None)
         previous = {}
 
         def stop(signum, _frame):
@@ -432,6 +468,12 @@ def record_session(args):
         try:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 previous[sig] = signal.signal(sig, stop)
+            if live:
+                while process.poll() is None:
+                    ready, _, _ = select.select([sys.stdin], [], [], 0.25)
+                    if ready and not os.read(sys.stdin.fileno(), 1):
+                        stop(signal.SIGTERM, None)
+                        break
             status = process.wait()
         finally:
             for sig, handler in previous.items():
@@ -468,6 +510,9 @@ def main():
     record.add_argument("--viewer", action="store_true", help="Vista previa RGB y estéreo en el Mac")
     record.add_argument("--predict-ms", type=positive_float, default=12.0, metavar="MS")
     record.add_argument("--calibration", type=Path, help="Adjunta un archivo de calibración medido")
+    live = commands.add_parser("calibration-source", help="Captura para la aplicación ChArUco hasta cerrar stdin")
+    live.add_argument("output", type=Path)
+    live.set_defaults(live_db=True, duration=3600.0, predict_ms=12.0, viewer=False, calibration=None)
     commands.add_parser("build", help="Compila usando el SDK instalado, sin abrir las gafas")
     check = commands.add_parser("inspect", help="Cuenta las muestras y verifica la sesión")
     check.add_argument("session", type=Path)
@@ -482,7 +527,7 @@ def main():
     play.add_argument("--export", type=Path, help="Crea una carpeta nueva con JSONL, JPEG y PGM")
     args = parser.parse_args()
     try:
-        if args.command == "record":
+        if args.command in ("record", "calibration-source"):
             return record_session(args)
         if args.command == "build":
             with recorder_lock():
@@ -497,7 +542,7 @@ def main():
         return 0
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, struct.error, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, struct.error, subprocess.SubprocessError) as error:
         print(f"ANDA Recorder: {error}", file=sys.stderr)
         return 1
 
