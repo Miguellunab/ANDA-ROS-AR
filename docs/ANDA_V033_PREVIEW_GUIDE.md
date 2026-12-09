@@ -61,3 +61,21 @@ Haz clic directamente en `[-]` / `[+]` y botones del panel inferior, o usa el te
   - Si no estabas grabando, inicia la grabación automáticamente y guarda un evento `USER_INCIDENT_MARK` con timestamp, pose, estado motor, estado espacial y parámetros activos.
 - **Guardar configuración en el perfil activo:** **`W`**.
 - **Guardar una copia fechada sin sobreescribir el perfil principal:** **`K`** (en `ANDA-V033-Recordings/saved_configs/`).
+
+---
+
+## 4. Exportar Sesiones a Vídeo MP4
+
+Al cerrar una sesión grabada (`record`, tecla `V`, o marca `M`/`Espacio`), se genera automáticamente el MP4 dentro de su carpeta de sesión sin afectar el rendimiento en tiempo real (usa `--no-auto-export` si deseas omitirlo).
+
+Para exportar manualmente cualquier sesión ya grabada:
+```bash
+# Exportar la sesión más reciente
+/Volumes/HumanDev/ANDA/anda-v033 export-video
+
+# Exportar una sesión específica
+/Volumes/HumanDev/ANDA/anda-v033 export-video /Volumes/HumanDev/ANDA/ANDA-V033-Recordings/session_YYYYMMDD_HHMMSS
+
+# Exportar todas las sesiones que aún no tengan MP4
+/Volumes/HumanDev/ANDA/anda-v033 export-video --all
+```

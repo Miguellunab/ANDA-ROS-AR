@@ -267,8 +267,18 @@ class AndaV03Node(Node):
         with self._recorder_lock:
             if self._recorder is None:
                 return
+            rec_root = self._recorder.root
             counts = self._recorder.close()
             self.get_logger().info(f"Recording stopped ({counts['poses']} poses, {counts['frames']} frames)")
+            manifest = os.environ.get("ANDA_SESSION_MANIFEST", "").strip()
+            if manifest and int(counts.get("frames", 0)) > 0 and int(counts.get("states", 0)) > 0:
+                try:
+                    mp = Path(manifest)
+                    mp.parent.mkdir(parents=True, exist_ok=True)
+                    with mp.open("a", encoding="utf-8") as fp:
+                        fp.write(str(rec_root) + "\n")
+                except OSError:
+                    pass
             self._recorder = None
 
     def _send_native_cmd(self, payload: dict) -> None:
@@ -685,6 +695,8 @@ class AndaV03Node(Node):
                 st_sp: SpatialStatus = self.spatial_core.step(now_s)
                 self._last_status_sp = st_sp
                 drained_events = self.spatial_core.drain_logged_events()
+                latest_p = self.spatial_core.pose_buffer.latest
+                latest_pose_ns = int(latest_p.mono_ns) if latest_p is not None else None
             try:
                 payload_dict = {"gen": st_sp.recenter_gen, "quads": st_sp.quads_gl}
                 if (not self.glasses_clean_mode) and st_sp.grid_lines_gl:
@@ -703,6 +715,7 @@ class AndaV03Node(Node):
                     self._recorder.write_state(
                         {
                             "mono_ns": now_ns,
+                            "pose_mono_ns": latest_pose_ns,
                             "t_rel_s": round(max(0.0, (now_ns - self._rec_start_ns) * 1e-9), 4) if self._rec_start_ns else 0.0,
                             "gen": st_sp.recenter_gen,
                             "pose_status": st_sp.pose_status,
