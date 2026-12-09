@@ -392,7 +392,22 @@ cmd_run_or_record() {
   local enable_viewer_str="false"
   [[ "$viewer" -eq 1 ]] && enable_viewer_str="true"
 
-  local launch_args="calibration_file:='${CALIB_YAML}' models_dir:='${ANDA_MODELS_DIR}' eye_height_m:=${eye_height} enable_perception:=false enable_viewer:=${enable_viewer_str} engine_mode:='spatial_dev' auto_calibrate:=${auto_calib} show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} glasses_clean_mode:=true preview_ui:=true ui_mode:='v034' viewer_window_name:='ANDA V0.3.4 Preview' enable_audio_engine:=true audio_enabled:='${audio_enabled_arg}' visual_enabled:='${visual_enabled_arg}' audio_bpm:=${audio_bpm_arg} audio_volume:=${audio_volume_arg} audio_device:='${audio_device_arg}'"
+  local launch_args="eye_height_m:=${eye_height} enable_perception:=false enable_viewer:=${enable_viewer_str} engine_mode:='spatial_dev' auto_calibrate:=${auto_calib} show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} glasses_clean_mode:=true preview_ui:=true ui_mode:='v034' viewer_window_name:='ANDA V0.3.4 Preview' enable_audio_engine:=true audio_bpm:=${audio_bpm_arg} audio_volume:=${audio_volume_arg}"
+  if [[ -n "$CALIB_YAML" ]]; then
+    launch_args="${launch_args} calibration_file:='${CALIB_YAML}'"
+  fi
+  if [[ -n "$ANDA_MODELS_DIR" ]]; then
+    launch_args="${launch_args} models_dir:='${ANDA_MODELS_DIR}'"
+  fi
+  if [[ -n "$audio_enabled_arg" ]]; then
+    launch_args="${launch_args} audio_enabled:='${audio_enabled_arg}'"
+  fi
+  if [[ -n "$visual_enabled_arg" ]]; then
+    launch_args="${launch_args} visual_enabled:='${visual_enabled_arg}'"
+  fi
+  if [[ -n "$audio_device_arg" ]]; then
+    launch_args="${launch_args} audio_device:='${audio_device_arg}'"
+  fi
   if [[ -n "$heading_mode" ]]; then
     launch_args="${launch_args} heading_mode:='${heading_mode}'"
   fi
@@ -455,7 +470,7 @@ cmd_run_or_record() {
   trap cleanup EXIT INT TERM
 
   local _i
-  for _i in $(seq 1 45); do
+  for _i in $(seq 1 60); do
     if grep -qE "ANDA V0.3.(0|1|2|3|4) ready" "$ros_log" 2>/dev/null; then
       break
     fi

@@ -228,7 +228,7 @@ class MetronomeController:
                 return idx
         return -1
 
-    def start(self, timeout_s: float = 4.0) -> bool:
+    def start(self, timeout_s: float = 13.0) -> bool:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return self._backend_ready
@@ -326,6 +326,8 @@ class MetronomeController:
                     self._sample_rate = float(ev.get("sample_rate", 48000.0))
                     self._output_latency_ms = float(ev.get("output_latency_ms", 0.0))
                 self._ready_evt.set()
+        self._rec_start_evt.set()
+        self._rec_stop_evt.set()
             elif kind == "beat":
                 with self._lock:
                     self._beat_count += 1
@@ -365,6 +367,8 @@ class MetronomeController:
                 elif not self._backend_error:
                     self._backend_error = f"audio_process_exited_{proc.poll()}"
             self._ready_evt.set()
+        self._rec_start_evt.set()
+        self._rec_stop_evt.set()
 
     def set_enabled(self, enabled: bool) -> bool:
         en = bool(enabled)

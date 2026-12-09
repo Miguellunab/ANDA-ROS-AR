@@ -974,6 +974,108 @@ void print_devices_json(const std::vector<AudioDeviceInfo>& devs, AudioDeviceID 
     std::cout << oss.str() << '\n' << std::flush;
 }
 
+bool try_start_hal_device(
+    const AudioDeviceInfo& dev,
+    MetronomeEngine& engine,
+    double click_freq_hz,
+    double click_ms,
+    AudioUnit* out_au,
+    OSStatus* out_err,
+    std::string* out_stage
+) {
+    *out_au = nullptr;
+    *out_err = noErr;
+    if (out_stage) *out_stage = "";
+
+    AudioComponentDescription desc{};
+    desc.componentType = kAudioUnitType_Output;
+    desc.componentSubType = kAudioUnitSubType_HALOutput;
+    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+    AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
+    AudioUnit au = nullptr;
+    OSStatus st = noErr;
+    if (!comp || (st = AudioComponentInstanceNew(comp, &au)) != noErr || !au) {
+        *out_err = st;
+        if (out_stage) *out_stage = "AudioComponentInstanceNew";
+        return false;
+    }
+
+    UInt32 enable_io = 1;
+    UInt32 disable_io = 0;
+    AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable_io, sizeof(enable_io));
+    AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disable_io, sizeof(disable_io));
+
+    AudioDeviceID target_id = dev.id;
+    st = AudioUnitSetProperty(
+        au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &target_id, sizeof(target_id)
+    );
+    if (st != noErr) {
+        AudioComponentInstanceDispose(au);
+        *out_err = st;
+        if (out_stage) *out_stage = "CurrentDevice";
+        return false;
+    }
+
+    AudioStreamBasicDescription dev_fmt{};
+    UInt32 fmt_sz = sizeof(dev_fmt);
+    OSStatus fmt_st = AudioUnitGetProperty(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &dev_fmt, &fmt_sz);
+    double dev_sr = (fmt_st == noErr && dev_fmt.mSampleRate > 1000.0) ? dev_fmt.mSampleRate : dev.sample_rate;
+    UInt32 dev_ch = (fmt_st == noErr && dev_fmt.mChannelsPerFrame >= 1) ? dev_fmt.mChannelsPerFrame : static_cast<UInt32>(std::max(1, dev.output_channels));
+
+    AudioStreamBasicDescription render_fmt{};
+    render_fmt.mSampleRate = dev_sr;
+    render_fmt.mFormatID = kAudioFormatLinearPCM;
+    render_fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved;
+    render_fmt.mBytesPerPacket = sizeof(float);
+    render_fmt.mFramesPerPacket = 1;
+    render_fmt.mBytesPerFrame = sizeof(float);
+    render_fmt.mChannelsPerFrame = dev_ch;
+    render_fmt.mBitsPerChannel = 32;
+
+    st = AudioUnitSetProperty(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &render_fmt, sizeof(render_fmt));
+    if (st != noErr) {
+        AudioComponentInstanceDispose(au);
+        *out_err = st;
+        if (out_stage) *out_stage = "StreamFormat";
+        return false;
+    }
+
+    engine.sample_rate = dev_sr;
+    engine.output_latency_frames = get_device_output_latency_frames(target_id);
+    engine.build_click(click_freq_hz, click_ms);
+
+    AURenderCallbackStruct cb{};
+    cb.inputProc = hal_render_callback;
+    cb.inputProcRefCon = &engine;
+    st = AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof(cb));
+    if (st != noErr) {
+        AudioComponentInstanceDispose(au);
+        *out_err = st;
+        if (out_stage) *out_stage = "SetRenderCallback";
+        return false;
+    }
+
+    st = AudioUnitInitialize(au);
+    if (st != noErr) {
+        AudioComponentInstanceDispose(au);
+        *out_err = st;
+        if (out_stage) *out_stage = "AudioUnitInitialize";
+        return false;
+    }
+
+    st = AudioOutputUnitStart(au);
+    if (st != noErr) {
+        AudioUnitUninitialize(au);
+        AudioComponentInstanceDispose(au);
+        *out_err = st;
+        if (out_stage) *out_stage = "AudioOutputUnitStart";
+        return false;
+    }
+
+    *out_au = au;
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1057,6 +1159,7 @@ int main(int argc, char** argv) {
     std::string active_transport = "Virtual";
     bool active_matched_viture = false;
     std::string active_mode = "null";
+    int64_t viture_start_error = 0;
 
     if (!use_null_mode) {
         if (!selected) {
@@ -1064,87 +1167,36 @@ int main(int argc, char** argv) {
             use_null_mode = true;
             sel_reason = "no_coreaudio_devices_fallback_null";
         } else {
-            AudioComponentDescription desc{};
-            desc.componentType = kAudioUnitType_Output;
-            desc.componentSubType = kAudioUnitSubType_HALOutput;
-            desc.componentManufacturer = kAudioUnitManufacturer_Apple;
-            AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
-            if (!comp || AudioComponentInstanceNew(comp, &au) != noErr || !au) {
-                std::cerr << "Failed to create HALOutput AudioUnit\n";
-                return 3;
+            OSStatus err = noErr;
+            std::string stage;
+            const AudioDeviceInfo* active_dev = selected;
+            if (!try_start_hal_device(*selected, engine, click_freq_hz, click_ms, &au, &err, &stage)) {
+                OSStatus primary_err = err;
+                std::cerr << "HAL start failed for device '" << selected->name << "' (id=" << selected->id
+                          << ") at " << stage << " status=" << primary_err << "\n";
+                const AudioDeviceInfo* fallback_dev = nullptr;
+                for (const auto& d : devices) {
+                    if ((d.id == default_id || d.is_default_output) && d.id != selected->id) {
+                        fallback_dev = &d;
+                        break;
+                    }
+                }
+                if (fallback_dev && try_start_hal_device(*fallback_dev, engine, click_freq_hz, click_ms, &au, &err, &stage)) {
+                    viture_start_error = static_cast<int64_t>(primary_err);
+                    active_dev = fallback_dev;
+                    sel_reason = selected->matches_viture
+                        ? "viture_start_failed_fallback_default"
+                        : "selected_start_failed_fallback_default";
+                } else {
+                    std::cerr << "Fallback HAL start also failed at " << stage << " status=" << err << "\n";
+                    return 8;
+                }
             }
 
-            UInt32 enable_io = 1;
-            UInt32 disable_io = 0;
-            AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable_io, sizeof(enable_io));
-            AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disable_io, sizeof(disable_io));
-
-            AudioDeviceID target_id = selected->id;
-            OSStatus st = AudioUnitSetProperty(
-                au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &target_id, sizeof(target_id)
-            );
-            if (st != noErr) {
-                std::cerr << "Failed to bind HALOutput AudioUnit to device id=" << target_id << " status=" << st << "\n";
-                AudioComponentInstanceDispose(au);
-                return 4;
-            }
-
-            AudioStreamBasicDescription dev_fmt{};
-            UInt32 fmt_sz = sizeof(dev_fmt);
-            OSStatus fmt_st = AudioUnitGetProperty(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &dev_fmt, &fmt_sz);
-            double dev_sr = (fmt_st == noErr && dev_fmt.mSampleRate > 1000.0) ? dev_fmt.mSampleRate : selected->sample_rate;
-            UInt32 dev_ch = (fmt_st == noErr && dev_fmt.mChannelsPerFrame >= 1) ? dev_fmt.mChannelsPerFrame : static_cast<UInt32>(std::max(1, selected->output_channels));
-
-            AudioStreamBasicDescription render_fmt{};
-            render_fmt.mSampleRate = dev_sr;
-            render_fmt.mFormatID = kAudioFormatLinearPCM;
-            render_fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved;
-            render_fmt.mBytesPerPacket = sizeof(float);
-            render_fmt.mFramesPerPacket = 1;
-            render_fmt.mBytesPerFrame = sizeof(float);
-            render_fmt.mChannelsPerFrame = dev_ch;
-            render_fmt.mBitsPerChannel = 32;
-
-            st = AudioUnitSetProperty(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &render_fmt, sizeof(render_fmt));
-            if (st != noErr) {
-                std::cerr << "Failed to set HALOutput input stream format status=" << st << "\n";
-                AudioComponentInstanceDispose(au);
-                return 5;
-            }
-
-            engine.sample_rate = dev_sr;
-            engine.output_latency_frames = get_device_output_latency_frames(target_id);
-            engine.build_click(click_freq_hz, click_ms);
-
-            AURenderCallbackStruct cb{};
-            cb.inputProc = hal_render_callback;
-            cb.inputProcRefCon = &engine;
-            st = AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof(cb));
-            if (st != noErr) {
-                std::cerr << "Failed to set render callback status=" << st << "\n";
-                AudioComponentInstanceDispose(au);
-                return 6;
-            }
-
-            st = AudioUnitInitialize(au);
-            if (st != noErr) {
-                std::cerr << "AudioUnitInitialize failed status=" << st << "\n";
-                AudioComponentInstanceDispose(au);
-                return 7;
-            }
-
-            st = AudioOutputUnitStart(au);
-            if (st != noErr) {
-                std::cerr << "AudioOutputUnitStart failed status=" << st << "\n";
-                AudioUnitUninitialize(au);
-                AudioComponentInstanceDispose(au);
-                return 8;
-            }
-
-            active_name = selected->name;
-            active_uid = selected->uid;
-            active_transport = selected->transport;
-            active_matched_viture = selected->matches_viture;
+            active_name = active_dev->name;
+            active_uid = active_dev->uid;
+            active_transport = active_dev->transport;
+            active_matched_viture = active_dev->matches_viture;
             active_mode = "coreaudio";
         }
     }
@@ -1267,6 +1319,7 @@ int main(int argc, char** argv) {
             << ",\"device_uid\":\"" << json_escape(active_uid) << "\""
             << ",\"device_transport\":\"" << json_escape(active_transport) << "\""
             << ",\"matched_viture\":" << (active_matched_viture ? "true" : "false")
+            << ",\"viture_start_error\":" << viture_start_error
             << ",\"default_output_device_id\":" << default_id
             << ",\"sample_rate\":" << engine.sample_rate
             << ",\"output_latency_frames\":" << engine.output_latency_frames
