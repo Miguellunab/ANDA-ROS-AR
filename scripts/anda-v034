@@ -388,6 +388,17 @@ cmd_run_or_record() {
   echo "Configurando pantalla VITURE en modo extendido 1920x1200@60Hz..."
   "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" extend-60hz >/dev/null || true
 
+  local dev_low
+  dev_low="$(printf '%s' "$audio_device_arg" | tr '[:upper:]' '[:lower:]')"
+  if [[ -z "$dev_low" || "$dev_low" == "auto" || "$dev_low" == *"viture"* || "$dev_low" == *"luma"* ]]; then
+    local vres
+    vres="$("$ANDA_AUDIO_METRONOME_BIN" --set-default-viture 2>/dev/null || true)"
+    if [[ "$vres" == *'"viture_found":true'* ]]; then
+      echo "Audio salida VITURE activado por defecto ($vres)"
+      sleep 0.4
+    fi
+  fi
+
   local ros_log="$ROS_LOG_DIR/anda_v034_launch.log"
   local enable_viewer_str="false"
   [[ "$viewer" -eq 1 ]] && enable_viewer_str="true"
@@ -450,9 +461,9 @@ cmd_run_or_record() {
     fi
     AR_BG_PID=""
     if [[ -n "${ROS_BG_PID:-}" ]] && kill -0 "$ROS_BG_PID" 2>/dev/null; then
-      stop_pid_tree "$ROS_BG_PID" "INT"
+      kill -INT "$ROS_BG_PID" 2>/dev/null || true
       local _w
-      for _w in $(seq 1 20); do
+      for _w in $(seq 1 40); do
         kill -0 "$ROS_BG_PID" 2>/dev/null || break
         sleep 0.2
       done

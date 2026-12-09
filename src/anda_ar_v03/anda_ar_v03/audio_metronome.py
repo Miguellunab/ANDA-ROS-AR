@@ -267,6 +267,7 @@ class MetronomeController:
                     stderr=subprocess.PIPE,
                     text=True,
                     bufsize=1,
+                    start_new_session=True,
                 )
             except OSError as exc:
                 self._proc = None
