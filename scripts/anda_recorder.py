@@ -109,8 +109,8 @@ def inspect_multisensor(root, deep):
         if conn.execute("SELECT 1 FROM events WHERE stream NOT BETWEEN 1 AND 8 LIMIT 1").fetchone():
             issues.append("Hay identificadores de flujo desconocidos")
         mode = meta.get("capture_mode", "rig")
-        required = {"rgb": (RGB,), "stereo": (STEREO,), "left0": (STEREO,), "right0": (STEREO,)}.get(
-            mode, (RGB, STEREO, IMU, VIO))
+        required = {"rgb": (RGB,), "stereo": (STEREO,), "stereo_rgb": (RGB, STEREO),
+                    "left0": (STEREO,), "right0": (STEREO,)}.get(mode, (RGB, STEREO, IMU, VIO))
         stored_counts = {r["stream"]: dict(r) for r in conn.execute("SELECT * FROM counts")}
         streams = {}
         for stream, name in enumerate(STREAMS, 1):
@@ -196,7 +196,7 @@ def inspect_multisensor(root, deep):
             if stream == STEREO:
                 for key in ("pair0", "pair1", *PLANES, "incomplete"):
                     entry[key] = summary[key] or 0
-                required_planes = {"stereo": "pair0", "left0": "left0", "right0": "right0"}
+                required_planes = {"stereo": "pair0", "stereo_rgb": "pair0", "left0": "left0", "right0": "right0"}
                 requested = required_planes.get(mode)
                 if requested:
                     if not entry[requested]:
@@ -577,7 +577,7 @@ def main():
     record.add_argument("--calibration", type=Path, help="Adjunta un archivo de calibración medido")
     live = commands.add_parser("calibration-source", help="Captura para la aplicación ChArUco hasta cerrar stdin")
     live.add_argument("output", type=Path)
-    live.add_argument("--mode", choices=("rgb", "left0", "right0", "stereo", "rig"), default="rig")
+    live.add_argument("--mode", choices=("rgb", "left0", "right0", "stereo", "stereo_rgb", "rig"), default="rig")
     live.set_defaults(live_db=True, duration=3600.0, predict_ms=12.0, viewer=False, calibration=None)
     commands.add_parser("build", help="Compila usando el SDK instalado, sin abrir las gafas")
     check = commands.add_parser("inspect", help="Cuenta las muestras y verifica la sesión")

@@ -313,10 +313,10 @@ static void anchor(Store& store, const std::string& prefix) {
 
 static void record(Store& store, const char* cache, double duration, double predictMs,
                    bool viewer, bool liveDb, const std::string& mode) {
-    const bool rgbEnabled = mode == "rgb" || mode == "rig";
+    const bool rgbEnabled = mode == "rgb" || mode == "rig" || mode == "stereo_rgb";
     const bool carinaEnabled = mode != "rgb";
     const bool telemetry = mode == "rig";
-    stereoPlanes = mode == "left0" ? 1 : mode == "right0" ? 2 : 15;
+    stereoPlanes = mode == "left0" ? 1 : mode == "right0" ? 2 : (mode == "stereo" || mode == "stereo_rgb") ? 3 : 15;
     recorder = &store;
     [NSApplication sharedApplication];
     if (rgbEnabled) cameraPermission();
@@ -432,7 +432,7 @@ int main(int argc, char** argv) {
             const fs::path calibration(argv[5]);
             const std::string revision(argv[6]);
             const std::string mode = argc == 9 ? argv[8] : "rig";
-            if (mode != "rig" && mode != "rgb" && mode != "stereo" && mode != "left0" && mode != "right0")
+            if (mode != "rig" && mode != "rgb" && mode != "stereo" && mode != "stereo_rgb" && mode != "left0" && mode != "right0")
                 throw std::runtime_error("Modo de captura inválido");
             if (!std::isfinite(duration) || duration <= 0 || !std::isfinite(predictMs) || predictMs <= 0)
                 throw std::runtime_error("Duración y predicción deben ser positivas y finitas");

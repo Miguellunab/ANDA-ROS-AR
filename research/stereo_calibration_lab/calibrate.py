@@ -152,6 +152,28 @@ def common_corners(a, b, corners):
     return None
 
 
+def transform_geometry(R, t_m):
+    """Compute intuitive baseline, 3D offset of `to` in `from` frame, and Euler/axis angles."""
+    t_vec = np.asarray(t_m, dtype=np.float64).reshape(3, 1)
+    R_mat = np.asarray(R, dtype=np.float64)
+    pos_to_in_from_mm = (-R_mat.T @ t_vec).ravel() * 1000.0
+    baseline_mm = float(1000.0 * np.linalg.norm(t_vec))
+    rot_total_deg = float(np.degrees(np.linalg.norm(cv.Rodrigues(R_mat)[0])))
+    pitch_deg = float(np.degrees(np.arctan2(R_mat[1, 2], R_mat[2, 2])))
+    yaw_deg = float(np.degrees(np.arctan2(R_mat[0, 2], R_mat[2, 2])))
+    roll_deg = float(np.degrees(np.arctan2(R_mat[1, 0], R_mat[0, 0])))
+    return {
+        "baseline_mm": baseline_mm,
+        "pos_to_in_from_mm": pos_to_in_from_mm,
+        "rotation_deg": {
+            "total": rot_total_deg,
+            "pitch": pitch_deg,
+            "yaw": yaw_deg,
+            "roll": roll_deg,
+        },
+    }
+
+
 def solve_pair(name_a, name_b, train, test, corners, optics):
     A, B = optics[name_a], optics[name_b]
     obj, img_a, img_b = [], [], []
@@ -182,13 +204,34 @@ def solve_pair(name_a, name_b, train, test, corners, optics):
         errors.extend(np.linalg.norm(pred-b.xy, axis=1))
     if not np.isfinite(errors).all():
         raise ValueError("Error de validación no finito")
-    return {"from": name_a, "to": name_b, "R": R, "t_m": T.ravel(),
-            "train_holds": len(obj), "validation_holds": len(test_pairs),
-            "train_rms_virtual_px": rms, "validation_transfer_p50_px": np.median(errors),
-            "validation_transfer_p95_px": np.percentile(errors, 95)}
+    geom = transform_geometry(R, T)
+    return {
+        "from": name_a,
+        "to": name_b,
+        "R": R,
+        "t_m": T.ravel(),
+        "baseline_mm": geom["baseline_mm"],
+        "pos_to_in_from_mm": geom["pos_to_in_from_mm"],
+        "rotation_deg": geom["rotation_deg"],
+        "train_holds": len(obj),
+        "validation_holds": len(test_pairs),
+        "train_rms_virtual_px": rms,
+        "validation_transfer_p50_px": np.median(errors),
+        "validation_transfer_p95_px": np.percentile(errors, 95),
+    }
 
 
-def solve(observations, target, model_options, *, splits=None, pair_observations=None, cameras=CAMERAS):
+def solve(
+    observations,
+    target,
+    model_options,
+    *,
+    splits=None,
+    pair_observations=None,
+    cameras=CAMERAS,
+    fixed_optics=None,
+    optional_cameras=(),
+):
     """Use explicit capture partitions when provided, preserving the offline CLI defaults."""
     corners = target.getChessboardCorners()
     if splits is None:
@@ -200,26 +243,66 @@ def solve(observations, target, model_options, *, splits=None, pair_observations
     train, validation, test = [partition(observations, group) for group in ("train", "tune", "test")]
     optics, transformations, diagnostics, warnings = {}, {}, {}, []
     active_pairs = tuple(combinations(cameras, 2))
+    fixed_optics = fixed_optics or {}
+    optional_set = set(optional_cameras)
+
     for name in cameras:
+        is_optional = name in optional_set
         a, b = [[v[name] for v in group if name in v] for group in (train, test)]
-        candidates = []
         diagnostics[name] = {"train_holds": len(a), "validation_holds": len(b), "models": {}}
-        if len(a) < MIN_TRAIN or len(b) < MIN_HELD_OUT:
-            warnings.append(f"{name}: faltan pausas con detecciones (mínimo 9 ajuste, 3 validación)")
+
+        if name in fixed_optics:
+            opt = dict(fixed_optics[name])
+            opt["K"] = np.asarray(opt["K"], dtype=np.float64)
+            opt["D"] = np.asarray(opt["D"], dtype=np.float64)
+            opt["size_px"] = tuple(int(v) for v in opt["size_px"])
+            all_views = a + b
+            if all_views and len({v.size for v in all_views} | {opt["size_px"]}) != 1:
+                msg = f"{name}: resolución incompatible con los intrínsecos previos"
+                if is_optional:
+                    diagnostics[name]["optional_skipped"] = msg
+                else:
+                    warnings.append(msg)
+                continue
+            diagnostics[name]["source"] = "prior_preserved"
+            diagnostics[name]["validated_on_new_poses"] = False
+            if b:
+                try:
+                    score = optical_scores(b, corners, opt)
+                    opt = opt | score
+                    diagnostics[name]["validated_on_new_poses"] = True
+                except (cv.error, ValueError):
+                    pass
+            diagnostics[name]["models"][opt["model"]] = {"held_out_p95_px": opt["held_out_p95_px"]}
+            optics[name] = opt
             continue
-        if len({v.size for v in a+b}) != 1:
-            warnings.append(f"{name}: resolución variable; repetir con un solo modo")
+
+        candidates = []
+        if len(a) < MIN_TRAIN or len(b) < MIN_HELD_OUT:
+            if is_optional:
+                diagnostics[name]["optional_skipped"] = True
+            else:
+                warnings.append(f"{name}: faltan pausas con detecciones (mínimo 9 ajuste, 3 validación)")
+            continue
+        if len({v.size for v in a + b}) != 1:
+            if is_optional:
+                diagnostics[name]["optional_skipped"] = True
+            else:
+                warnings.append(f"{name}: resolución variable; repetir con un solo modo")
             continue
         observed = np.vstack([v.xy for v in a])
         size = a[0].size
-        span = np.ptp(observed, axis=0)/size
+        span = np.ptp(observed, axis=0) / size
         diagnostics[name]["observed_span_fraction_xy"] = span
-        if min(span) < .65:
+        if min(span) < 0.65:
             warnings.append(f"{name}: cobertura escasa; añadir vistas cerca de los bordes")
         tuning = [v[name] for v in validation if name in v]
         independent = bool(validation)
         if independent and len(tuning) < MIN_HELD_OUT:
-            warnings.append(f"{name}: faltan vistas para comparar modelos")
+            if is_optional:
+                diagnostics[name]["optional_skipped"] = True
+            else:
+                warnings.append(f"{name}: faltan vistas para comparar modelos")
             continue
         for model in model_options:
             try:
@@ -240,20 +323,42 @@ def solve(observations, target, model_options, *, splits=None, pair_observations
                 warnings.append(f"{name}: error p95 óptico superior a 2 px; revisar capturas")
         else:
             warnings.append(f"{name}: ningún modelo válido")
+
     for a, b in active_pairs:
         if a not in optics or b not in optics:
             continue
+        pair_optional = a in optional_set or b in optional_set
+        pair_train, pair_test = train, test
+        if pair_observations is not None:
+            rows = pair_observations[a, b]
+            pair_train, pair_test = partition(rows, "train"), partition(rows, "test")
+        if pair_optional:
+            n_train = sum(
+                1 for row in pair_train
+                if a in row and b in row and common_corners(row[a], row[b], corners) is not None
+            )
+            n_test = sum(1 for row in pair_test if a in row and b in row)
+            if n_train < MIN_TRAIN or n_test < MIN_HELD_OUT:
+                diagnostics.setdefault("optional_pairs", {})[f"{a}_a_{b}"] = {
+                    "train_holds": n_train,
+                    "validation_holds": n_test,
+                    "skipped": True,
+                }
+                continue
         try:
-            pair_train, pair_test = train, test
-            if pair_observations is not None:
-                rows = pair_observations[a, b]
-                pair_train, pair_test = partition(rows, "train"), partition(rows, "test")
             transform = solve_pair(a, b, pair_train, pair_test, corners, optics)
             transformations[f"{a}_a_{b}"] = transform
             if transform["validation_transfer_p95_px"] > 3:
                 warnings.append(f"{a}→{b}: error de transferencia p95 superior a 3 px")
         except (cv.error, ValueError) as error:
-            warnings.append(f"{a}→{b}: {error}")
+            if pair_optional:
+                diagnostics.setdefault("optional_pairs", {})[f"{a}_a_{b}"] = {
+                    "skipped": True,
+                    "reason": str(error),
+                }
+            else:
+                warnings.append(f"{a}→{b}: {error}")
+
     if len(transformations) == 3:
         lr, lc, rc = [transformations[k] for k in ("left0_a_right0", "left0_a_rgb", "right0_a_rgb")]
         drift = lc["R"].T @ rc["R"] @ lr["R"]
@@ -261,8 +366,20 @@ def solve(observations, target, model_options, *, splits=None, pair_observations
             "rotation_deg": np.degrees(np.linalg.norm(cv.Rodrigues(drift)[0])),
             "translation_m": np.linalg.norm(rc["R"] @ lr["t_m"] + rc["t_m"] - lc["t_m"]),
         }
-    return {"optics": optics, "transforms": transformations, "diagnostics": diagnostics, "warnings": warnings,
-            "complete": len(optics) == len(cameras) and len(transformations) == len(active_pairs)}
+
+    required_cameras = [c for c in cameras if c not in optional_set]
+    required_pairs = tuple(combinations(required_cameras, 2))
+    complete = (
+        all(c in optics for c in required_cameras)
+        and all(f"{a}_a_{b}" in transformations for a, b in required_pairs)
+    )
+    return {
+        "optics": optics,
+        "transforms": transformations,
+        "diagnostics": diagnostics,
+        "warnings": warnings,
+        "complete": complete,
+    }
 
 
 def serializable(value):
