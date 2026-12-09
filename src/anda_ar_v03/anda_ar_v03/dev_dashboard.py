@@ -13,7 +13,9 @@ from anda_ar_v02.v02_renderer import render_memory_map_bgr
 
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
 from anda_ar_v03.pose_buffer import (
+    project_display_floor_footprint_world,
     project_display_fov_to_rgb,
+    project_rgb_floor_footprint_world,
     project_world_points_to_rgb,
 )
 from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
@@ -556,6 +558,7 @@ def compose_preview_dashboard(
     recording: bool = False,
     selected_param: str = "spacing",
     save_toast: str = "",
+    highlight_projection_area: bool = False,
 ) -> np.ndarray:
     """Compone panel interactivo 1280x680 para ANDA V0.3.2 Preview en la pantalla del Mac."""
     cam_w, cam_h = 768, 432
@@ -627,7 +630,84 @@ def compose_preview_dashboard(
         )
         if fov_uv is not None:
             fov_poly = np.round(fov_uv).astype(np.int32).reshape(-1, 1, 2)
-            cv2.polylines(rgb_view, [fov_poly], True, (200, 185, 65), 1, cv2.LINE_AA)
+            if highlight_projection_area:
+                mask_in = np.zeros((cam_h, cam_w), dtype=np.uint8)
+                cv2.fillPoly(mask_in, [fov_poly], 255)
+                outside = mask_in == 0
+                if np.any(outside):
+                    dimmed = (rgb_view.astype(np.float32) * 0.68).astype(np.uint8)
+                    rgb_view[outside] = dimmed[outside]
+                cv2.polylines(rgb_view, [fov_poly], True, (220, 205, 70), 2, cv2.LINE_AA)
+                p_b0 = (int(round(fov_uv[0, 0])), int(round(fov_uv[0, 1])))
+                p_b1 = (int(round(fov_uv[1, 0])), int(round(fov_uv[1, 1])))
+                cv2.line(rgb_view, p_b0, p_b1, (40, 175, 255), 3, cv2.LINE_AA)
+
+                cv2.putText(
+                    rgb_view,
+                    "CAMARA RGB (72 deg)",
+                    (12, 56),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42,
+                    (180, 198, 215),
+                    1,
+                    cv2.LINE_AA,
+                )
+                top_x = int(np.clip(min(fov_uv[2, 0], fov_uv[3, 0]) + 6, 12, cam_w - 250))
+                top_y = int(np.clip(min(fov_uv[2, 1], fov_uv[3, 1]) + 16, 62, cam_h - 40))
+                cv2.putText(
+                    rgb_view,
+                    "AREA PROYECTABLE OLED (44.5 deg)",
+                    (top_x, top_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42,
+                    (15, 18, 22),
+                    3,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    rgb_view,
+                    "AREA PROYECTABLE OLED (44.5 deg)",
+                    (top_x, top_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42,
+                    (235, 220, 95),
+                    1,
+                    cv2.LINE_AA,
+                )
+                bot_x = int(np.clip(0.5 * (p_b0[0] + p_b1[0]) - 64, 12, cam_w - 150))
+                bot_y = int(np.clip(0.5 * (p_b0[1] + p_b1[1]) + 15, 78, cam_h - 8))
+                cv2.putText(
+                    rgb_view,
+                    "LIMITE INF. OLED",
+                    (bot_x, bot_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.40,
+                    (15, 18, 22),
+                    3,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    rgb_view,
+                    "LIMITE INF. OLED",
+                    (bot_x, bot_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.40,
+                    (70, 195, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+            else:
+                cv2.polylines(rgb_view, [fov_poly], True, (200, 185, 65), 1, cv2.LINE_AA)
+
+        first_active_id: Optional[int] = None
+        if highlight_projection_area:
+            act_vis = [
+                l
+                for l in status.lines_snapshot
+                if (not l.is_retiring) and l.in_glasses_fov and status.state_code != "ACTIVE_GAZE_HIDDEN" and l.opacity > 0.05
+            ]
+            if act_vis:
+                first_active_id = min(act_vis, key=lambda l: l.dist_along_track_m).line_id
 
         for line in status.lines_snapshot:
             if status.state_code != "ACTIVE_GAZE_HIDDEN" and line.opacity <= 0.02:
@@ -678,13 +758,18 @@ def compose_preview_dashboard(
             if line.local_opacity >= 0.25:
                 ctr = np.mean(uv, axis=0)
                 if 0 <= ctr[0] < cam_w and 0 <= ctr[1] < cam_h:
+                    lbl = (
+                        f"1a:{line.dist_along_track_m:.2f}m"
+                        if (first_active_id is not None and line.line_id == first_active_id)
+                        else f"#{line.line_id}"
+                    )
                     cv2.putText(
                         rgb_view,
-                        f"#{line.line_id}",
+                        lbl,
                         (int(ctr[0]) - 10, int(ctr[1]) - 5),
                         cv2.FONT_HERSHEY_SIMPLEX,
-                        0.36,
-                        (240, 255, 240) if line.in_glasses_fov else (180, 240, 255),
+                        0.38 if (first_active_id is not None and line.line_id == first_active_id) else 0.36,
+                        (255, 245, 160) if (first_active_id is not None and line.line_id == first_active_id) else ((240, 255, 240) if line.in_glasses_fov else (180, 240, 255)),
                         1,
                         cv2.LINE_AA,
                     )
@@ -789,6 +874,29 @@ def compose_preview_dashboard(
         pts_tr = [world_to_bev(float(p[0]), float(p[1])) for p in core.trail_xy]
         cv2.polylines(bev, [np.asarray(pts_tr, dtype=np.int32)], False, (120, 170, 210), 1, cv2.LINE_AA)
 
+    if highlight_projection_area and pose_ok and pose_pos is not None and pose_quat is not None and status.z_floor_m is not None:
+        K_bev, _ = core.calib.rgb_camera.intrinsics_for_size(cam_w, cam_h)
+        t_gr_b = core.calib.rgb_extrinsic.translation_m
+        r_gr_b = core.calib.rgb_extrinsic.rotation_matrix()
+        rgb_fp = project_rgb_floor_footprint_world(
+            pose_pos, pose_quat, float(status.z_floor_m), t_gr_b, r_gr_b, K_bev, cam_w, cam_h, max_dist_m=5.5
+        )
+        if rgb_fp is not None:
+            rgb_bev_poly = np.asarray([world_to_bev(float(p[0]), float(p[1])) for p in rgb_fp], dtype=np.int32).reshape(-1, 1, 2)
+            cv2.polylines(bev, [rgb_bev_poly], True, (110, 130, 155), 1, cv2.LINE_AA)
+
+        disp_fp = project_display_floor_footprint_world(
+            pose_pos, pose_quat, float(status.z_floor_m), core.calib.display_optics, max_dist_m=5.5
+        )
+        if disp_fp is not None:
+            disp_pts = [world_to_bev(float(p[0]), float(p[1])) for p in disp_fp]
+            disp_bev_poly = np.asarray(disp_pts, dtype=np.int32).reshape(-1, 1, 2)
+            bev_ov = bev.copy()
+            cv2.fillPoly(bev_ov, [disp_bev_poly], (70, 75, 42))
+            cv2.addWeighted(bev_ov, 0.25, bev, 0.75, 0.0, dst=bev)
+            cv2.polylines(bev, [disp_bev_poly], True, (210, 195, 70), 1, cv2.LINE_AA)
+            cv2.line(bev, disp_pts[0], disp_pts[1], (40, 175, 255), 2, cv2.LINE_AA)
+
     for ln in status.lines_snapshot:
         if ln.local_opacity <= 0.02:
             continue
@@ -821,7 +929,12 @@ def compose_preview_dashboard(
         cv2.arrowedLine(bev, (cx_bev, cy_bev), world_to_bev(ux + 0.85 * math.cos(mv_rad), uy + 0.85 * math.sin(mv_rad)), (40, 225, 255), 2, cv2.LINE_AA, tipLength=0.25)
 
     cv2.rectangle(bev, (0, 0), (bev_w, 24), (16, 18, 22), -1)
-    cv2.putText(bev, "BEV (0.5m) | Cian=Cabeza  Amarillo=Mov  Blanco=Pista", (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (215, 225, 235), 1, cv2.LINE_AA)
+    bev_title = (
+        "BEV | Gris=RGB(72d) Oro=OLED(44.5d) Ambar=Lim.Inf"
+        if highlight_projection_area
+        else "BEV (0.5m) | Cian=Cabeza  Amarillo=Mov  Blanco=Pista"
+    )
+    cv2.putText(bev, bev_title, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (215, 225, 235), 1, cv2.LINE_AA)
     cv2.rectangle(bev, (0, 0), (bev_w - 1, bev_h - 1), (55, 62, 72), 1)
     canvas[y_cam0 : y_cam0 + bev_h, bx : bx + bev_w] = bev
 
@@ -829,6 +942,20 @@ def compose_preview_dashboard(
     ty = y_cam0 + bev_h + 22
     h_cur = f"{status.current_height_above_floor_m:.2f}m" if status.current_height_above_floor_m is not None else "N/A"
     sync_str = f"{sync_ms_val:.1f}ms" if sync_ms_val is not None else "N/A"
+    if highlight_projection_area or status.near_proximity_enabled:
+        d1_str = f"{status.first_visible_dist_m:.2f}m" if status.first_visible_dist_m is not None else "N/A"
+        lim_str = f"{status.oled_near_bound_m:+.2f}m" if status.oled_near_bound_m is not None else "N/A"
+        wm_str = f"{status.wasted_near_m:.2f}m" if status.wasted_near_m is not None else "N/A"
+        wp_str = f"{status.wasted_near_oled_pct:.0f}%" if status.wasted_near_oled_pct is not None else "N/A"
+        line6 = (
+            f"1aRef={d1_str} | LimOLED={lim_str} | Desap={wm_str} ({wp_str}) | Prox={'ON' if status.near_proximity_enabled else 'OFF'}",
+            (235, 225, 130),
+        )
+    else:
+        line6 = (
+            f"Optica: pitch_off={core.calib.display_optics.pitch_offset_deg:+.1f} deg | hfov={core.calib.display_optics.hfov_deg:.1f} deg",
+            (215, 225, 235),
+        )
     tele = [
         (f"Motivo: {status.visibility_reason}", badge_col),
         (f"6DoF={'OK' if status.pose_status == 0 else 'LOST'} gen={status.recenter_gen} | dist={status.total_distance_m:.2f}m | v_comp={status.v_comp_mps:.2f}m/s", (225, 230, 235)),
@@ -840,7 +967,7 @@ def compose_preview_dashboard(
             else f"Gafas={status.glasses_visible_lines}/{status.world_lines} | SoloAbajo={'ON' if status.gaze_gate_enabled else 'OFF'} | Opac={status.gaze_opacity:.2f}",
             (225, 230, 235),
         ),
-        (f"Optica: pitch_off={core.calib.display_optics.pitch_offset_deg:+.1f} deg | hfov={core.calib.display_optics.hfov_deg:.1f} deg", (215, 225, 235)),
+        line6,
     ]
     for idx, (txt, col) in enumerate(tele):
         cv2.putText(canvas, txt[:62], (bx, ty + idx * 23), cv2.FONT_HERSHEY_SIMPLEX, 0.39, col, 1, cv2.LINE_AA)
