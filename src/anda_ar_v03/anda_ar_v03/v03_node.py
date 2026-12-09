@@ -658,6 +658,20 @@ class AndaV03Node(Node):
 
         if should_stop_audio and self._metronome is not None:
             audio_rec_info = self._metronome.stop_audio_recording()
+            if (
+                (audio_rec_info is None or int(audio_rec_info.get("audio_start_mono_ns", 0)) <= 0)
+                and rec_root is not None
+                and (rec_root / "audio_meta.json").is_file()
+            ):
+                try:
+                    am = json.loads((rec_root / "audio_meta.json").read_text(encoding="utf-8"))
+                    if int(am.get("audio_start_mono_ns", 0)) > 0:
+                        merged = dict(audio_rec_info or {})
+                        merged["audio_start_mono_ns"] = int(am["audio_start_mono_ns"])
+                        merged.setdefault("wav_path", str(rec_root / "metronome_audio.wav"))
+                        audio_rec_info = merged
+                except Exception:
+                    pass
             if audio_rec_info is not None and rec_root is not None:
                 try:
                     (rec_root / "audio_meta.json").write_text(
@@ -1436,9 +1450,17 @@ class AndaV03Node(Node):
         self._render_evt.set()
         if self._render_thread is not None and self._render_thread.is_alive():
             self._render_thread.join(timeout=2.0)
-        self._stop_recording()
+        try:
+            self._stop_recording()
+        except KeyboardInterrupt:
+            pass
         for th in list(self._video_finalizers):
-            th.join(timeout=30.0)
+            for _ in range(3):
+                try:
+                    th.join(timeout=30.0)
+                    break
+                except KeyboardInterrupt:
+                    continue
         if self._metronome is not None:
             self._metronome.close()
         if self._rgb_thread is not None and self._rgb_thread.is_alive():

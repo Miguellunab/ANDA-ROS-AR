@@ -854,7 +854,10 @@ OSStatus hal_render_callback(
     const int64_t cb_ns = uptime_now_ns();
     int64_t host_ns = cb_ns;
     if (inTimeStamp && (inTimeStamp->mFlags & kAudioTimeStampHostTimeValid)) {
-        host_ns = host_time_to_ns(inTimeStamp->mHostTime);
+        int64_t cand_ns = host_time_to_ns(inTimeStamp->mHostTime);
+        if (std::llabs(cand_ns - cb_ns) <= 250000000LL) {
+            host_ns = cand_ns;
+        }
     }
 
     float* ch0 = static_cast<float*>(ioData->mBuffers[0].mData);
@@ -974,11 +977,22 @@ void print_devices_json(const std::vector<AudioDeviceInfo>& devs, AudioDeviceID 
     std::cout << oss.str() << '\n' << std::flush;
 }
 
+bool set_default_output_device_id(AudioDeviceID dev_id) {
+    AudioObjectPropertyAddress addr{
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 sz = sizeof(dev_id);
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &addr, 0, nullptr, sz, &dev_id) == noErr;
+}
+
 bool try_start_hal_device(
     const AudioDeviceInfo& dev,
     MetronomeEngine& engine,
     double click_freq_hz,
     double click_ms,
+    bool follow_default_output,
     AudioUnit* out_au,
     OSStatus* out_err,
     std::string* out_stage
@@ -989,7 +1003,7 @@ bool try_start_hal_device(
 
     AudioComponentDescription desc{};
     desc.componentType = kAudioUnitType_Output;
-    desc.componentSubType = kAudioUnitSubType_HALOutput;
+    desc.componentSubType = follow_default_output ? kAudioUnitSubType_DefaultOutput : kAudioUnitSubType_HALOutput;
     desc.componentManufacturer = kAudioUnitManufacturer_Apple;
     AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
     AudioUnit au = nullptr;
@@ -1000,20 +1014,22 @@ bool try_start_hal_device(
         return false;
     }
 
-    UInt32 enable_io = 1;
-    UInt32 disable_io = 0;
-    AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable_io, sizeof(enable_io));
-    AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disable_io, sizeof(disable_io));
+    if (!follow_default_output) {
+        UInt32 enable_io = 1;
+        UInt32 disable_io = 0;
+        AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable_io, sizeof(enable_io));
+        AudioUnitSetProperty(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disable_io, sizeof(disable_io));
 
-    AudioDeviceID target_id = dev.id;
-    st = AudioUnitSetProperty(
-        au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &target_id, sizeof(target_id)
-    );
-    if (st != noErr) {
-        AudioComponentInstanceDispose(au);
-        *out_err = st;
-        if (out_stage) *out_stage = "CurrentDevice";
-        return false;
+        AudioDeviceID target_id = dev.id;
+        st = AudioUnitSetProperty(
+            au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &target_id, sizeof(target_id)
+        );
+        if (st != noErr) {
+            AudioComponentInstanceDispose(au);
+            *out_err = st;
+            if (out_stage) *out_stage = "CurrentDevice";
+            return false;
+        }
     }
 
     AudioStreamBasicDescription dev_fmt{};
@@ -1041,7 +1057,7 @@ bool try_start_hal_device(
     }
 
     engine.sample_rate = dev_sr;
-    engine.output_latency_frames = get_device_output_latency_frames(target_id);
+    engine.output_latency_frames = get_device_output_latency_frames(dev.id);
     engine.build_click(click_freq_hz, click_ms);
 
     AURenderCallbackStruct cb{};
@@ -1082,6 +1098,7 @@ int main(int argc, char** argv) {
     ensure_timebase();
 
     bool list_devices = false;
+    bool set_default_viture = false;
     std::string device_policy = "auto";
     std::string prefer_match = "viture,luma";
     double init_bpm = 100.0;
@@ -1102,6 +1119,8 @@ int main(int argc, char** argv) {
         };
         if (arg == "--list-devices") {
             list_devices = true;
+        } else if (arg == "--set-default-viture") {
+            set_default_viture = true;
         } else if (arg == "--device") {
             device_policy = need_val("--device");
         } else if (arg == "--prefer-match") {
@@ -1144,6 +1163,36 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (set_default_viture) {
+        const AudioDeviceInfo* vdev = nullptr;
+        for (const auto& d : devices) {
+            if (d.matches_viture) {
+                vdev = &d;
+                break;
+            }
+        }
+        bool changed = false;
+        bool ok = false;
+        if (vdev) {
+            if (vdev->id == default_id) {
+                ok = true;
+            } else {
+                ok = set_default_output_device_id(vdev->id);
+                changed = ok;
+            }
+        }
+        std::ostringstream oss;
+        oss << "{\"viture_found\":" << (vdev ? "true" : "false")
+            << ",\"changed\":" << (changed ? "true" : "false")
+            << ",\"ok\":" << (ok ? "true" : "false")
+            << ",\"previous_device_id\":" << default_id
+            << ",\"device_id\":" << (vdev ? static_cast<int64_t>(vdev->id) : -1)
+            << ",\"device_name\":\"" << json_escape(vdev ? vdev->name : "") << "\""
+            << "}";
+        std::cout << oss.str() << '\n' << std::flush;
+        return 0;
+    }
+
     MetronomeEngine engine;
     engine.target_bpm.store(std::clamp(init_bpm, 30.0, 240.0), std::memory_order_relaxed);
     engine.target_volume.store(std::clamp(init_vol, 0.0, 1.0), std::memory_order_relaxed);
@@ -1170,7 +1219,8 @@ int main(int argc, char** argv) {
             OSStatus err = noErr;
             std::string stage;
             const AudioDeviceInfo* active_dev = selected;
-            if (!try_start_hal_device(*selected, engine, click_freq_hz, click_ms, &au, &err, &stage)) {
+            const bool follow_def = selected->is_default_output;
+            if (!try_start_hal_device(*selected, engine, click_freq_hz, click_ms, follow_def, &au, &err, &stage)) {
                 OSStatus primary_err = err;
                 std::cerr << "HAL start failed for device '" << selected->name << "' (id=" << selected->id
                           << ") at " << stage << " status=" << primary_err << "\n";
@@ -1181,7 +1231,7 @@ int main(int argc, char** argv) {
                         break;
                     }
                 }
-                if (fallback_dev && try_start_hal_device(*fallback_dev, engine, click_freq_hz, click_ms, &au, &err, &stage)) {
+                if (fallback_dev && try_start_hal_device(*fallback_dev, engine, click_freq_hz, click_ms, true, &au, &err, &stage)) {
                     viture_start_error = static_cast<int64_t>(primary_err);
                     active_dev = fallback_dev;
                     sel_reason = selected->matches_viture
