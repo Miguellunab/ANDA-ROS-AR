@@ -143,6 +143,20 @@ class SpatialDevConfig:
     gaze_anticipate_hold_s: float = 0.65
     gaze_anticipate_max_omega_rads: float = 0.35
     gaze_anticipate_cooldown_s: float = 0.85
+    gaze_anticipate_pause_min_s: float = 0.45
+    gaze_anticipate_cone_deg: float = 12.0
+    gaze_anticipate_max_gyr_rms: float = 0.45
+    gaze_anticipate_use_short_omega: bool = False
+    gaze_anticipate_require_down_gaze: bool = False
+    gaze_anticipate_soft_decay_rate: float = 0.0
+    progressive_transition: bool = False
+    line_fade_in_s: float = 0.35
+    line_spawn_stagger_s: float = 0.05
+    retire_fade_near_s: float = 0.95
+    retire_fade_far_s: float = 0.55
+    retire_fade_overlap_s: float = 0.42
+    retire_overlap_dist_m: float = 0.22
+    retire_max_lines: int = 16
     glasses_clean_mode: bool = False
 
 
@@ -241,6 +255,20 @@ class AndaCalibrationConfig:
                 "gaze_anticipate_hold_s": self.spatial_dev.gaze_anticipate_hold_s,
                 "gaze_anticipate_max_omega_rads": self.spatial_dev.gaze_anticipate_max_omega_rads,
                 "gaze_anticipate_cooldown_s": self.spatial_dev.gaze_anticipate_cooldown_s,
+                "gaze_anticipate_pause_min_s": self.spatial_dev.gaze_anticipate_pause_min_s,
+                "gaze_anticipate_cone_deg": self.spatial_dev.gaze_anticipate_cone_deg,
+                "gaze_anticipate_max_gyr_rms": self.spatial_dev.gaze_anticipate_max_gyr_rms,
+                "gaze_anticipate_use_short_omega": self.spatial_dev.gaze_anticipate_use_short_omega,
+                "gaze_anticipate_require_down_gaze": self.spatial_dev.gaze_anticipate_require_down_gaze,
+                "gaze_anticipate_soft_decay_rate": self.spatial_dev.gaze_anticipate_soft_decay_rate,
+                "progressive_transition": self.spatial_dev.progressive_transition,
+                "line_fade_in_s": self.spatial_dev.line_fade_in_s,
+                "line_spawn_stagger_s": self.spatial_dev.line_spawn_stagger_s,
+                "retire_fade_near_s": self.spatial_dev.retire_fade_near_s,
+                "retire_fade_far_s": self.spatial_dev.retire_fade_far_s,
+                "retire_fade_overlap_s": self.spatial_dev.retire_fade_overlap_s,
+                "retire_overlap_dist_m": self.spatial_dev.retire_overlap_dist_m,
+                "retire_max_lines": self.spatial_dev.retire_max_lines,
                 "glasses_clean_mode": self.spatial_dev.glasses_clean_mode,
             },
         }
@@ -345,6 +373,20 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         gaze_anticipate_hold_s=float(sdev_raw.get("gaze_anticipate_hold_s", 0.65)),
         gaze_anticipate_max_omega_rads=float(sdev_raw.get("gaze_anticipate_max_omega_rads", 0.35)),
         gaze_anticipate_cooldown_s=float(sdev_raw.get("gaze_anticipate_cooldown_s", 0.85)),
+        gaze_anticipate_pause_min_s=float(sdev_raw.get("gaze_anticipate_pause_min_s", 0.45)),
+        gaze_anticipate_cone_deg=float(sdev_raw.get("gaze_anticipate_cone_deg", 12.0)),
+        gaze_anticipate_max_gyr_rms=float(sdev_raw.get("gaze_anticipate_max_gyr_rms", 0.45)),
+        gaze_anticipate_use_short_omega=bool(sdev_raw.get("gaze_anticipate_use_short_omega", False)),
+        gaze_anticipate_require_down_gaze=bool(sdev_raw.get("gaze_anticipate_require_down_gaze", False)),
+        gaze_anticipate_soft_decay_rate=float(sdev_raw.get("gaze_anticipate_soft_decay_rate", 0.0)),
+        progressive_transition=bool(sdev_raw.get("progressive_transition", False)),
+        line_fade_in_s=float(sdev_raw.get("line_fade_in_s", 0.35)),
+        line_spawn_stagger_s=float(sdev_raw.get("line_spawn_stagger_s", 0.05)),
+        retire_fade_near_s=float(sdev_raw.get("retire_fade_near_s", 0.95)),
+        retire_fade_far_s=float(sdev_raw.get("retire_fade_far_s", 0.55)),
+        retire_fade_overlap_s=float(sdev_raw.get("retire_fade_overlap_s", 0.42)),
+        retire_overlap_dist_m=float(sdev_raw.get("retire_overlap_dist_m", 0.22)),
+        retire_max_lines=int(sdev_raw.get("retire_max_lines", 16)),
         glasses_clean_mode=bool(sdev_raw.get("glasses_clean_mode", False)),
     )
 
