@@ -3,9 +3,12 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
+
+from scripts import anda_recorder
 
 from research.stereo_calibration_lab.acquisition import Acquisition, BoardTracker, Sample, descriptor, settings
 from research.stereo_calibration_lab.boards import board
@@ -15,6 +18,21 @@ from research.stereo_calibration_lab.results import calibrate_attempt
 
 
 class AcquisitionTests(unittest.TestCase):
+    def test_luma_usb_hub_and_real_process_detection(self):
+        glasses = {"idVendor": 0x35CA, "idProduct": 0x1104, "USB Product Name": "VITURE Luma Ultra XR GLASSES"}
+        microphone = {"idVendor": 0x35CA, "idProduct": 0x1102, "USB Product Name": "VITURE Microphone"}
+        hub = {"IORegistryEntryChildren": [{"IORegistryEntryChildren": [glasses, microphone]}]}
+        self.assertEqual(list(anda_recorder.usb_devices([hub])), [glasses["USB Product Name"]])
+        with patch.object(anda_recorder.subprocess, "run") as ps:
+            ps.return_value.stdout = "/usr/bin/python3 /ros/bin/ros2 launch anda_ar_v03 live.launch.py"
+            processes = list(anda_recorder.camera_processes([
+                "17947 R /opt/pixi/bin/pixi",
+                "18012 Z /ros/bin/ros2",
+                "400 S /usr/bin/python3",
+                "500 S /Volumes/HumanDev/ANDA 2/AndaAR",
+            ]))
+        self.assertEqual(processes, [("400", "ros2"), ("500", "AndaAR")])
+
     def test_quiet_sharp_image_and_duplicate_rejection(self):
         pattern = board(25)
         image = cv.copyMakeBorder(pattern.generateImage((300, 420)), 30, 30, 50, 50,

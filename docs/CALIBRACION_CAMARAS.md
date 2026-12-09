@@ -10,7 +10,7 @@ Si abriste el repositorio desde un ZIP o clon nuevo, usa `./scripts/anda-calibra
 
 ## Adquisición
 
-1. Libera las gafas de cualquier otra aplicación o proceso ANDA. Conecta **una sola** Luma Ultra por USB con un cable de datos. Apoya las gafas y utiliza un tablero rígido, plano y bien iluminado.
+1. Libera las gafas de cualquier otra aplicación o proceso ANDA. Conecta **una sola** Luma Ultra por USB con un cable de datos y comprueba que el encabezado muestre **USB · Luma Ultra detectada**. Apoya las gafas y utiliza un tablero rígido, plano y bien iluminado.
 2. Escribe la etiqueta física de la unidad, como `Luma-01` o `Luma-02`. Selecciona el patrón y escribe la longitud real de la barra de 100 mm. El ajuste del patrón escala las dimensiones de cuadro y marcador. El predeterminado es Carta/A4, 5 × 7, cuadros de 25 mm, marcadores de 17,5 mm y `DICT_4X4_50`. La alternativa es A3, con cuadros de 40 mm y marcadores de 28 mm.
 3. Pulsa **Abrir cámaras**. Las tres vistas superponen las esquinas detectadas. Mueve e inclina el tablero, varía su distancia y llévalo a los bordes. Cuando una pose aporte información nueva, la app la guardará tras detectar que quedó quieta y enfocada. La cuadrícula de cada cámara muestra las celdas con esquinas en las poses de ajuste. Sigue la indicación bajo las vistas.
 4. Alterna poses que llenen la cobertura de una sola cámara con poses donde el tablero se vea en varias. Cada par tiene su propio contador. L0 y R0 deben pertenecer al mismo callback. Las vistas RGB se admiten para un par cuando la recepción al host difiere como máximo 100 ms y el tablero está estable en ambas cámaras. Ese criterio se aplica a poses estáticas y usa tiempos de recepción.
