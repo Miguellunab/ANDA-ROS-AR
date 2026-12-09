@@ -91,6 +91,7 @@ class MotionEstimate:
     effective_hz: float = 0.0
     biquad_fs_hz: float = 60.0
     rate_mode: str = "legacy_60hz"
+    estimated_cadence_spm: Optional[float] = None
 
 
 def _normalize_rate_mode(mode: str) -> str:
@@ -128,6 +129,8 @@ class RealtimeMotionFilter:
         self._pose_hist: Deque[Tuple[float, np.ndarray, float]] = deque()
         self._az_hist: Deque[Tuple[float, float]] = deque()
         self._jerk_hist: Deque[Tuple[float, float]] = deque()
+        self._cadence_az_buf: Deque[Tuple[float, float]] = deque()
+        self._step_peak_times: Deque[float] = deque()
 
         self._last_raw_yaw: Optional[float] = None
         self._unwrapped_yaw: float = 0.0
@@ -152,6 +155,8 @@ class RealtimeMotionFilter:
         self._pose_hist.clear()
         self._az_hist.clear()
         self._jerk_hist.clear()
+        self._cadence_az_buf.clear()
+        self._step_peak_times.clear()
         self._last_raw_yaw = None
         self._unwrapped_yaw = 0.0
         self._last_tick_s = None
@@ -239,6 +244,8 @@ class RealtimeMotionFilter:
         if self._last_tick_s is not None and (t_now < self._last_tick_s or (t_now - self._last_tick_s) > 1.2):
             self._pose_hist.clear()
             self._az_hist.clear()
+            self._cadence_az_buf.clear()
+            self._step_peak_times.clear()
             self._biquad.reset()
             self._last_raw_yaw = None
             self._unwrapped_yaw = 0.0
@@ -330,6 +337,7 @@ class RealtimeMotionFilter:
         az_rms = 0.0
         gyr_rms = 0.0
         jerk_metric = 0.0
+        az_f_cur: Optional[float] = None
 
         if imu_active:
             assert self._last_acc_imu is not None
@@ -337,6 +345,7 @@ class RealtimeMotionFilter:
             acc_body = R_IMU_TO_GLASSES_BODY @ self._last_acc_imu
             az_world = float((r_wg @ acc_body)[2] - self.gravity_mps2)
             az_f = self._biquad.step(az_world, dt_tick)
+            az_f_cur = az_f
             self._az_hist.append((t_now, az_f))
             while len(self._az_hist) > 1 and (t_now - self._az_hist[0][0]) > 0.50:
                 self._az_hist.popleft()
@@ -396,6 +405,38 @@ class RealtimeMotionFilter:
             self._pause_since_s = None
             pause_duration_s = 0.0
 
+        estimated_cadence_spm: Optional[float] = None
+        if imu_active and az_f_cur is not None:
+            self._cadence_az_buf.append((t_now, az_f_cur))
+            while len(self._cadence_az_buf) > 1 and (t_now - self._cadence_az_buf[0][0]) > 3.5:
+                self._cadence_az_buf.popleft()
+            if is_walking and len(self._cadence_az_buf) >= 3:
+                t_prev, v_prev = self._cadence_az_buf[-3]
+                t_mid, v_mid = self._cadence_az_buf[-2]
+                t_nxt, v_nxt = self._cadence_az_buf[-1]
+                del t_prev, t_nxt
+                if v_mid >= 0.20 and v_mid >= v_prev and v_mid > v_nxt:
+                    if not self._step_peak_times or (t_mid - self._step_peak_times[-1]) >= 0.30:
+                        if self._step_peak_times and (t_mid - self._step_peak_times[-1]) > 1.35:
+                            self._step_peak_times.clear()
+                        self._step_peak_times.append(t_mid)
+            while self._step_peak_times and (t_now - self._step_peak_times[0]) > 4.0:
+                self._step_peak_times.popleft()
+            if is_handling or (is_paused and pause_duration_s > 1.0):
+                self._step_peak_times.clear()
+            if is_walking and len(self._step_peak_times) >= 4:
+                peaks = list(self._step_peak_times)
+                intervals = [
+                    peaks[k] - peaks[k - 1]
+                    for k in range(1, len(peaks))
+                    if 0.33 <= (peaks[k] - peaks[k - 1]) <= 1.20
+                ]
+                if len(intervals) >= 3:
+                    estimated_cadence_spm = round(60.0 / float(np.median(intervals)), 1)
+        elif not imu_active:
+            self._cadence_az_buf.clear()
+            self._step_peak_times.clear()
+
         return MotionEstimate(
             state=state,
             is_walking=is_walking,
@@ -413,4 +454,5 @@ class RealtimeMotionFilter:
             effective_hz=float(effective_hz),
             biquad_fs_hz=float(self._biquad.fs),
             rate_mode=self.rate_mode,
+            estimated_cadence_spm=estimated_cadence_spm,
         )

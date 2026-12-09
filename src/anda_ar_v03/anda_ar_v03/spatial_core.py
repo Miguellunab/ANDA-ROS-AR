@@ -523,6 +523,7 @@ class SpatialStatus:
     effective_motion_hz: float = 0.0
     motion_biquad_fs_hz: float = 60.0
     motion_filter_rate_mode: str = "legacy_60hz"
+    estimated_cadence_spm: Optional[float] = None
 
 
 class SpatialFloorCore:
@@ -1531,4 +1532,5 @@ class SpatialFloorCore:
             effective_motion_hz=float(motion.effective_hz),
             motion_biquad_fs_hz=float(motion.biquad_fs_hz),
             motion_filter_rate_mode=motion.rate_mode,
+            estimated_cadence_spm=motion.estimated_cadence_spm,
         )
