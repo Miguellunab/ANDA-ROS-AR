@@ -342,7 +342,7 @@ class MultisensorSession:
             rgb = latest(STREAM_RGB)
         frames = {}
         if stereo is not None:
-            planes = self.decode_stereo(stereo["sequence"])
+            planes = self.decode_stereo(stereo["sequence"], cameras=cameras)
             for name in ("left0", "right0"):
                 if planes[name] is not None:
                     frames[name] = (planes[name], dict(stereo))
@@ -388,7 +388,7 @@ class MultisensorSession:
             )
         return out
 
-    def decode_stereo(self, sequence: int) -> Dict[str, Optional[np.ndarray]]:
+    def decode_stereo(self, sequence: int, *, cameras=None) -> Dict[str, Optional[np.ndarray]]:
         row = self._conn.execute(
             "SELECT width, height, mask, payload FROM events WHERE stream=? AND sequence=?",
             (STREAM_STEREO, int(sequence)),
@@ -401,10 +401,10 @@ class MultisensorSession:
         out: Dict[str, Optional[np.ndarray]] = {}
         offset = 0
         for bit, name in enumerate(names):
+            out[name] = None
             if mask & (1 << bit):
-                plane = np.frombuffer(blob[offset : offset + plane_size], dtype=np.uint8).reshape(h, w).copy()
-                out[name] = plane
+                if cameras is None or name in cameras:
+                    plane = np.frombuffer(blob, dtype=np.uint8, count=plane_size, offset=offset).reshape(h, w)
+                    out[name] = plane.copy() if cameras is None else plane
                 offset += plane_size
-            else:
-                out[name] = None
         return out

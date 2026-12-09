@@ -18,7 +18,8 @@ TARGETS = (MIN_TRAIN, MIN_HELD_OUT, MIN_HELD_OUT)
 COLUMNS, ROWS = 4, 3
 HOLD_NS, MAX_GAP_NS, PAIR_GAP_NS = 420_000_000, 270_000_000, 100_000_000
 FOCUS_MIN = 28.0
-MODE_CAMERAS = {"rgb": ("rgb",), "stereo": ("left0", "right0"), "rig": CAMERAS}
+MODE_CAMERAS = {"rgb": ("rgb",), "left0": ("left0",), "right0": ("right0",),
+                "stereo": ("left0", "right0"), "rig": CAMERAS}
 GROUPS = (*CAMERAS, *PAIRS)
 
 
