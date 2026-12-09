@@ -16,7 +16,7 @@ NAMES = {"rgb": "RGB", "left0": "L0", "right0": "R0"}
 PARTITIONS = ("train", "tune", "test")
 TARGETS = (MIN_TRAIN, MIN_HELD_OUT, MIN_HELD_OUT)
 COLUMNS, ROWS = 4, 3
-HOLD_NS, MAX_GAP_NS, PAIR_GAP_NS = 420_000_000, 270_000_000, 100_000_000
+HOLD_NS, MAX_GAP_NS, PAIR_GAP_NS = 420_000_000, 450_000_000, 100_000_000
 FOCUS_MIN = 28.0
 MODE_CAMERAS = {
     "rgb": ("rgb",),
@@ -631,9 +631,9 @@ class Acquisition(BoardTracker):
                     )
                     if (
                         grown.sum() > masks[cam].sum()
-                        or (min(spans[cam]) < 0.55 and min(new_span) > min(spans[cam]))
-                        or (spreads[cam][2] < 0.22 and new_spread[2] > spreads[cam][2])
-                        or (min(spreads[cam][4:]) < 0.085 and min(new_spread[4:]) > min(spreads[cam][4:]))
+                        or (min(spans[cam]) < 0.32 and min(new_span) > min(spans[cam]))
+                        or (spreads[cam][2] < 0.18 and new_spread[2] > spreads[cam][2])
+                        or (min(spreads[cam][4:]) < 0.065 and min(new_spread[4:]) > min(spreads[cam][4:]))
                     ):
                         improves_stereo = True
                         break
@@ -733,20 +733,20 @@ class Acquisition(BoardTracker):
                 continue
             prior_mask = prior_coverage.get(name)
             if prior_mask is not None and mode in ("stereo", "stereo_rgb"):
-                # Prior intrinsics already validated; evaluate stereo overlap diversity for readiness.
+                # Prior intrinsics already validated; evaluate real divergent stereo overlap (~55% FOV).
                 smask = stereo_masks[name]
                 sspan = stereo_spans[name]
                 sspread = stereo_spreads[name]
                 progress.extend([
-                    min(1.0, smask.sum() / 6.0),
-                    min(1.0, min(sspan) / 0.55),
-                    min(1.0, sspread[2] / 0.22),
-                    min(1.0, min(sspread[4:]) / 0.085),
+                    min(1.0, smask.sum() / 4.0),
+                    min(1.0, min(sspan) / 0.32),
+                    min(1.0, sspread[2] / 0.18),
+                    min(1.0, min(sspread[4:]) / 0.065),
                 ])
                 combined = smask | np.asarray(prior_mask, dtype=bool)
                 if not data and smask.sum() == 0:
                     tips[name] = "Centra el tablero visible en ambas cámaras"
-                elif smask.sum() < 6 or min(sspan) < 0.55:
+                elif smask.sum() < 4 or min(sspan) < 0.32:
                     stereo_pts = [
                         np.asarray(r["views"][name]["xy"]) / r["views"][name]["size"]
                         for r in self.captures
@@ -761,9 +761,9 @@ class Acquisition(BoardTracker):
                         tips[name] = f"Lleva el par hacia el borde {edge}"
                     else:
                         tips[name] = "Centra el tablero visible en ambas cámaras"
-                elif sspread[2] < 0.22:
+                elif sspread[2] < 0.18:
                     tips[name] = "Varía la distancia al tablero (acerca y aleja)"
-                elif min(sspread[4:]) < 0.085:
+                elif min(sspread[4:]) < 0.065:
                     tips[name] = "Inclina el tablero hacia los lados y arriba/abajo"
                 elif combined.sum() < 12:
                     tips[name] = "Opcional: refuerza bordes sin cobertura previa"
