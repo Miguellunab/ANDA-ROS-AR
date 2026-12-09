@@ -29,3 +29,5 @@ recordings/
 /.v025-lab/
 /.v026-lab/
 /.v027-lab/
+.anda_unoq.env
+.runtime/
