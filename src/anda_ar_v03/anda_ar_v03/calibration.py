@@ -293,6 +293,11 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         return AndaCalibrationConfig(source_path=str(p))
 
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return calibration_from_dict(raw, source_path=str(p))
+
+
+def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None) -> AndaCalibrationConfig:
+    """Construye AndaCalibrationConfig a partir de un diccionario deserializado."""
 
     rgb_raw = raw.get("rgb_camera") or {}
     k_list = rgb_raw.get("camera_matrix") or []
@@ -411,7 +416,7 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         display_optics=disp,
         gait=gait,
         spatial_dev=sdev,
-        source_path=str(p),
+        source_path=source_path,
     )
 
 

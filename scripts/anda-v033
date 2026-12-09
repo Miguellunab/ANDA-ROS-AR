@@ -64,6 +64,7 @@ Comandos:
   build           Compila binario nativo macOS y ROS 2 en Cache/v033-runtime (sin tocar otros entornos)
   test            Ejecuta pruebas unitarias de V0.3.3, Proximidad, Transicion Progresiva y V0.3.2
   verify          Ejecuta verificacion causal ligera sobre P01_B01..B04 (sin videos ni barridos)
+  export-video    Reconstruye en MP4 una sesion grabada (por defecto la mas reciente, o --all)
   package-zip     Genera /Volumes/HumanDev/ANDA/Releases/ANDA-V033-Preview.zip limpio desde git
 
 Opciones de run / record:
@@ -80,6 +81,7 @@ Opciones de run / record:
   --spacing M              Separacion inicial en metros (ej. 0.42)
   --eye-height M           Compensacion perceptual en metros (conserva 2.15 m si se omite)
   --record [dir]           Graba poses, eventos, estados, incidencias y RGB en dir o carpeta automatica
+  --no-auto-export         No exporta automaticamente a MP4 al cerrar una grabacion
   --no-viewer              Ejecuta sin ventana OpenCV en el Mac
   --windowed               Ventana de prueba en lugar de pantalla completa en gafas
   --allow-builtin          Permite abrir ventana nativa en Mac si no hay gafas conectadas
@@ -211,6 +213,7 @@ cmd_run_or_record() {
   local save_debug=""
   local eye_height="-1.0"
   local brightness="1"
+  local auto_export=1
   local ar_extra=()
 
   if [[ "$mode" == "record" ]]; then
@@ -288,6 +291,10 @@ cmd_run_or_record() {
         record_dir="${2:?--out requiere una ruta}"
         shift 2
         ;;
+      --no-auto-export)
+        auto_export=0
+        shift
+        ;;
       --save-debug)
         save_debug="${2:?--save-debug requiere una ruta}"
         shift 2
@@ -347,10 +354,14 @@ cmd_run_or_record() {
     launch_args="${launch_args} save_debug_path:='${save_debug}'"
   fi
 
+  local session_manifest="$PID_DIR/recorded_sessions_$$.txt"
+  rm -f "$session_manifest"
+
   echo "Iniciando ROS 2 Jazzy (ANDA V0.3.3 Preview, perfil ECO)..."
   (
     cd "$PIXI_WS"
     export PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}"
+    export ANDA_SESSION_MANIFEST="$session_manifest"
     exec "$PIXI_BIN" run --frozen bash -c "source '$ANDA_V030_WS/install/setup.bash' && ros2 launch anda_ar_v03 anda_v030.launch.py ${launch_args}"
   ) >"$ros_log" 2>&1 &
   ROS_BG_PID=$!
@@ -413,6 +424,34 @@ cmd_run_or_record() {
     echo "Sesion guardada en: $record_dir"
   fi
   echo "Log ROS 2: $ros_log"
+
+  if [[ "$auto_export" -eq 1 ]]; then
+    local export_targets=()
+    if [[ -f "$session_manifest" ]]; then
+      local sline
+      while IFS= read -r sline; do
+        [[ -z "$sline" ]] && continue
+        local dup=0
+        local ex
+        for ex in "${export_targets[@]+"${export_targets[@]}"}"; do
+          if [[ "$ex" == "$sline" ]]; then
+            dup=1
+            break
+          fi
+        done
+        [[ "$dup" -eq 0 ]] && export_targets+=("$sline")
+      done < "$session_manifest"
+    fi
+    if [[ "${#export_targets[@]}" -eq 0 && -n "$record_dir" && -f "$record_dir/frames.jsonl" && -f "$record_dir/states.jsonl" ]]; then
+      export_targets+=("$record_dir")
+    fi
+    local starget
+    for starget in "${export_targets[@]+"${export_targets[@]}"}"; do
+      echo "Exportando video MP4 post-sesion de $starget..."
+      PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" "$PY311" -m anda_ar_v03.export_session_video "$starget" || echo "Aviso: fallo exportacion MP4 para $starget" >&2
+    done
+  fi
+  rm -f "$session_manifest"
   return "$ar_rc"
 }
 
@@ -450,11 +489,16 @@ case "$SUBCMD" in
     shift
     PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m anda_ar_v03.verify_v033_preview "$@"
     ;;
+  export-video)
+    shift
+    PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m anda_ar_v03.export_session_video --recordings-root "$ANDA_RECORDINGS_DIR" "$@"
+    ;;
   test)
     shift
     PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m pytest -v \
       -o "cache_dir=$ANDA_V033_RUNTIME/pytest_cache" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v033_export_video.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_near_proximity_lab.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v032_preview.py" \
