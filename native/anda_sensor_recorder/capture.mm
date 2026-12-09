@@ -313,7 +313,7 @@ static void anchor(Store& store, const std::string& prefix) {
 
 static void record(Store& store, const char* cache, double duration, double predictMs,
                    bool viewer, bool liveDb, const std::string& mode) {
-    const bool rgbEnabled = mode != "stereo";
+    const bool rgbEnabled = mode == "rgb" || mode == "rig";
     const bool carinaEnabled = mode != "rgb";
     const bool telemetry = mode == "rig";
     stereoPlanes = mode == "left0" ? 1 : mode == "right0" ? 2 : 15;
