@@ -326,8 +326,6 @@ class MetronomeController:
                     self._sample_rate = float(ev.get("sample_rate", 48000.0))
                     self._output_latency_ms = float(ev.get("output_latency_ms", 0.0))
                 self._ready_evt.set()
-        self._rec_start_evt.set()
-        self._rec_stop_evt.set()
             elif kind == "beat":
                 with self._lock:
                     self._beat_count += 1
