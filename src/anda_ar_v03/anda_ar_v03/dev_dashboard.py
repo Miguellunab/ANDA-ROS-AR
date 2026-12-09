@@ -563,8 +563,8 @@ def compose_preview_dashboard(
     """Compone panel interactivo 1280x680 para ANDA V0.3.2 Preview en la pantalla del Mac."""
     cam_w, cam_h = 768, 432
     panel_w, panel_h = 1280, 680
-    canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
-    canvas[:] = (16, 18, 22)
+    canvas = np.empty((panel_h, panel_w, 3), dtype=np.uint8)
+    cv2.rectangle(canvas, (0, 0), (panel_w, panel_h), (16, 18, 22), -1)
 
     # Franja superior
     cv2.rectangle(canvas, (0, 0), (panel_w, 34), (24, 34, 46), -1)
@@ -633,10 +633,9 @@ def compose_preview_dashboard(
             if highlight_projection_area:
                 mask_in = np.zeros((cam_h, cam_w), dtype=np.uint8)
                 cv2.fillPoly(mask_in, [fov_poly], 255)
-                outside = mask_in == 0
-                if np.any(outside):
-                    dimmed = (rgb_view.astype(np.float32) * 0.68).astype(np.uint8)
-                    rgb_view[outside] = dimmed[outside]
+                dimmed = cv2.convertScaleAbs(rgb_view, alpha=0.68)
+                cv2.copyTo(rgb_view, mask_in, dimmed)
+                rgb_view = dimmed
                 cv2.polylines(rgb_view, [fov_poly], True, (220, 205, 70), 2, cv2.LINE_AA)
                 p_b0 = (int(round(fov_uv[0, 0])), int(round(fov_uv[0, 1])))
                 p_b1 = (int(round(fov_uv[1, 0])), int(round(fov_uv[1, 1])))
@@ -1115,8 +1114,8 @@ def compose_v033_dashboard(
         highlight_projection_area=highlight_projection_area,
     )
     panel_w, panel_h = 1280, 760
-    canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
-    canvas[:] = (16, 18, 22)
+    canvas = np.empty((panel_h, panel_w, 3), dtype=np.uint8)
+    cv2.rectangle(canvas, (0, 522), (panel_w, panel_h), (16, 18, 22), -1)
     # Copiar sección superior (cabecera, cámara RGB, BEV y telemetría) hasta y=522
     canvas[:522, :] = base[:522, :]
 

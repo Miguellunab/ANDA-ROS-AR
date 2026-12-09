@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -29,6 +31,7 @@ from anda_ar_v03.dev_dashboard import (
     compose_v033_dashboard,
 )
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+from anda_ar_v03.live_video import AsyncVideoRecorder, RenderSnapshot
 from anda_ar_v03.session_io import SessionRecorder
 from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
 
@@ -178,6 +181,15 @@ class AndaV03Node(Node):
 
         self._stop_evt = threading.Event()
         self._frame_evt = threading.Event()
+        self._render_evt = threading.Event()
+        self._video_lock = threading.Lock()
+        self._video: Optional[AsyncVideoRecorder] = None
+        self._video_dir: Optional[Path] = None
+        self._video_finalizers: list = []
+        self._render_thread: Optional[threading.Thread] = None
+        self._rgb_rx_count = 0
+        self._render_count = 0
+        self._plan_count = 0
         self._pending_bgr: Optional[np.ndarray] = None
         self._pending_cap_ns: int = 0
         self._pending_seq: int = 0
@@ -223,6 +235,9 @@ class AndaV03Node(Node):
         self._banner_sent = False
         self.poll_timer = self.create_timer(0.015, self._poll_udp)
         self.plan_timer = self.create_timer(plan_period, self._tick_plan)
+        if self.engine_mode == "spatial_dev":
+            self._render_thread = threading.Thread(target=self._render_loop, name="anda-render", daemon=True)
+            self._render_thread.start()
 
         if self.engine_mode == "spatial_dev":
             assert self.spatial_core is not None
@@ -261,7 +276,138 @@ class AndaV03Node(Node):
                 {"param_rev": self._param_rev, "calibration": self.calib.to_dict()},
             )
             self.get_logger().info(f"Recording session -> {out}")
+            with self._video_lock:
+                self._video_dir = out
+                self._video = None
             return out
+
+    def _video_detach(self) -> None:
+        """Cierra el MP4 en un hilo aparte (el algoritmo no espera a ffmpeg)."""
+        with self._video_lock:
+            vid = self._video
+            vdir = self._video_dir
+            self._video = None
+            self._video_dir = None
+        if vid is None:
+            return
+        th = threading.Thread(target=self._finalize_video, args=(vid, vdir), name="anda-video-finalize")
+        th.start()
+        self._video_finalizers.append(th)
+
+    def _finalize_video(self, vid: AsyncVideoRecorder, vdir: Optional[Path]) -> None:
+        stats = vid.close()
+        self.get_logger().info(
+            f"Video MP4 listo: {stats['video']} | {stats['frames_written']} fotogramas, "
+            f"{stats['effective_fps']} fps efectivos, {stats['frames_dropped']} descartados, enc={stats['encoder']}"
+        )
+        if vdir is not None:
+            try:
+                (vdir / "video_stats.json").write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+
+    def _render_loop(self) -> None:
+        """Compone el visor fuera del tick del algoritmo: publica al visor Mac y alimenta el MP4."""
+        last_perf_tp = time.monotonic()
+        perf_prev = (0, 0, 0)
+        last_rec_rgb_ns = -1
+        while not self._stop_evt.is_set():
+            self._render_evt.wait(timeout=0.12)
+            self._render_evt.clear()
+            if self._stop_evt.is_set():
+                break
+            if self.spatial_core is None:
+                continue
+            now_s = time.monotonic()
+            need_debug = self.debug_pub.get_subscription_count() > 0
+            need_save = bool(self.save_debug_path) and (now_s - self._last_save_tp) >= 0.8
+            with self._video_lock:
+                rec_wanted = self._video_dir is not None
+            if not (need_debug or need_save or rec_wanted):
+                continue
+
+            with self._lock:
+                st_src = self._last_status_sp
+                if st_src is None:
+                    continue
+                st_loc = dataclasses.replace(
+                    st_src, lines_snapshot=[copy.copy(ln) for ln in st_src.lines_snapshot]
+                )
+                snap = RenderSnapshot(self.spatial_core, st_loc.recenter_gen)
+            is_rec = rec_wanted
+            toast = self._save_toast if now_s <= self._save_toast_until else ""
+            try:
+                if self.ui_mode == "v033":
+                    dash = compose_v033_dashboard(
+                        snap,
+                        st_loc,
+                        recording=is_rec,
+                        selected_param=self._selected_param,
+                        save_toast=toast,
+                        highlight_projection_area=self._highlight_proj,
+                        incident_count=self._incident_seq,
+                    )
+                elif self.preview_ui:
+                    dash = compose_preview_dashboard(
+                        snap, st_loc, recording=is_rec, selected_param=self._selected_param, save_toast=toast
+                    )
+                else:
+                    dash = compose_spatial_dashboard(snap, st_loc, recording=is_rec)
+            except Exception as exc:  # no debe tumbar el hilo de render
+                self.get_logger().warn(f"render error: {exc}")
+                continue
+            self._render_count += 1
+
+            # 1) MP4 asincrono: solo fotogramas RGB nuevos reales (sin duplicados artificiales)
+            if rec_wanted and snap.latest_rgb_mono_ns > 0 and snap.latest_rgb_mono_ns != last_rec_rgb_ns:
+                last_rec_rgb_ns = snap.latest_rgb_mono_ns
+                with self._video_lock:
+                    if self._video_dir is not None and self._video is None:
+                        vid = AsyncVideoRecorder(
+                            self._video_dir / f"{self._video_dir.name}.mp4", dash.shape[1], dash.shape[0]
+                        )
+                        if vid.start():
+                            self._video = vid
+                            self.get_logger().info(f"Grabando MP4 ({vid.encoder}) -> {vid.out_path}")
+                        else:
+                            self._video_dir = None
+                            self.get_logger().warn("No se pudo iniciar ffmpeg: sin MP4 en vivo (use export-video)")
+                    cur_vid = self._video
+                if cur_vid is not None:
+                    cur_vid.submit(dash)
+
+            # 2) Visor Mac / depuracion
+            if need_debug or need_save:
+                ok, enc = cv2.imencode(".jpg", dash, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                if ok:
+                    jpg_bytes = enc.tobytes()
+                    if need_debug:
+                        msg = CompressedImage()
+                        msg.header.stamp = self.get_clock().now().to_msg()
+                        msg.header.frame_id = "anda_dev_dashboard"
+                        msg.format = "jpeg"
+                        msg.data = jpg_bytes
+                        self.debug_pub.publish(msg)
+                    if need_save:
+                        try:
+                            p = Path(self.save_debug_path)
+                            p.parent.mkdir(parents=True, exist_ok=True)
+                            tmp = p.with_name(p.name + ".tmp")
+                            tmp.write_bytes(jpg_bytes)
+                            tmp.replace(p)
+                            self._last_save_tp = now_s
+                        except OSError:
+                            pass
+
+            if (now_s - last_perf_tp) >= 5.0:
+                dt = now_s - last_perf_tp
+                cur = (self._rgb_rx_count, self._render_count, self._plan_count)
+                self.get_logger().info(
+                    f"[perf] rgb={(cur[0] - perf_prev[0]) / dt:.1f}Hz render={(cur[1] - perf_prev[1]) / dt:.1f}Hz "
+                    f"plan={(cur[2] - perf_prev[2]) / dt:.1f}Hz"
+                )
+                perf_prev = cur
+                last_perf_tp = now_s
 
     def _stop_recording(self) -> None:
         with self._recorder_lock:
@@ -270,8 +416,10 @@ class AndaV03Node(Node):
             rec_root = self._recorder.root
             counts = self._recorder.close()
             self.get_logger().info(f"Recording stopped ({counts['poses']} poses, {counts['frames']} frames)")
+            self._video_detach()
             manifest = os.environ.get("ANDA_SESSION_MANIFEST", "").strip()
-            if manifest and int(counts.get("frames", 0)) > 0 and int(counts.get("states", 0)) > 0:
+            mp4_path = rec_root / f"{rec_root.name}.mp4"
+            if manifest and not mp4_path.is_file() and int(counts.get("frames", 0)) > 0 and int(counts.get("states", 0)) > 0:
                 try:
                     mp = Path(manifest)
                     mp.parent.mkdir(parents=True, exist_ok=True)
@@ -500,6 +648,8 @@ class AndaV03Node(Node):
         elif cmd == "quit":
             self._send_native_cmd({"cmd": "quit"})
             self._record_event("QUIT_CMD")
+            return
+        self._render_evt.set()
 
     def _rgb_tcp_loop(self) -> None:
         while not self._stop_evt.is_set():
@@ -535,19 +685,24 @@ class AndaV03Node(Node):
                     if jpeg_bytes is None:
                         break
 
-                    with self._recorder_lock:
-                        if self._recorder is not None:
-                            self._recorder.write_frame(jpeg_bytes, cap_mono_ns, sdk_ts_ns, seq, w, h)
+                    with self._video_lock:
+                        live_mp4 = (self.ui_mode == "v033") and (self._video_dir is not None)
+                    if not live_mp4:
+                        with self._recorder_lock:
+                            if self._recorder is not None:
+                                self._recorder.write_frame(jpeg_bytes, cap_mono_ns, sdk_ts_ns, seq, w, h)
 
-                    comp = CompressedImage()
-                    comp.header.stamp = self.get_clock().now().to_msg()
-                    comp.header.frame_id = "anda_rgb_optical"
-                    comp.format = "jpeg"
-                    comp.data = jpeg_bytes
-                    self.rgb_comp_pub.publish(comp)
+                    comp_subs = self.rgb_comp_pub.get_subscription_count()
+                    if comp_subs > 0:
+                        comp = CompressedImage()
+                        comp.header.stamp = self.get_clock().now().to_msg()
+                        comp.header.frame_id = "anda_rgb_optical"
+                        comp.format = "jpeg"
+                        comp.data = jpeg_bytes
+                        self.rgb_comp_pub.publish(comp)
 
                     arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-                    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                    bgr = cv2.imdecode(arr, cv2.IMREAD_REDUCED_COLOR_2)
                     if bgr is None:
                         continue
 
@@ -566,6 +721,8 @@ class AndaV03Node(Node):
                             self._pending_seq = int(seq)
                     if self.engine is not None:
                         self._frame_evt.set()
+                    self._rgb_rx_count += 1
+                    self._render_evt.set()
             except OSError:
                 if not self._stop_evt.is_set():
                     time.sleep(0.4)
@@ -706,6 +863,7 @@ class AndaV03Node(Node):
             except OSError:
                 pass
             self._publish_spatial_markers_and_status(st_sp)
+            self._plan_count += 1
 
             with self._recorder_lock:
                 if self._recorder is not None:
@@ -777,55 +935,6 @@ class AndaV03Node(Node):
                             ],
                         }
                     )
-
-            need_debug = self.debug_pub.get_subscription_count() > 0
-            need_save = bool(self.save_debug_path) and (now_s - self._last_save_tp) >= 0.8
-            if (need_debug and (now_s - self._last_debug_tp) >= 0.06) or need_save:
-                with self._recorder_lock:
-                    is_rec = self._recorder is not None
-                toast = self._save_toast if now_s <= self._save_toast_until else ""
-                with self._lock:
-                    if self.ui_mode == "v033":
-                        dash = compose_v033_dashboard(
-                            self.spatial_core,
-                            st_sp,
-                            recording=is_rec,
-                            selected_param=self._selected_param,
-                            save_toast=toast,
-                            highlight_projection_area=self._highlight_proj,
-                            incident_count=self._incident_seq,
-                        )
-                    elif self.preview_ui:
-                        dash = compose_preview_dashboard(
-                            self.spatial_core,
-                            st_sp,
-                            recording=is_rec,
-                            selected_param=self._selected_param,
-                            save_toast=toast,
-                        )
-                    else:
-                        dash = compose_spatial_dashboard(self.spatial_core, st_sp, recording=is_rec)
-                ok, enc = cv2.imencode(".jpg", dash, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-                if ok:
-                    jpg_bytes = enc.tobytes()
-                    if need_debug:
-                        msg = CompressedImage()
-                        msg.header.stamp = self.get_clock().now().to_msg()
-                        msg.header.frame_id = "anda_dev_dashboard"
-                        msg.format = "jpeg"
-                        msg.data = jpg_bytes
-                        self.debug_pub.publish(msg)
-                        self._last_debug_tp = now_s
-                    if need_save:
-                        try:
-                            p = Path(self.save_debug_path)
-                            p.parent.mkdir(parents=True, exist_ok=True)
-                            tmp = p.with_name(p.name + ".tmp")
-                            tmp.write_bytes(jpg_bytes)
-                            tmp.replace(p)
-                            self._last_save_tp = now_s
-                        except OSError:
-                            pass
 
             if (now_s - self._last_log_tp) >= 4.0:
                 self._last_log_tp = now_s
@@ -1003,7 +1112,12 @@ class AndaV03Node(Node):
     def destroy_node(self) -> None:
         self._stop_evt.set()
         self._frame_evt.set()
+        self._render_evt.set()
+        if self._render_thread is not None and self._render_thread.is_alive():
+            self._render_thread.join(timeout=2.0)
         self._stop_recording()
+        for th in list(self._video_finalizers):
+            th.join(timeout=30.0)
         if self._rgb_thread is not None and self._rgb_thread.is_alive():
             self._rgb_thread.join(timeout=1.5)
         if self._perc_thread is not None and self._perc_thread.is_alive():

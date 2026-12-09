@@ -43,6 +43,7 @@ class DevViewerNode(Node):
 
         self._lock = threading.Lock()
         self._latest_bgr: Optional[np.ndarray] = None
+        self._new_img: bool = True
         self._last_rx_s: float = 0.0
         self._ui_initialized: bool = False
         self._quit_requested: bool = False
@@ -64,6 +65,7 @@ class DevViewerNode(Node):
         with self._lock:
             self._latest_bgr = img
             self._last_rx_s = time.monotonic()
+            self._new_img = True
 
     def send_ctrl(self, payload: dict) -> None:
         m = String()
@@ -91,6 +93,8 @@ class DevViewerNode(Node):
             return False
         with self._lock:
             img = None if self._latest_bgr is None else self._latest_bgr
+            fresh = self._new_img
+            self._new_img = False
         if img is None:
             h_init = 760 if self.ui_mode == "v033" else (680 if self.preview_ui else 540)
             w_init = 1280 if self.preview_ui else 1240
@@ -110,7 +114,8 @@ class DevViewerNode(Node):
                 cv2.setMouseCallback(self.win_name, self._on_mouse)
             self._ui_initialized = True
 
-        cv2.imshow(self.win_name, img)
+        if fresh or not self._ui_initialized:
+            cv2.imshow(self.win_name, img)
         try:
             if cv2.getWindowProperty(self.win_name, cv2.WND_PROP_VISIBLE) < 1:
                 self.send_ctrl({"cmd": "quit"})
@@ -118,7 +123,7 @@ class DevViewerNode(Node):
         except cv2.error:
             pass
 
-        key_raw = cv2.waitKey(15)
+        key_raw = cv2.waitKey(1 if fresh else 4)
         if key_raw == -1:
             return True
         key = key_raw & 0xFF
@@ -187,14 +192,27 @@ class DevViewerNode(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = DevViewerNode()
+    spin_stop = threading.Event()
+
+    def _spin() -> None:
+        # Recepcion de fotogramas en hilo propio: la UI no limita la tasa de llegada
+        while rclpy.ok() and not spin_stop.is_set():
+            try:
+                rclpy.spin_once(node, timeout_sec=0.01)
+            except Exception:
+                break
+
+    spin_thread = threading.Thread(target=_spin, name="viewer-spin", daemon=True)
+    spin_thread.start()
     try:
         while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.02)
             if not node.poll_ui():
                 break
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        spin_stop.set()
+        spin_thread.join(timeout=1.0)
         cv2.destroyAllWindows()
         node.destroy_node()
         if rclpy.ok():

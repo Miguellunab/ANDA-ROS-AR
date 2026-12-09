@@ -214,6 +214,7 @@ cmd_run_or_record() {
   local eye_height="-1.0"
   local brightness="1"
   local auto_export=1
+  local rgb_fps="60"
   local ar_extra=()
 
   if [[ "$mode" == "record" ]]; then
@@ -308,7 +309,11 @@ cmd_run_or_record() {
         brightness="${2:?--brightness requiere valor}"
         shift 2
         ;;
-      --duration|--hz|--pose-hz|--hfov|--predict-ms|--rgb-fps)
+      --rgb-fps)
+        rgb_fps="${2:?falta valor para --rgb-fps}"
+        shift 2
+        ;;
+      --duration|--hz|--pose-hz|--hfov|--predict-ms)
         ar_extra+=("$1" "${2:?falta valor para $1}")
         shift 2
         ;;
@@ -376,8 +381,14 @@ cmd_run_or_record() {
     AR_BG_PID=""
     if [[ -n "${ROS_BG_PID:-}" ]] && kill -0 "$ROS_BG_PID" 2>/dev/null; then
       stop_pid_tree "$ROS_BG_PID" "INT"
-      sleep 0.6
-      stop_pid_tree "$ROS_BG_PID" "TERM"
+      local _w
+      for _w in $(seq 1 20); do
+        kill -0 "$ROS_BG_PID" 2>/dev/null || break
+        sleep 0.2
+      done
+      if kill -0 "$ROS_BG_PID" 2>/dev/null; then
+        stop_pid_tree "$ROS_BG_PID" "TERM"
+      fi
       wait "$ROS_BG_PID" 2>/dev/null || true
     fi
     ROS_BG_PID=""
@@ -408,9 +419,9 @@ cmd_run_or_record() {
     read -r -a calib_flags <<< "$flag_str"
   fi
 
-  echo "Lanzando AndaAR_v030 en gafas VITURE (60 Hz, perfil ECO, solo lineas verdes)..."
+  echo "Lanzando AndaAR_v030 en gafas VITURE (60 Hz, perfil ECO, solo lineas verdes, rgb_fps=${rgb_fps})..."
   "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" \
-    --brightness "$brightness" --rgb-cam ${calib_flags[@]+"${calib_flags[@]}"} ${ar_extra[@]+"${ar_extra[@]}"} &
+    --brightness "$brightness" --rgb-cam --rgb-fps "$rgb_fps" ${calib_flags[@]+"${calib_flags[@]}"} ${ar_extra[@]+"${ar_extra[@]}"} &
   AR_BG_PID=$!
   write_pid_file "$ROS_BG_PID" "$AR_BG_PID"
 
@@ -447,8 +458,13 @@ cmd_run_or_record() {
     fi
     local starget
     for starget in "${export_targets[@]+"${export_targets[@]}"}"; do
-      echo "Exportando video MP4 post-sesion de $starget..."
-      PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" "$PY311" -m anda_ar_v03.export_session_video "$starget" || echo "Aviso: fallo exportacion MP4 para $starget" >&2
+      local live_mp4="$starget/$(basename "$starget").mp4"
+      if [[ -f "$live_mp4" ]]; then
+        echo "Video MP4 grabado en vivo listo: $live_mp4"
+      elif [[ -f "$starget/frames.jsonl" && -f "$starget/states.jsonl" ]]; then
+        echo "Exportando video MP4 post-sesion de $starget..."
+        PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" "$PY311" -m anda_ar_v03.export_session_video "$starget" || echo "Aviso: fallo exportacion MP4 para $starget" >&2
+      fi
     done
   fi
   rm -f "$session_manifest"
@@ -498,6 +514,7 @@ case "$SUBCMD" in
     PYTHONPATH="$V033_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m pytest -v \
       -o "cache_dir=$ANDA_V033_RUNTIME/pytest_cache" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v033_live_video.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_export_video.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_near_proximity_lab.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \
