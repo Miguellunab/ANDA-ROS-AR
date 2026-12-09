@@ -630,6 +630,10 @@ def compose_preview_dashboard(
             cv2.polylines(rgb_view, [fov_poly], True, (200, 185, 65), 1, cv2.LINE_AA)
 
         for line in status.lines_snapshot:
+            if status.state_code != "ACTIVE_GAZE_HIDDEN" and line.opacity <= 0.02:
+                continue
+            if line.local_opacity <= 0.02:
+                continue
             pts_w = line.corners_world()
             uv, front = project_world_points_to_rgb(
                 pts_w, pose_pos, pose_quat, t_gr, r_gr, K_view, D_view
@@ -638,22 +642,52 @@ def compose_preview_dashboard(
                 continue
             poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
             if line.in_glasses_fov and status.state_code != "ACTIVE_GAZE_HIDDEN":
-                cv2.fillPoly(rgb_view, [poly], (35, 230, 75))
-                cv2.polylines(rgb_view, [poly], True, (185, 255, 195), 1, cv2.LINE_AA)
+                alpha = float(np.clip(line.opacity, 0.0, 1.0))
+                if alpha >= 0.99:
+                    cv2.fillPoly(rgb_view, [poly], (35, 230, 75))
+                    cv2.polylines(rgb_view, [poly], True, (185, 255, 195), 1, cv2.LINE_AA)
+                else:
+                    x0 = max(0, int(np.min(poly[:, 0, 0])) - 2)
+                    y0 = max(0, int(np.min(poly[:, 0, 1])) - 2)
+                    x1 = min(cam_w, int(np.max(poly[:, 0, 0])) + 3)
+                    y1 = min(cam_h, int(np.max(poly[:, 0, 1])) + 3)
+                    if x1 > x0 and y1 > y0:
+                        patch = rgb_view[y0:y1, x0:x1].copy()
+                        poly_loc = poly.copy()
+                        poly_loc[:, 0, 0] -= x0
+                        poly_loc[:, 0, 1] -= y0
+                        cv2.fillPoly(patch, [poly_loc], (35, 230, 75))
+                        cv2.polylines(patch, [poly_loc], True, (185, 255, 195), 1, cv2.LINE_AA)
+                        cv2.addWeighted(patch, alpha, rgb_view[y0:y1, x0:x1], 1.0 - alpha, 0.0, dst=rgb_view[y0:y1, x0:x1])
             else:
-                cv2.polylines(rgb_view, [poly], True, (40, 200, 225), 2, cv2.LINE_AA)
-            ctr = np.mean(uv, axis=0)
-            if 0 <= ctr[0] < cam_w and 0 <= ctr[1] < cam_h:
-                cv2.putText(
-                    rgb_view,
-                    f"#{line.line_id}",
-                    (int(ctr[0]) - 10, int(ctr[1]) - 5),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.36,
-                    (240, 255, 240) if line.in_glasses_fov else (180, 240, 255),
-                    1,
-                    cv2.LINE_AA,
-                )
+                alpha_out = float(np.clip(line.local_opacity, 0.0, 1.0))
+                if alpha_out >= 0.99:
+                    cv2.polylines(rgb_view, [poly], True, (40, 200, 225), 2, cv2.LINE_AA)
+                else:
+                    x0 = max(0, int(np.min(poly[:, 0, 0])) - 3)
+                    y0 = max(0, int(np.min(poly[:, 0, 1])) - 3)
+                    x1 = min(cam_w, int(np.max(poly[:, 0, 0])) + 4)
+                    y1 = min(cam_h, int(np.max(poly[:, 0, 1])) + 4)
+                    if x1 > x0 and y1 > y0:
+                        patch = rgb_view[y0:y1, x0:x1].copy()
+                        poly_loc = poly.copy()
+                        poly_loc[:, 0, 0] -= x0
+                        poly_loc[:, 0, 1] -= y0
+                        cv2.polylines(patch, [poly_loc], True, (40, 200, 225), 2, cv2.LINE_AA)
+                        cv2.addWeighted(patch, alpha_out, rgb_view[y0:y1, x0:x1], 1.0 - alpha_out, 0.0, dst=rgb_view[y0:y1, x0:x1])
+            if line.local_opacity >= 0.25:
+                ctr = np.mean(uv, axis=0)
+                if 0 <= ctr[0] < cam_w and 0 <= ctr[1] < cam_h:
+                    cv2.putText(
+                        rgb_view,
+                        f"#{line.line_id}",
+                        (int(ctr[0]) - 10, int(ctr[1]) - 5),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.36,
+                        (240, 255, 240) if line.in_glasses_fov else (180, 240, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
 
     state_colors = {
         "ACTIVE_VISIBLE": (40, 220, 80),
@@ -756,10 +790,26 @@ def compose_preview_dashboard(
         cv2.polylines(bev, [np.asarray(pts_tr, dtype=np.int32)], False, (120, 170, 210), 1, cv2.LINE_AA)
 
     for ln in status.lines_snapshot:
+        if ln.local_opacity <= 0.02:
+            continue
         c_xy = ln.corners_xy()
         poly = np.asarray([world_to_bev(float(p[0]), float(p[1])) for p in c_xy], dtype=np.int32).reshape(-1, 1, 2)
         col = (40, 225, 80) if (ln.in_glasses_fov and status.state_code != "ACTIVE_GAZE_HIDDEN") else (40, 165, 195)
-        cv2.fillPoly(bev, [poly], col)
+        alpha_bev = float(np.clip(ln.local_opacity, 0.0, 1.0))
+        if alpha_bev >= 0.99:
+            cv2.fillPoly(bev, [poly], col)
+        else:
+            x0 = max(0, int(np.min(poly[:, 0, 0])) - 1)
+            y0 = max(0, int(np.min(poly[:, 0, 1])) - 1)
+            x1 = min(bev_w, int(np.max(poly[:, 0, 0])) + 2)
+            y1 = min(bev_h, int(np.max(poly[:, 0, 1])) + 2)
+            if x1 > x0 and y1 > y0:
+                patch = bev[y0:y1, x0:x1].copy()
+                poly_loc = poly.copy()
+                poly_loc[:, 0, 0] -= x0
+                poly_loc[:, 0, 1] -= y0
+                cv2.fillPoly(patch, [poly_loc], col)
+                cv2.addWeighted(patch, alpha_bev, bev[y0:y1, x0:x1], 1.0 - alpha_bev, 0.0, dst=bev[y0:y1, x0:x1])
 
     cv2.circle(bev, (cx_bev, cy_bev), 5, (255, 255, 255), -1)
     tr_rad = math.radians(status.track_heading_deg)
@@ -784,7 +834,12 @@ def compose_preview_dashboard(
         (f"6DoF={'OK' if status.pose_status == 0 else 'LOST'} gen={status.recenter_gen} | dist={status.total_distance_m:.2f}m | v_comp={status.v_comp_mps:.2f}m/s", (225, 230, 235)),
         (f"Altura H={status.eye_height_m:.2f}m (actual={h_cur}) | sync={sync_str} | az={status.az_rms:.2f}", (225, 230, 235)),
         (f"YPR={status.ypr_deg[0]:+.1f}/{status.ypr_deg[1]:+.1f}/{status.ypr_deg[2]:+.1f} | Cab-Pista={status.head_vs_track_deg:+.1f} deg", (225, 230, 235)),
-        (f"Gafas={status.glasses_visible_lines}/{status.world_lines} | SoloAbajo={'ON' if status.gaze_gate_enabled else 'OFF'} | Opac={status.gaze_opacity:.2f}", (225, 230, 235)),
+        (
+            f"Gafas={status.glasses_visible_lines}/{status.world_lines} Ret={status.retiring_lines} | SoloAbajo={'ON' if status.gaze_gate_enabled else 'OFF'} | Op={status.gaze_opacity:.2f}"
+            if status.progressive_transition
+            else f"Gafas={status.glasses_visible_lines}/{status.world_lines} | SoloAbajo={'ON' if status.gaze_gate_enabled else 'OFF'} | Opac={status.gaze_opacity:.2f}",
+            (225, 230, 235),
+        ),
         (f"Optica: pitch_off={core.calib.display_optics.pitch_offset_deg:+.1f} deg | hfov={core.calib.display_optics.hfov_deg:.1f} deg", (215, 225, 235)),
     ]
     for idx, (txt, col) in enumerate(tele):
