@@ -987,6 +987,34 @@ bool set_default_output_device_id(AudioDeviceID dev_id) {
     return AudioObjectSetPropertyData(kAudioObjectSystemObject, &addr, 0, nullptr, sz, &dev_id) == noErr;
 }
 
+void ensure_device_unmuted_and_full_volume(AudioDeviceID dev_id) {
+    for (UInt32 elem : {0u, 1u, 2u}) {
+        AudioObjectPropertyAddress mute_addr{
+            kAudioDevicePropertyMute,
+            kAudioDevicePropertyScopeOutput,
+            elem
+        };
+        Boolean settable = false;
+        if (AudioObjectHasProperty(dev_id, &mute_addr) &&
+            AudioObjectIsPropertySettable(dev_id, &mute_addr, &settable) == noErr && settable) {
+            UInt32 mute_val = 0;
+            AudioObjectSetPropertyData(dev_id, &mute_addr, 0, nullptr, sizeof(mute_val), &mute_val);
+        }
+
+        AudioObjectPropertyAddress vol_addr{
+            kAudioDevicePropertyVolumeScalar,
+            kAudioDevicePropertyScopeOutput,
+            elem
+        };
+        settable = false;
+        if (AudioObjectHasProperty(dev_id, &vol_addr) &&
+            AudioObjectIsPropertySettable(dev_id, &vol_addr, &settable) == noErr && settable) {
+            Float32 vol_val = 1.0f;
+            AudioObjectSetPropertyData(dev_id, &vol_addr, 0, nullptr, sizeof(vol_val), &vol_val);
+        }
+    }
+}
+
 bool try_start_hal_device(
     const AudioDeviceInfo& dev,
     MetronomeEngine& engine,
@@ -1180,6 +1208,7 @@ int main(int argc, char** argv) {
                 ok = set_default_output_device_id(vdev->id);
                 changed = ok;
             }
+            ensure_device_unmuted_and_full_volume(vdev->id);
         }
         std::ostringstream oss;
         oss << "{\"viture_found\":" << (vdev ? "true" : "false")

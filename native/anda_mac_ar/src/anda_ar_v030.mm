@@ -1549,7 +1549,18 @@ int main(int argc, const char* argv[]) {
         // ECO low-power profile & VIO auto-exposure
         xr_device_provider_set_brightness_level(handle, g_cfg.brightness);
         xr_device_provider_set_duty_cycle(handle, VITURE_DUTY_CYCLE_L);
-        xr_device_provider_set_volume_level(handle, 0);
+        {
+            int max_vol = 0;
+            if (xr_device_provider_get_value_max(handle, VITURE_VALUE_ID_VOLUME, &max_vol) == VITURE_GLASSES_SUCCESS && max_vol > 0) {
+                xr_device_provider_set_volume_level(handle, max_vol);
+            } else {
+                for (int cand : {15, 8, 7}) {
+                    if (xr_device_provider_set_volume_level(handle, cand) == VITURE_GLASSES_SUCCESS) {
+                        break;
+                    }
+                }
+            }
+        }
         xr_device_provider_set_film_mode(handle, 0.0f);
         xr_device_provider_set_auto_exposure_carina(handle);
 
