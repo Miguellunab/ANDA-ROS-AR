@@ -55,8 +55,9 @@ Haz clic directamente en `[-]` / `[+]` y botones del panel inferior, o usa el te
 
 ## 3. Registrar Sesiones, Marcar Incidencias y Guardar Configuraciones
 
-- **Iniciar / detener grabación:** **`V`** (guarda en `/Volumes/HumanDev/ANDA/ANDA-V033-Recordings/session_YYYYMMDD_HHMMSS/`).
-  - Reutiliza `SessionRecorder` guardando `poses.jsonl`, `frames.jsonl`, `rgb/`, `events.jsonl` (cambios de rumbo, mirada abajo/frente, calibraciones, snapshots de parámetros), `states.jsonl` (estados de movimiento, frecuencia efectiva, rumbo y referencias generadas) y `meta.json`.
+- **Iniciar / detener grabación:** **`V`** (o `record`, guarda en `/Volumes/HumanDev/ANDA/ANDA-V033-Recordings/session_YYYYMMDD_HHMMSS/`).
+  - Graba el MP4 del visor directamente en vivo y en paralelo con VideoToolbox (`h264_videotoolbox`, VFR a la tasa real de la cámara RGB hasta ~25–30 FPS sin duplicar fotogramas), dejando el MP4 listo al detener la grabación.
+  - Conserva `poses.jsonl`, `events.jsonl` (cambios de rumbo, mirada abajo/frente, calibraciones, snapshots de parámetros), `states.jsonl` (estados de movimiento, frecuencia efectiva, rumbo y referencias generadas) y `meta.json`.
 - **Marcar incidencia en vivo:** **`M`** o **`Espacio`** (o botón **`[M] Incid.`**).
   - Si no estabas grabando, inicia la grabación automáticamente y guarda un evento `USER_INCIDENT_MARK` con timestamp, pose, estado motor, estado espacial y parámetros activos.
 - **Guardar configuración en el perfil activo:** **`W`**.
@@ -64,11 +65,9 @@ Haz clic directamente en `[-]` / `[+]` y botones del panel inferior, o usa el te
 
 ---
 
-## 4. Exportar Sesiones a Vídeo MP4
+## 4. Exportar Sesiones Anteriores a Vídeo MP4
 
-Al cerrar una sesión grabada (`record`, tecla `V`, o marca `M`/`Espacio`), se genera automáticamente el MP4 dentro de su carpeta de sesión sin afectar el rendimiento en tiempo real (usa `--no-auto-export` si deseas omitirlo).
-
-Para exportar manualmente cualquier sesión ya grabada:
+Las grabaciones nuevas de V0.3.3 ya generan su MP4 directamente en tiempo real. Para sesiones anteriores que solo tengan fotogramas (`frames.jsonl` + `states.jsonl`), puedes reconstruirlas con:
 ```bash
 # Exportar la sesión más reciente
 /Volumes/HumanDev/ANDA/anda-v033 export-video
