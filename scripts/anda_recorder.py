@@ -13,6 +13,7 @@ import plistlib
 import re
 import shutil
 import select
+import shlex
 import signal
 import sqlite3
 import struct
@@ -408,19 +409,72 @@ def build(force=False, runtime=RUNTIME):
     return executable
 
 
-def check_live_device():
-    # USB enumeration and process listing do not open a camera or start the SDK.
+def usb_devices(nodes):
+    for node in nodes:
+        if node.get("idVendor") == 0x35CA:
+            name = node.get("USB Product Name") or node.get("IORegistryEntryName", "")
+            if node.get("idProduct") == 0x1104 or "luma ultra" in name.casefold():
+                yield name or "VITURE Luma Ultra"
+        yield from usb_devices(node.get("IORegistryEntryChildren", ()))
+
+
+def connected_lumas():
+    # A Luma Ultra and its USB camera usually sit behind the glasses' own USB hub.
     usb = plistlib.loads(subprocess.check_output(
         ["/usr/sbin/ioreg", "-a", "-r", "-c", "IOUSBHostDevice"], timeout=5))
-    if not any(device.get("idVendor") == 0x35CA for device in usb):
-        raise ValueError("No se detecta una VITURE por USB. Conecta una Luma Ultra con cable de datos.")
-    commands = subprocess.check_output(
-        ["/bin/ps", "-axo", "command="], text=True, timeout=5).splitlines()
-    consumers = re.compile(
-        r"(?:^|[/\s])(?:anda-sensor-recorder|AndaAR(?:_v\w+)?|anda_ar_v030|"
-        r"viture_\w+|rgb_ros|ros_bridge)(?=[.\s]|$)|ros2 launch anda_ar_v03", re.I)
-    if any(consumers.search(command) for command in commands):
-        raise ValueError("Hay un proceso de ANDA o VITURE activo. Libera las gafas antes de abrirlas.")
+    return list(usb_devices(usb))
+
+
+CAMERA_EXECUTABLE = re.compile(
+    r"(?:anda-sensor-recorder|AndaAR(?:_v\w+)?|anda_ar_v030|"
+    r"viture_\w+|rgb_ros|ros_bridge)(?:\.py)?", re.I)
+
+
+def camera_processes(process_rows):
+    """Match live executables and direct Python entry points, not shell command strings."""
+    for row in process_rows:
+        pid, state, command = row.strip().split(maxsplit=2)
+        if state.startswith("Z"):
+            continue
+        if CAMERA_EXECUTABLE.fullmatch(Path(command).name):
+            yield pid, Path(command).name
+        elif re.fullmatch(r"python(?:[0-9.]+)?", Path(command).name, re.I):
+            args = subprocess.run(["/bin/ps", "-ww", "-p", pid, "-o", "args="],
+                                  text=True, capture_output=True, timeout=5).stdout.strip()
+            if args.startswith(command+" "):
+                args = Path(command).name + args[len(command):]
+            try:
+                argv = shlex.split(args)
+            except ValueError:
+                continue
+            if not argv:
+                continue
+            arguments = [arg for arg in argv[1:] if arg not in ("-B", "-u", "-I", "-E", "-s", "-S")]
+            if not arguments:
+                continue
+            entry = Path(arguments[1] if arguments[0] == "-m" and len(arguments) > 1 else arguments[0]).name
+            if CAMERA_EXECUTABLE.fullmatch(entry) or (entry == "ros2" and
+                                                     arguments[1:3] == ["launch", "anda_ar_v03"]):
+                yield pid, entry
+
+
+def check_live_device():
+    devices = connected_lumas()
+    if not devices:
+        raise ValueError("No se detecta una Luma Ultra por USB. Comprueba el cable de datos.")
+    if len(devices) != 1:
+        raise ValueError("Conecta una sola Luma Ultra para calibrar.")
+    rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,stat=,comm="], text=True, timeout=5)
+    consumer = next(camera_processes(rows.splitlines()), None)
+    if consumer:
+        pid, name = consumer
+        raise ValueError(f"Las gafas están reservadas por {name} (PID {pid}). Libéralas antes de abrirlas.")
+    # Also catch SDK consumers outside the known ANDA entry points.
+    sdk_users = subprocess.run(["/usr/sbin/lsof", "-t", str(SDK / "aarch64/libglasses.dylib")],
+                               text=True, capture_output=True, timeout=5)
+    if sdk_users.stdout.strip():
+        pids = ", ".join(sdk_users.stdout.split())
+        raise ValueError(f"Otro proceso tiene cargado el SDK VITURE (PID {pids}). Libera las gafas antes de abrirlas.")
 
 
 def record_session(args):

@@ -14,6 +14,8 @@ from tkinter import filedialog, messagebox, ttk
 
 import cv2 as cv
 
+from scripts.anda_recorder import connected_lumas
+
 from .acquisition import Acquisition, BoardTracker, NAMES, settings
 from .boards import SQUARE_MM, board
 from .calibrate import CAMERAS, PAIRS
@@ -53,6 +55,7 @@ class CalibrationApp:
         self.frames = deque(maxlen=1)
         self.closing = False
         self.ready = False
+        self.usb_pending = False
         self.attempts = {}
         self.artifacts = {}
 
@@ -70,14 +73,16 @@ class CalibrationApp:
         header = ttk.Frame(window, padding=(20, 12))
         header.grid(row=0, column=0, sticky="ew")
         ttk.Label(header, text="Calibración de cámaras", style="Heading.TLabel").pack(side="left")
-        ttk.Label(header, text="ANDA  /  VITURE Luma Ultra", style="Muted.TLabel").pack(side="right")
+        self.usb_status = tk.StringVar(value="Reproducción offline" if replay else "Comprobando USB…")
+        ttk.Label(header, textvariable=self.usb_status, style="Muted.TLabel").pack(side="right")
 
         setup = ttk.Frame(window, padding=(20, 0, 20, 12))
         setup.grid(row=1, column=0, sticky="ew")
         self.unit = tk.StringVar()
         self.pattern = tk.StringVar(value=next(iter(PATTERNS)))
         self.bar = tk.StringVar(value="100.0")
-        self.unit_entry = self.field(setup, "Unidad física", ttk.Entry, textvariable=self.unit, width=18)
+        self.unit_entry = self.field(setup, "Unidad física", ttk.Combobox, textvariable=self.unit,
+                                     values=("Luma-01", "Luma-02"), width=17)
         self.pattern_box = self.field(setup, "Patrón 5 × 7", ttk.Combobox, textvariable=self.pattern,
                                       values=list(PATTERNS), state="readonly", width=20)
         self.bar_entry = self.field(setup, "Barra medida (mm)", ttk.Entry, textvariable=self.bar, width=12)
@@ -101,6 +106,26 @@ class CalibrationApp:
 
         if replay:
             self.window.after(100, self.start_replay)
+        else:
+            self.window.after(100, self.refresh_usb)
+
+    def refresh_usb(self):
+        if self.closing:
+            return
+        if not self.usb_pending:
+            self.usb_pending = True
+
+            def survey():
+                try:
+                    count = len(connected_lumas())
+                    status = {0: "USB · Sin Luma Ultra", 1: "USB · Luma Ultra detectada"}.get(
+                        count, "USB · Conecta una sola Luma Ultra")
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    status = "USB · No se pudo consultar macOS"
+                self.events.put(("usb_status", status))
+
+            threading.Thread(target=survey, name="anda-usb-survey", daemon=True).start()
+        self.window.after(2000, self.refresh_usb)
 
     @staticmethod
     def field(container, label, widget, **props):
@@ -315,7 +340,10 @@ class CalibrationApp:
                 self.camera_hint[name].set(statuses.get(name, "En espera"))
         while not self.events.empty():
             event, value = self.events.get()
-            if event == "source_done":
+            if event == "usb_status":
+                self.usb_pending = False
+                self.usb_status.set(value)
+            elif event == "source_done":
                 self.source_thread = None
                 self.clear_views()
                 if not self.status.get().startswith("Cámaras:"):
