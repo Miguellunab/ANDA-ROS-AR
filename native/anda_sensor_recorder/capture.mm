@@ -27,6 +27,7 @@ static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 
 static Store* recorder = nullptr;
 static volatile std::sig_atomic_t interrupted = 0;
+static int stereoPlanes = 15; // Assigned before starting the SDK callbacks.
 static std::optional<uint32_t> lastRgbSequence; // SDK documents a dedicated RGB callback thread.
 static uint64_t rgbGaps = 0, rgbSequenceRepeats = 0, rgbSequenceReversals = 0;
 
@@ -80,7 +81,7 @@ static void stereo(char* l0, char* r0, char* l1, char* r1, double stamp, int w, 
     std::array<Bytes, 4> planes;
     int mask = 0;
     for (size_t i = 0; i < inputs.size(); ++i) {
-        if (inputs[i]) {
+        if (inputs[i] && (stereoPlanes & (1 << i))) {
             planes[i] = {inputs[i], planeSize};
             mask |= 1 << i;
         }
@@ -315,6 +316,7 @@ static void record(Store& store, const char* cache, double duration, double pred
     const bool rgbEnabled = mode != "stereo";
     const bool carinaEnabled = mode != "rgb";
     const bool telemetry = mode == "rig";
+    stereoPlanes = mode == "left0" ? 1 : mode == "right0" ? 2 : 15;
     recorder = &store;
     [NSApplication sharedApplication];
     if (rgbEnabled) cameraPermission();
@@ -336,7 +338,7 @@ static void record(Store& store, const char* cache, double duration, double pred
         device.started = true;
         eco(store, device.handle);
     }
-    if (liveDb) {
+    if (liveDb && carinaEnabled) {
         std::array<uint8_t, 32> hash{};
         if (xr_device_provider_get_sn_hash(device.handle, hash.data()) == VITURE_GLASSES_SUCCESS &&
             std::any_of(hash.begin(), hash.end(), [](uint8_t value) { return value != 0; })) {
@@ -430,7 +432,7 @@ int main(int argc, char** argv) {
             const fs::path calibration(argv[5]);
             const std::string revision(argv[6]);
             const std::string mode = argc == 9 ? argv[8] : "rig";
-            if (mode != "rig" && mode != "rgb" && mode != "stereo")
+            if (mode != "rig" && mode != "rgb" && mode != "stereo" && mode != "left0" && mode != "right0")
                 throw std::runtime_error("Modo de captura inválido");
             if (!std::isfinite(duration) || duration <= 0 || !std::isfinite(predictMs) || predictMs <= 0)
                 throw std::runtime_error("Duración y predicción deben ser positivas y finitas");

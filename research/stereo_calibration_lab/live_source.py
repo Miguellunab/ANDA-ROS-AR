@@ -16,7 +16,7 @@ import time
 import cv2 as cv
 
 from research.multisensor_benchmark.loader import MultisensorSession
-from .acquisition import MODE_CAMERAS, write_json
+from .acquisition import MODE_CAMERAS, NAMES, write_json
 from .results import datetime_slug
 
 REPO = Path(__file__).resolve().parents[2]
@@ -85,6 +85,7 @@ def analyze_frames(vision, acquisition, source, paused, incoming, ready, done, o
 def show_frames(reader, acquisition, replay, stop, paused, publish, process=None, mode="rig"):
     cameras = MODE_CAMERAS[mode]
     after, display, statuses, annotations = {}, {}, {}, {}
+    stalled = set()
     started = last_frame = next_analysis = time.monotonic()
     last_seen = {name: deque() for name in cameras}
     if acquisition:
@@ -126,6 +127,7 @@ def show_frames(reader, acquisition, replay, stop, paused, publish, process=None
             if frames:
                 last_frame = now
                 for name, (image, frame) in frames.items():
+                    stalled.discard(name)
                     timestamps = last_seen[name]
                     timestamps.append(now)
                     while len(timestamps) > 1 and now-timestamps[0] > 2:
@@ -136,9 +138,9 @@ def show_frames(reader, acquisition, replay, stop, paused, publish, process=None
                     preview_width = min(640, w)
                     preview_height = round(h*preview_width/w)
                     preview = cv.resize(image, (preview_width, preview_height), interpolation=cv.INTER_LINEAR) if w > preview_width else image
-                    if preview.ndim == 2:
-                        preview = cv.cvtColor(preview, cv.COLOR_GRAY2BGR)
                     if view is not None and abs(frame["host_ns"]-stamp) <= 150_000_000:
+                        if preview.ndim == 2:
+                            preview = cv.cvtColor(preview, cv.COLOR_GRAY2BGR)
                         scale = (preview_width/w, preview_height/h)
                         for x, y in (view.xy+.5)*scale:
                             cv.circle(preview, (int(x), int(y)), 3, (83, 253, 151), -1, cv.LINE_AA)
@@ -146,9 +148,9 @@ def show_frames(reader, acquisition, replay, stop, paused, publish, process=None
                     statuses[name] = f"{hint} · {fps:.0f} fps" if fps else hint
                 changed = True
             for name in cameras:
-                if name in display and now-last_seen[name][-1] > 1.2:
-                    display.pop(name)
-                    statuses[name] = "Sin fotogramas"
+                if name in display and name not in stalled and now-last_seen[name][-1] > 1.2:
+                    stalled.add(name)
+                    statuses[name] = "Vista en pausa · esperando fotogramas"
                     changed = True
             if changed:
                 publish(display, statuses, None)
@@ -194,7 +196,7 @@ def capture_live(acquisition, stop, paused, publish, status, mode):
                             ready = True
                             digest = reader.metadata.get("device_sn_sha256")
                             identity = f"ID SDK {digest[:8]}" if digest else "unidad por etiqueta"
-                            label = "RGB sola" if mode == "rgb" else "L0 / R0"
+                            label = " / ".join(NAMES[name] for name in MODE_CAMERAS[mode])
                             status(f"{label} · {acquisition.config['unit']} · {identity}")
                             show_frames(reader, acquisition, None, stop, paused, publish, process, mode)
                             break

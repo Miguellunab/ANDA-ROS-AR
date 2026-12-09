@@ -112,7 +112,8 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(len(list(out.glob("*.png"))), 7)
             self.assertIn(source, result["sources"])
 
-            for mode, names, expected_pairs in (("rgb", {"rgb"}, set()),
+            for mode, names, expected_pairs in (("rgb", {"rgb"}, set()), ("left0", {"left0"}, set()),
+                                                ("right0", {"right0"}, set()),
                                                 ("stereo", {"left0", "right0"}, {"left0_a_right0"})):
                 self.assertTrue(restored.progress(mode)[-1])
                 _, scoped = calibrate_attempt(root, restored.captures, restored.config, restored.target, "test", mode)

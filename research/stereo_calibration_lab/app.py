@@ -24,8 +24,9 @@ from .results import calibrate_attempt, datetime_slug
 
 PATTERNS = {"Carta / A4 · 25 mm": "compacto", "A3 · 40 mm": "grande"}
 CAMERA_ORDER = ("rgb", "left0", "right0")
-MODES = {"RGB sola": "rgb", "Grayscale L0 / R0": "stereo"}
-MODE_TITLES = {"rgb": "RGB", "stereo": "L0 / R0", "rig": "RGB / L0 / R0"}
+MODES = {"RGB sola": "rgb", "Grayscale L0 sola": "left0", "Grayscale R0 sola": "right0",
+         "Grayscale L0 / R0": "stereo"}
+MODE_TITLES = {"rgb": "RGB", "left0": "L0", "right0": "R0", "stereo": "L0 / R0", "rig": "RGB / L0 / R0"}
 INK, DIM, TEAL, EMPTY = "#173033", "#4a6366", "#138472", "#dbe5e5"
 ARCHIVE_COMMIT = "$Format:%H$"
 
@@ -36,14 +37,19 @@ def revision():
     return ARCHIVE_COMMIT if len(ARCHIVE_COMMIT) == 40 else "unknown"
 
 
-def photo(image, width, height, master):
+def photo(image, width, height, master, reuse=None):
     h, w = image.shape[:2]
     scale = min(width/w, height/h, 1.)
     if scale < 1:
-        image = cv.resize(image, (max(1, round(w*scale)), max(1, round(h*scale))), interpolation=cv.INTER_AREA)
-    rgb = cv.cvtColor(image, cv.COLOR_GRAY2RGB if image.ndim == 2 else cv.COLOR_BGR2RGB)
-    h, w = rgb.shape[:2]
-    return tk.PhotoImage(master=master, data=f"P6\n{w} {h}\n255\n".encode()+rgb.tobytes(), format="PPM")
+        image = cv.resize(image, (max(1, round(w*scale)), max(1, round(h*scale))), interpolation=cv.INTER_LINEAR)
+    pixels = image if image.ndim == 2 else cv.cvtColor(image, cv.COLOR_BGR2RGB)
+    h, w = pixels.shape[:2]
+    magic = "P5" if pixels.ndim == 2 else "P6"
+    data = f"{magic}\n{w} {h}\n255\n".encode()+pixels.tobytes()
+    if reuse is not None:
+        reuse.configure(data=data, format="PPM")
+        return reuse
+    return tk.PhotoImage(master=master, data=data, format="PPM")
 
 
 class CalibrationApp:
@@ -159,7 +165,7 @@ class CalibrationApp:
             panel.grid(row=1, column=0, sticky="ew", pady=(5, 4))
             panel.pack_propagate(False)
             view = tk.Label(panel, text="Sin señal", background="#192c31", foreground="#d6e5e3")
-            view.image = None
+            view.image = view.frame = None
             view.pack(expand=True, fill="both")
             self.views[name] = view
             self.camera_hint[name] = tk.StringVar(value="En espera")
@@ -359,13 +365,20 @@ class CalibrationApp:
             pass
         else:
             for name, view in self.views.items():
-                if name in images:
-                    view.image = photo(images[name], max(80, view.winfo_width()-4), max(100, view.winfo_height()-4), view)
-                    view.configure(image=view.image, text="")
-                else:
-                    view.image = None
+                frame = images.get(name)
+                if frame is not None and frame is not view.frame:
+                    first = view.image is None
+                    view.image = photo(frame, max(80, view.winfo_width()-4),
+                                       max(100, view.winfo_height()-4), view, reuse=view.image)
+                    view.frame = frame
+                    if first:
+                        view.configure(image=view.image, text="")
+                elif frame is None and view.image is not None:
                     view.configure(image="", text="Sin señal")
-                self.camera_hint[name].set(statuses.get(name, "En espera"))
+                    view.image = view.frame = None
+                hint = statuses.get(name, "En espera")
+                if self.camera_hint[name].get() != hint:
+                    self.camera_hint[name].set(hint)
         while not self.events.empty():
             event, value = self.events.get()
             if event == "usb_status":
@@ -403,7 +416,7 @@ class CalibrationApp:
 
     def clear_views(self):
         for name, view in self.views.items():
-            view.image = None
+            view.image = view.frame = None
             view.configure(image="", text="Sin señal")
             self.camera_hint[name].set("En espera")
 
