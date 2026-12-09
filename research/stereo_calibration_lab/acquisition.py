@@ -18,6 +18,7 @@ TARGETS = (MIN_TRAIN, MIN_HELD_OUT, MIN_HELD_OUT)
 COLUMNS, ROWS = 4, 3
 HOLD_NS, MAX_GAP_NS, PAIR_GAP_NS = 420_000_000, 270_000_000, 100_000_000
 FOCUS_MIN = 28.0
+MODE_CAMERAS = {"rgb": ("rgb",), "stereo": ("left0", "right0"), "rig": CAMERAS}
 GROUPS = (*CAMERAS, *PAIRS)
 
 
@@ -127,7 +128,23 @@ class BoardTracker:
 
     def screen(self, name, image, frame):
         window = self.history[name]
-        view = detect(image, self.detector, self.target)
+        gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        height, width = gray.shape
+        if width <= 960:
+            view = detect(gray, self.detector, self.target)
+        else:
+            small = cv.resize(gray, (960, round(height*960/width)), interpolation=cv.INTER_AREA)
+            view = detect(small, self.detector, self.target)
+            if view is not None:
+                scale = np.asarray((width/small.shape[1], height/small.shape[0]), np.float32)
+                points = (view.xy+.5)*scale-.5
+                safe = np.all((points > 6) & (points < np.asarray((width, height))-7), axis=1)
+                if safe.any():
+                    refined = points[safe].copy()
+                    cv.cornerSubPix(gray, refined, (4, 4), (-1, -1),
+                                    (cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 12, .02))
+                    points[safe] = refined
+                view = View(view.ids, points, (width, height))
         if view is None:
             window.clear()
             return view, None, "Muestra más esquinas"
@@ -139,7 +156,7 @@ class BoardTracker:
         if d is None or np.linalg.norm(np.ptp(view.xy, axis=0)) < .09*np.linalg.norm(view.size):
             window.clear()
             return view, None, "Acerca el tablero"
-        focus = focus_score(image, view)
+        focus = focus_score(gray, view)
         if focus < FOCUS_MIN:
             window.clear()
             return view, None, "Mejora el enfoque o la luz"
@@ -247,12 +264,15 @@ class Acquisition(BoardTracker):
         self.sizes.update({name: sample.view.size for name, sample in views.items()})
         return record
 
-    def progress(self):
+    def progress(self, mode="rig"):
         totals, optical = self.summary()
-        progress = [min(1., value/goal) for group in GROUPS for i, (value, goal)
+        cameras = MODE_CAMERAS[mode]
+        pairs = tuple(pair for pair in PAIRS if all(name in cameras for name in pair))
+        progress = [min(1., value/goal) for group in (*cameras, *pairs) for i, (value, goal)
                     in enumerate(zip(totals[group], TARGETS)) if i != 1 or isinstance(group, str)]
         maps, tips = {}, {}
-        for name, data in optical.items():
+        for name in cameras:
+            data = optical[name]
             mask, span, spread = coverage([self.unpack(item) for item in data], [item["descriptor"] for item in data])
             maps[name] = mask
             progress.extend([min(1., mask.sum()/7), min(1., min(span)/.65),
@@ -268,7 +288,7 @@ class Acquisition(BoardTracker):
                 tips[name] = "Varía la distancia al tablero"
             elif min(spread[4:]) < .095:
                 tips[name] = "Inclina el tablero hacia los lados y hacia delante"
-        for a, b in PAIRS:
+        for a, b in pairs:
             counts = totals[a, b]
             if counts[0] < MIN_TRAIN or counts[2] < MIN_HELD_OUT:
                 tips[a, b] = f"Mantén el tablero visible a la vez en {NAMES[a]} y {NAMES[b]}"

@@ -6,7 +6,7 @@ import cv2 as cv
 import numpy as np
 
 from research.multisensor_benchmark.loader import MultisensorSession
-from .acquisition import Acquisition, NAMES, utc_now, write_json
+from .acquisition import Acquisition, MODE_CAMERAS, NAMES, utc_now, write_json
 from .calibrate import PAIRS, common_corners, normalized, solve, validation_points
 
 
@@ -86,7 +86,15 @@ def rectification(out, result, reserved, corners, read_image):
         result["warnings"].append("L0–R0: revisa la orientación del montaje. La disparidad resultó vertical.")
 
 
-def calibrate_attempt(root: Path, captures, config, target, revision):
+def calibrate_attempt(root: Path, captures, config, target, revision, mode="rig"):
+    cameras = MODE_CAMERAS[mode]
+    pairs = tuple(pair for pair in PAIRS if all(name in cameras for name in pair))
+    scoped = []
+    for record in captures:
+        views = {name: value for name, value in record["views"].items() if name in cameras}
+        if views:
+            scoped.append(record | {"views": views, "pairs": [pair for pair in record["pairs"] if tuple(pair) in pairs]})
+    captures = scoped
     out = root / "intentos" / datetime_slug()
     out.mkdir()
     write_json(out / "poses.json", captures)
@@ -94,10 +102,10 @@ def calibrate_attempt(root: Path, captures, config, target, revision):
                     for record in captures}
     splits = {record["id"]: record["partition"] for record in captures}
     pair_data = {pair: {record["id"]: observations[record["id"]] for record in captures
-                        if pair in map(tuple, record["pairs"])} for pair in PAIRS}
-    result = solve(observations, target, ("pinhole", "fisheye"), splits=splits, pair_observations=pair_data)
+                        if pair in map(tuple, record["pairs"])} for pair in pairs}
+    result = solve(observations, target, ("pinhole", "fisheye"), splits=splits, pair_observations=pair_data, cameras=cameras)
     reserved = [record for record in captures if record["partition"] == "test"]
-    result.update({"session": config, "solver_commit": revision, "opencv_version": cv.__version__,
+    result.update({"session": config, "mode": mode, "solver_commit": revision, "opencv_version": cv.__version__,
                    "created_utc": utc_now(), "validation_pose_ids": [record["id"] for record in reserved],
                    "convention": "OpenCV optical axes +X right, +Y down, +Z forward. p_to=R*p_from+t_m"})
     closure = result["diagnostics"].get("closure")

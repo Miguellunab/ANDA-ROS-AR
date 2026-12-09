@@ -303,7 +303,7 @@ class MultisensorSession:
             )
         return out
 
-    def latest_calibration_frames(self, after, cutoff_ns=None):
+    def latest_calibration_frames(self, after, cutoff_ns=None, *, cameras=("left0", "right0", "rgb")):
         """Newest first-pair callback and a fresh nearby RGB frame, by host receipt."""
         cutoff = 2**63 - 1 if cutoff_ns is None else cutoff_ns
 
@@ -324,9 +324,9 @@ class MultisensorSession:
                 (stream, lower, upper, after.get(stream, -1)),
             ).fetchone()
 
-        stereo = latest(STREAM_STEREO)
+        stereo = latest(STREAM_STEREO) if "left0" in cameras or "right0" in cameras else None
         rgb = None
-        if stereo:
+        if stereo and "rgb" in cameras:
             center = stereo["host_ns"]
             gap = 100_000_000
             before = recent(STREAM_RGB, max(0, center-gap), center)
@@ -338,7 +338,7 @@ class MultisensorSession:
             ).fetchone()
             rgb = min((row for row in (before, following) if row is not None),
                       key=lambda row: abs(row["host_ns"]-center), default=None)
-        if rgb is None:
+        if rgb is None and "rgb" in cameras:
             rgb = latest(STREAM_RGB)
         frames = {}
         if stereo is not None:

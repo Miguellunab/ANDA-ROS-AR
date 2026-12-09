@@ -273,7 +273,7 @@ private:
                 if (event) {
                     if (!pending) {
                         sql("BEGIN");
-                        deadline = steady_clock::now() + (live_ ? milliseconds(80) : milliseconds(1000));
+                        deadline = steady_clock::now() + (live_ ? milliseconds(40) : milliseconds(1000));
                         pending = true;
                     }
                     write(s.ptr, *event);

@@ -188,7 +188,7 @@ def solve_pair(name_a, name_b, train, test, corners, optics):
             "validation_transfer_p95_px": np.percentile(errors, 95)}
 
 
-def solve(observations, target, model_options, *, splits=None, pair_observations=None):
+def solve(observations, target, model_options, *, splits=None, pair_observations=None, cameras=CAMERAS):
     """Use explicit capture partitions when provided, preserving the offline CLI defaults."""
     corners = target.getChessboardCorners()
     if splits is None:
@@ -199,7 +199,8 @@ def solve(observations, target, model_options, *, splits=None, pair_observations
 
     train, validation, test = [partition(observations, group) for group in ("train", "tune", "test")]
     optics, transformations, diagnostics, warnings = {}, {}, {}, []
-    for name in CAMERAS:
+    active_pairs = tuple(combinations(cameras, 2))
+    for name in cameras:
         a, b = [[v[name] for v in group if name in v] for group in (train, test)]
         candidates = []
         diagnostics[name] = {"train_holds": len(a), "validation_holds": len(b), "models": {}}
@@ -239,7 +240,7 @@ def solve(observations, target, model_options, *, splits=None, pair_observations
                 warnings.append(f"{name}: error p95 óptico superior a 2 px; revisar capturas")
         else:
             warnings.append(f"{name}: ningún modelo válido")
-    for a, b in PAIRS:
+    for a, b in active_pairs:
         if a not in optics or b not in optics:
             continue
         try:
@@ -261,7 +262,7 @@ def solve(observations, target, model_options, *, splits=None, pair_observations
             "translation_m": np.linalg.norm(rc["R"] @ lr["t_m"] + rc["t_m"] - lc["t_m"]),
         }
     return {"optics": optics, "transforms": transformations, "diagnostics": diagnostics, "warnings": warnings,
-            "complete": len(optics) == 3 and len(transformations) == 3}
+            "complete": len(optics) == len(cameras) and len(transformations) == len(active_pairs)}
 
 
 def serializable(value):

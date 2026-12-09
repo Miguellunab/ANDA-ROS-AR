@@ -12,7 +12,7 @@ from scripts import anda_recorder
 
 from research.stereo_calibration_lab.acquisition import Acquisition, BoardTracker, Sample, descriptor, settings
 from research.stereo_calibration_lab.boards import board
-from research.stereo_calibration_lab.calibrate import CAMERAS, PAIRS, View, project
+from research.stereo_calibration_lab.calibrate import CAMERAS, PAIRS, View, detect, project
 from research.stereo_calibration_lab.live_source import ANDA, verify_unit
 from research.stereo_calibration_lab.results import calibrate_attempt
 
@@ -50,8 +50,20 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(record["pairs"], [])
             self.assertIsNone(acquisition.accept({"rgb": stable}, "fuentes/prueba"))
             verify_unit(root, "prueba1")
+            verify_unit(root, None, allow_unverified=True)
             self.assertRaisesRegex(ValueError, "no coincide", verify_unit, root, "prueba2")
             self.assertEqual(len(Acquisition(root).captures), 1)
+
+    def test_downscaled_detection_refines_corners_at_native_resolution(self):
+        target = board(25)
+        image = cv.copyMakeBorder(target.generateImage((720, 1008)), 36, 36, 600, 600,
+                                  cv.BORDER_CONSTANT, value=255)
+        full = detect(image, cv.aruco.CharucoDetector(target), target)
+        tracked = BoardTracker(target).screen("rgb", cv.cvtColor(image, cv.COLOR_GRAY2BGR),
+                                               {"host_ns": 1})[0]
+        self.assertEqual(tracked.size, (1920, 1080))
+        np.testing.assert_equal(full.ids, tracked.ids)
+        np.testing.assert_allclose(full.xy, tracked.xy, atol=1.0)
 
     def test_explicit_partitions_and_rectified_artifacts(self):
         with tempfile.TemporaryDirectory(dir=ANDA) as directory:
@@ -99,6 +111,14 @@ class AcquisitionTests(unittest.TestCase):
                                                               if record["partition"] == "test"])
             self.assertEqual(len(list(out.glob("*.png"))), 7)
             self.assertIn(source, result["sources"])
+
+            for mode, names, expected_pairs in (("rgb", {"rgb"}, set()),
+                                                ("stereo", {"left0", "right0"}, {"left0_a_right0"})):
+                self.assertTrue(restored.progress(mode)[-1])
+                _, scoped = calibrate_attempt(root, restored.captures, restored.config, restored.target, "test", mode)
+                self.assertTrue(scoped["passes_quality_checks"], scoped["warnings"])
+                self.assertEqual(set(scoped["optics"]), names)
+                self.assertEqual(set(scoped["transforms"]), expected_pairs)
 
     @staticmethod
     def write_source(path, records, sizes):
