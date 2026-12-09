@@ -1,6 +1,6 @@
 # Calibración de las tres cámaras VITURE
 
-Usa la [aplicación de calibración](../../docs/CALIBRACION_CAMARAS.md) para una sesión con adquisición automática. El procedimiento de esta guía permite procesar grabaciones offline con pausas anotadas y obtener los intrínsecos, la distorsión y las tres transformaciones.
+Usa la [aplicación de calibración](../../docs/CALIBRACION_CAMARAS.md) para adquirir y calibrar RGB y L0/R0 por separado. Para calcular los enlaces de RGB con L0 y R0, el procedimiento conjunto de esta guía permite procesar grabaciones offline con pausas anotadas y obtener los intrínsecos, la distorsión y las tres transformaciones.
 
 ## Imprime y mide
 

@@ -108,6 +108,8 @@ def inspect_multisensor(root, deep):
         elapsed = (end - start) / 1e9 if 0 < start < end else None
         if conn.execute("SELECT 1 FROM events WHERE stream NOT BETWEEN 1 AND 8 LIMIT 1").fetchone():
             issues.append("Hay identificadores de flujo desconocidos")
+        mode = meta.get("capture_mode", "rig")
+        required = {"rgb": (RGB,), "stereo": (STEREO,)}.get(mode, (RGB, STEREO, IMU, VIO))
         stored_counts = {r["stream"]: dict(r) for r in conn.execute("SELECT * FROM counts")}
         streams = {}
         for stream, name in enumerate(STREAMS, 1):
@@ -171,14 +173,14 @@ def inspect_multisensor(root, deep):
                         warnings.append(f"Tiempos SDK ausentes, repetidos o fuera de orden en {name}")
                 if stream != VSYNC and total and entry["max_host_gap_ms"] > 250:
                     warnings.append(f"Intervalo sin muestras mayor de 250 ms en {name} ({entry['max_host_gap_ms']} ms)")
-            if stream in (RGB, STEREO, IMU, VIO) and not total:
+            if stream in required and not total:
                 issues.append(f"Sin muestras de {name}")
             if stream in (CURRENT, PREDICTED):
                 entry["valid_pose"] = summary["pose_ok"] or 0
                 entry["stable"] = summary["stable"] or 0
                 entry["unknown_status"] = summary["unknown_status"] or 0
                 entry["query_errors"] = total - entry["valid_pose"]
-                if not entry["valid_pose"]:
+                if mode == "rig" and not entry["valid_pose"]:
                     issues.append(f"Sin poses consultadas con éxito en {name}")
                 if entry["query_errors"]:
                     warnings.append(f"El SDK devolvió errores de consulta en {name}")
@@ -193,10 +195,10 @@ def inspect_multisensor(root, deep):
             if stream == STEREO:
                 for key in ("pair0", "pair1", *PLANES, "incomplete"):
                     entry[key] = summary[key] or 0
-                if not entry["pair0"] + entry["pair1"]:
+                if stream in required and not (entry["pair0"] if mode == "stereo" else entry["pair0"] + entry["pair1"]):
                     issues.append("Sin un par estéreo completo")
-                if entry["incomplete"]:
-                    warnings.append("El SDK entregó callbacks estéreo con planos ausentes")
+                if (mode == "stereo" and entry["pair0"] != total) or (mode != "stereo" and entry["incomplete"]):
+                    warnings.append("El SDK entregó callbacks estéreo con planos solicitados ausentes")
             streams[name] = entry
         for key in ("eco_brightness_rc", "eco_duty_rc", "eco_volume_rc", "eco_film_rc",
                     "auto_exposure_rc", "rgb_stop_rc", "device_stop_rc", "sdk_shutdown_rc"):
@@ -509,7 +511,7 @@ def record_session(args):
                    str(int(args.viewer)), str(args.calibration.resolve()) if args.calibration else "",
                    revision]
         if live:
-            command.append("--live-db")
+            command.extend(("--live-db", args.mode))
         process = subprocess.Popen(command, cwd=runtime, env={**os.environ, "TMPDIR": str(runtime)},
                                    pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL if live else None)
         previous = {}
@@ -566,6 +568,7 @@ def main():
     record.add_argument("--calibration", type=Path, help="Adjunta un archivo de calibración medido")
     live = commands.add_parser("calibration-source", help="Captura para la aplicación ChArUco hasta cerrar stdin")
     live.add_argument("output", type=Path)
+    live.add_argument("--mode", choices=("rgb", "stereo", "rig"), default="rig")
     live.set_defaults(live_db=True, duration=3600.0, predict_ms=12.0, viewer=False, calibration=None)
     commands.add_parser("build", help="Compila usando el SDK instalado, sin abrir las gafas")
     check = commands.add_parser("inspect", help="Cuenta las muestras y verifica la sesión")

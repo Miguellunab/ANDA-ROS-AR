@@ -1,19 +1,22 @@
 """Read live or recorded previews through the ANDA multisensor reader."""
+from collections import deque
 from contextlib import closing
 import json
 import os
+from queue import Empty, SimpleQueue
 from pathlib import Path
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import cv2 as cv
 
 from research.multisensor_benchmark.loader import MultisensorSession
-from .acquisition import CAMERAS, write_json
+from .acquisition import MODE_CAMERAS, write_json
 from .results import datetime_slug
 
 REPO = Path(__file__).resolve().parents[2]
@@ -27,7 +30,9 @@ def free_space():
         raise ValueError("Quedan menos de 5 GiB libres en HumanDev. Libera espacio para continuar.")
 
 
-def verify_unit(root, serial):
+def verify_unit(root, serial, *, allow_unverified=False):
+    if serial is None and allow_unverified:
+        return
     identity = root / "unidad.json"
     if identity.exists():
         if json.loads(identity.read_text())["device_sn_sha256"] != serial:
@@ -36,67 +41,124 @@ def verify_unit(root, serial):
         write_json(identity, {"device_sn_sha256": serial})
 
 
-def show_frames(reader, acquisition, replay, stop, paused, publish, process=None):
-    after, display, statuses = {}, {}, {}
-    started = last_frame = time.monotonic()
-    last_seen = {}
-    if acquisition:
-        verify_unit(acquisition.root, reader.metadata.get("device_sn_sha256"))
-    next_space_check = started
+def analyze_frames(vision, acquisition, source, paused, incoming, ready, done, output):
+    """Detect at the newest available pose while preview keeps displaying fresh frames."""
     pending_since = None
-    source = reader.session_dir.relative_to(acquisition.root).as_posix() if acquisition else None
-    vision = acquisition if acquisition else replay
-    recorded = replay is not None
-    while not stop.is_set() and (process is None or process.poll() is None):
-        now = time.monotonic()
-        cutoff = reader.start_host_ns + int((now-started)*1e9) if recorded else None
-        if recorded and cutoff > reader.end_host_ns:
-            break
-        if acquisition and now >= next_space_check:
-            free_space()
-            next_space_check = now+5
-        frames = reader.latest_calibration_frames(after, cutoff)
-        stable = {}
-        if frames:
-            last_frame = now
+    try:
+        while not done.is_set():
+            if not ready.wait(.15):
+                continue
+            ready.clear()
+            try:
+                frames = incoming.pop()
+            except IndexError:
+                continue
+            if paused is not None and paused.is_set():
+                vision.reset_motion()
+                pending_since = None
+                continue
+            now = time.monotonic()
+            stable, annotations = {}, {}
             for name, (image, frame) in frames.items():
-                last_seen[name] = now
                 view, sample, hint = vision.screen(name, image, frame)
                 expected = acquisition.sizes.get(name) if acquisition else None
                 if expected and (image.shape[1], image.shape[0]) != expected:
                     hint = f"Recupera el modo {expected[0]} × {expected[1]} px"
                 elif sample:
                     stable[name] = sample
-                if image.ndim == 2:
-                    image = cv.cvtColor(image, cv.COLOR_GRAY2BGR)
-                if view is not None:
-                    points, ids = view.xy.astype("float32"), view.ids.astype("int32")
-                    cv.aruco.drawDetectedCornersCharuco(image, points.reshape(-1, 1, 2),
-                                                       ids.reshape(-1, 1), (83, 253, 151))
-                display[name] = image
-                statuses[name] = hint
-            for name in CAMERAS:
-                if now-last_seen.get(name, started) > 1.2:
-                    display.pop(name, None)
-                    statuses[name] = "Sin fotogramas"
-                    vision.history[name].clear()
-            waiting = any(len(vision.history[name]) >= 2 and name in frames and name not in stable
-                          for name in CAMERAS)
-            if stable:
-                pending_since = now if pending_since is None else pending_since
-            else:
-                pending_since = None
+                annotations[name] = (view, hint, frame["host_ns"])
+            waiting = any(len(vision.history[name]) >= 2 and name not in stable for name in frames)
+            pending_since = (now if pending_since is None else pending_since) if stable else None
             record = None
-            if (acquisition and stable and not paused.is_set()
+            if (acquisition and stable and not paused.is_set() and not done.is_set()
                     and (not waiting or now-pending_since > .24)):
                 record = acquisition.accept(stable, source)
                 if record is None:
                     for name in stable:
-                        statuses[name] = "Varía la posición o inclinación"
-            publish(display, statuses, record)
-        if not recorded and now-last_frame > 10:
-            raise ValueError("La fuente dejó de enviar imágenes. Revisa la conexión y vuelve a iniciar.")
-        stop.wait(.09)
+                        view, _, stamp = annotations[name]
+                        annotations[name] = (view, "Varía la posición o inclinación", stamp)
+            output.put((annotations, record, None))
+    except Exception as error:
+        output.put(({}, None, error))
+
+
+def show_frames(reader, acquisition, replay, stop, paused, publish, process=None, mode="rig"):
+    cameras = MODE_CAMERAS[mode]
+    after, display, statuses, annotations = {}, {}, {}, {}
+    started = last_frame = next_analysis = time.monotonic()
+    last_seen = {name: deque() for name in cameras}
+    if acquisition:
+        verify_unit(acquisition.root, reader.metadata.get("device_sn_sha256"), allow_unverified=mode == "rgb")
+    next_space_check = started
+    source = reader.session_dir.relative_to(acquisition.root).as_posix() if acquisition else None
+    recorded = replay is not None
+    incoming = deque(maxlen=1)
+    ready, done = threading.Event(), threading.Event()
+    output = SimpleQueue()
+    worker = threading.Thread(target=analyze_frames, name="anda-charuco-detection",
+                              args=(acquisition or replay, acquisition, source, paused, incoming, ready, done, output))
+    worker.start()
+    try:
+        while not stop.is_set() and (process is None or process.poll() is None):
+            now = time.monotonic()
+            cutoff = reader.start_host_ns + int((now-started)*1e9) if recorded else None
+            if recorded and cutoff > reader.end_host_ns:
+                break
+            if acquisition and now >= next_space_check:
+                free_space()
+                next_space_check = now+5
+            frames = reader.latest_calibration_frames(after, cutoff, cameras=cameras)
+            if frames and now >= next_analysis:
+                incoming.append(frames)
+                ready.set()
+                next_analysis = now+.085
+            changed = False
+            while True:
+                try:
+                    updates, record, error = output.get_nowait()
+                except Empty:
+                    break
+                if error is not None:
+                    raise error
+                annotations.update(updates)
+                if record:
+                    publish(display, statuses, record)
+            if frames:
+                last_frame = now
+                for name, (image, frame) in frames.items():
+                    timestamps = last_seen[name]
+                    timestamps.append(now)
+                    while len(timestamps) > 1 and now-timestamps[0] > 2:
+                        timestamps.popleft()
+                    fps = (len(timestamps)-1)/(now-timestamps[0]) if len(timestamps) > 1 else 0.
+                    view, hint, stamp = annotations.get(name, (None, "Buscando el tablero", 0))
+                    h, w = image.shape[:2]
+                    preview_width = min(640, w)
+                    preview_height = round(h*preview_width/w)
+                    preview = cv.resize(image, (preview_width, preview_height), interpolation=cv.INTER_LINEAR) if w > preview_width else image
+                    if preview.ndim == 2:
+                        preview = cv.cvtColor(preview, cv.COLOR_GRAY2BGR)
+                    if view is not None and abs(frame["host_ns"]-stamp) <= 150_000_000:
+                        scale = (preview_width/w, preview_height/h)
+                        for x, y in (view.xy+.5)*scale:
+                            cv.circle(preview, (int(x), int(y)), 3, (83, 253, 151), -1, cv.LINE_AA)
+                    display[name] = preview
+                    statuses[name] = f"{hint} · {fps:.0f} fps" if fps else hint
+                changed = True
+            for name in cameras:
+                if name in display and now-last_seen[name][-1] > 1.2:
+                    display.pop(name)
+                    statuses[name] = "Sin fotogramas"
+                    changed = True
+            if changed:
+                publish(display, statuses, None)
+            if not recorded and now-last_frame > 10:
+                raise ValueError("La fuente dejó de enviar imágenes. Revisa la conexión y vuelve a iniciar.")
+            stop.wait(max(.004, .027-(time.monotonic()-now)))
+    finally:
+        done.set()
+        ready.set()
+        worker.join()
 
 
 def preview_recording(path, acquisition, stop, publish):
@@ -104,15 +166,15 @@ def preview_recording(path, acquisition, stop, publish):
         show_frames(reader, None, acquisition, stop, None, publish)
 
 
-def capture_live(acquisition, stop, paused, publish, status):
+def capture_live(acquisition, stop, paused, publish, status, mode):
     free_space()
     acquisition.reset_motion()
     segment = acquisition.root / "fuentes" / datetime_slug()
-    log = segment.with_suffix(".log")
+    log = segment.with_name(f"{segment.name}.log")
     recorder = REPO / "scripts" / "anda_recorder.py"
     status("Comprobando las gafas y preparando el grabador…")
     with log.open("wb") as output, subprocess.Popen(
-        [sys.executable, "-B", str(recorder), "calibration-source", str(segment)], cwd=REPO,
+        [sys.executable, "-B", str(recorder), "calibration-source", str(segment), "--mode", mode], cwd=REPO,
         stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
     ) as process:
         ready = False
@@ -131,9 +193,10 @@ def capture_live(acquisition, stop, paused, publish, status):
                         if reader.start_host_ns > 0:
                             ready = True
                             digest = reader.metadata.get("device_sn_sha256")
-                            identity = f" · ID USB {digest[:8]}" if digest else ""
-                            status(f"Adquisición activa · {acquisition.config['unit']}{identity}")
-                            show_frames(reader, acquisition, None, stop, paused, publish, process)
+                            identity = f"ID SDK {digest[:8]}" if digest else "unidad por etiqueta"
+                            label = "RGB sola" if mode == "rgb" else "L0 / R0"
+                            status(f"{label} · {acquisition.config['unit']} · {identity}")
+                            show_frames(reader, acquisition, None, stop, paused, publish, process, mode)
                             break
                 stop.wait(.15)
         finally:

@@ -310,23 +310,32 @@ static void anchor(Store& store, const std::string& prefix) {
     store.put((prefix + "_monotonic_after_ns").c_str(), std::to_string(after));
 }
 
-static void record(Store& store, const char* cache, double duration, double predictMs, bool viewer, bool liveDb) {
+static void record(Store& store, const char* cache, double duration, double predictMs,
+                   bool viewer, bool liveDb, const std::string& mode) {
+    const bool rgbEnabled = mode != "stereo";
+    const bool carinaEnabled = mode != "rgb";
+    const bool telemetry = mode == "rig";
     recorder = &store;
     [NSApplication sharedApplication];
-    cameraPermission();
+    if (rgbEnabled) cameraPermission();
     xr_device_provider_set_log_level(1);
     Device device;
     Camera camera;
     const int pid = selectDevice(device);
     store.put("usb_product_id", std::to_string(pid));
-    requireSdk(xr_device_provider_set_dof_type_carina(device.handle, 1), "Configurar Carina 6DoF");
-    requireSdk(xr_device_provider_initialize(device.handle, nullptr, cache), "Inicializar Carina");
-    device.initialized = true;
-    requireSdk(xr_device_provider_register_state_callback(device.handle, state), "Registrar estados del dispositivo");
-    requireSdk(xr_device_provider_register_callbacks_carina(device.handle, pose, vsync, imu, stereo),
-               "Registrar pose, IMU y estéreo");
-    requireSdk(xr_device_provider_start(device.handle), "Iniciar Carina");
-    device.started = true;
+    if (carinaEnabled) {
+        requireSdk(xr_device_provider_set_dof_type_carina(device.handle, 1), "Configurar Carina 6DoF");
+        requireSdk(xr_device_provider_initialize(device.handle, nullptr, cache), "Inicializar Carina");
+        device.initialized = true;
+        if (telemetry)
+            requireSdk(xr_device_provider_register_state_callback(device.handle, state),
+                       "Registrar estados del dispositivo");
+        requireSdk(xr_device_provider_register_callbacks_carina(device.handle, telemetry ? pose : nullptr,
+                   telemetry ? vsync : nullptr, telemetry ? imu : nullptr, stereo), "Registrar estéreo Carina");
+        requireSdk(xr_device_provider_start(device.handle), "Iniciar Carina");
+        device.started = true;
+        eco(store, device.handle);
+    }
     if (liveDb) {
         std::array<uint8_t, 32> hash{};
         if (xr_device_provider_get_sn_hash(device.handle, hash.data()) == VITURE_GLASSES_SUCCESS &&
@@ -337,16 +346,17 @@ static void record(Store& store, const char* cache, double duration, double pred
             store.put("device_sn_sha256", serial.str());
         }
     }
-    eco(store, device.handle);
-    const int colorVid = xr_camera_provider_get_camera_vid(pid);
-    const int colorPid = xr_camera_provider_get_camera_pid(pid);
-    camera.handle = xr_camera_provider_create(colorVid, colorPid);
-    if (!camera.handle) throw std::runtime_error("Crear cámara RGB VITURE");
-    requireSdk(xr_camera_provider_start(camera.handle, rgb, nullptr), "Iniciar RGB");
-    camera.started = true;
+    if (rgbEnabled) {
+        const int colorVid = xr_camera_provider_get_camera_vid(pid);
+        const int colorPid = xr_camera_provider_get_camera_pid(pid);
+        camera.handle = xr_camera_provider_create(colorVid, colorPid);
+        if (!camera.handle) throw std::runtime_error("Crear cámara RGB VITURE");
+        requireSdk(xr_camera_provider_start(camera.handle, rgb, nullptr), "Iniciar RGB");
+        camera.started = true;
+    }
     auto preview = viewer ? std::make_unique<Preview>() : nullptr;
     anchor(store, "start_anchor");
-    std::fprintf(stderr, "Capturando %.3f s en perfil ECO. Ctrl-C finaliza y guarda.\n", duration);
+    std::fprintf(stderr, "Capturando %.3f s (%s). Ctrl-C finaliza y guarda.\n", duration, mode.c_str());
     const auto begin = hostNs();
     store.arm(begin);
     const auto start = steady_clock::now();
@@ -355,8 +365,10 @@ static void record(Store& store, const char* cache, double duration, double pred
     auto nextPose = start;
     uint64_t skippedTicks = 0;
     while (!interrupted && !store.failed() && steady_clock::now() < until) {
-        queryPose(device.handle, Current, 0.0);
-        queryPose(device.handle, Predicted, predictMs / 1000.0);
+        if (telemetry) {
+            queryPose(device.handle, Current, 0.0);
+            queryPose(device.handle, Predicted, predictMs / 1000.0);
+        }
         if (preview) preview->tick(store);
         nextPose += period;
         const auto now = steady_clock::now();
@@ -370,20 +382,25 @@ static void record(Store& store, const char* cache, double duration, double pred
     store.disarm();
     const auto end = hostNs();
     // Stop the producers before reading their stats or closing the writer.
-    const int rgbStop = xr_camera_provider_stop(camera.handle);
-    camera.started = false;
-    xr_camera_provider_destroy(camera.handle);
-    camera.handle = nullptr;
-    const int deviceStop = xr_device_provider_stop(device.handle);
-    device.started = false;
-    const int shutdown = xr_device_provider_shutdown(device.handle);
-    device.initialized = false;
-    xr_device_provider_destroy(device.handle);
-    device.handle = nullptr;
+    int rgbStop = 0, deviceStop = 0, shutdown = 0;
+    if (camera.started) {
+        rgbStop = xr_camera_provider_stop(camera.handle);
+        camera.started = false;
+        xr_camera_provider_destroy(camera.handle);
+        camera.handle = nullptr;
+    }
+    if (device.started) {
+        deviceStop = xr_device_provider_stop(device.handle);
+        device.started = false;
+        shutdown = xr_device_provider_shutdown(device.handle);
+        device.initialized = false;
+        xr_device_provider_destroy(device.handle);
+        device.handle = nullptr;
+    }
     store.drain();
     if (store.failed()) throw std::runtime_error("Falló la escritura de la sesión");
     store.put("start_host_ns", std::to_string(begin));
-    store.put("pose_poll_skipped_ticks", std::to_string(skippedTicks));
+    if (telemetry) store.put("pose_poll_skipped_ticks", std::to_string(skippedTicks));
     store.put("end_host_ns", std::to_string(end));
     anchor(store, "end_anchor");
     store.put("rgb_source_gaps", std::to_string(rgbGaps));
@@ -400,7 +417,7 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         std::signal(SIGINT, [](int) { interrupted = 1; });
         std::signal(SIGTERM, [](int) { interrupted = 1; });
-        const bool liveDb = argc == 8 && std::string(argv[7]) == "--live-db";
+        const bool liveDb = (argc == 8 || argc == 9) && std::string(argv[7]) == "--live-db";
         if (argc != 7 && !liveDb) {
             std::fprintf(stderr, "Usa scripts/anda-recorder record\n");
             return 2;
@@ -412,13 +429,17 @@ int main(int argc, char** argv) {
             const bool viewer = std::string(argv[4]) == "1";
             const fs::path calibration(argv[5]);
             const std::string revision(argv[6]);
+            const std::string mode = argc == 9 ? argv[8] : "rig";
+            if (mode != "rig" && mode != "rgb" && mode != "stereo")
+                throw std::runtime_error("Modo de captura inválido");
             if (!std::isfinite(duration) || duration <= 0 || !std::isfinite(predictMs) || predictMs <= 0)
                 throw std::runtime_error("Duración y predicción deben ser positivas y finitas");
             if (!calibration.empty() && (!fs::is_regular_file(calibration) || fs::file_size(calibration) > (1 << 20)))
                 throw std::runtime_error("El archivo de calibración debe existir y pesar hasta 1 MiB");
             if (!fs::create_directory(root)) throw std::runtime_error("Ya existe la sesión " + root.string());
             Store store(root / "session.sqlite3", viewer, 32 << 20, liveDb);
-            store.put("profile", "ECO");
+            store.put("profile", mode == "rgb" ? "RGB" : "ECO");
+            if (liveDb) store.put("capture_mode", mode);
             store.put("source", "viture_carina");
             store.put("session_name", root.filename().string());
             store.put("recorder_commit", revision);
@@ -427,7 +448,7 @@ int main(int argc, char** argv) {
             store.put("sdk_runtime_version", sdkVersion ? sdkVersion : "unknown");
             store.put("duration_requested_s", argv[2]);
             store.put("prediction_ms", argv[3]);
-            store.put("pose_poll_target_hz", "60");
+            store.put("pose_poll_target_hz", mode == "rig" ? "60" : "0");
             store.put("host_clock", "macOS CLOCK_UPTIME_RAW");
             store.put("calibration_sdk", "opaque_cache_if_available");
             if (!calibration.empty()) {
@@ -439,7 +460,7 @@ int main(int argc, char** argv) {
             if (::mkdir(cache.c_str(), 0700) != 0)
                 throw std::runtime_error("Crear caché privada de calibración");
             try {
-                record(store, cache.c_str(), duration, predictMs, viewer, liveDb);
+                record(store, cache.c_str(), duration, predictMs, viewer, liveDb, mode);
                 if (fs::is_empty(cache)) fs::remove(cache);
             } catch (const std::exception& error) {
                 store.drain();

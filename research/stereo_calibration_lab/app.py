@@ -16,7 +16,7 @@ import cv2 as cv
 
 from scripts.anda_recorder import connected_lumas
 
-from .acquisition import Acquisition, BoardTracker, NAMES, settings
+from .acquisition import Acquisition, BoardTracker, MODE_CAMERAS, NAMES, settings
 from .boards import SQUARE_MM, board
 from .calibrate import CAMERAS, PAIRS
 from .live_source import REPO, RUNS, capture_live, preview_recording
@@ -24,6 +24,8 @@ from .results import calibrate_attempt, datetime_slug
 
 PATTERNS = {"Carta / A4 · 25 mm": "compacto", "A3 · 40 mm": "grande"}
 CAMERA_ORDER = ("rgb", "left0", "right0")
+MODES = {"RGB sola": "rgb", "Grayscale L0 / R0": "stereo"}
+MODE_TITLES = {"rgb": "RGB", "stereo": "L0 / R0", "rig": "RGB / L0 / R0"}
 INK, DIM, TEAL, EMPTY = "#173033", "#4a6366", "#138472", "#dbe5e5"
 ARCHIVE_COMMIT = "$Format:%H$"
 
@@ -86,6 +88,10 @@ class CalibrationApp:
         self.pattern_box = self.field(setup, "Patrón 5 × 7", ttk.Combobox, textvariable=self.pattern,
                                       values=list(PATTERNS), state="readonly", width=20)
         self.bar_entry = self.field(setup, "Barra medida (mm)", ttk.Entry, textvariable=self.bar, width=12)
+        self.capture_mode = tk.StringVar(value=next(iter(MODES)))
+        self.mode_box = self.field(setup, "Modo de cámara", ttk.Combobox, textvariable=self.capture_mode,
+                                   values=list(MODES), state="readonly", width=18)
+        self.mode_box.bind("<<ComboboxSelected>>", self.select_mode)
         ttk.Button(setup, text="Abrir sesión…", command=self.load).pack(side="left", padx=6, anchor="s")
         self.new_button = ttk.Button(setup, text="Nueva sesión", command=self.new)
         self.new_button.pack(side="left", anchor="s")
@@ -102,7 +108,7 @@ class CalibrationApp:
         ttk.Label(window, textvariable=self.status, padding=(20, 8), style="Muted.TLabel",
                   wraplength=890).grid(row=3, column=0, sticky="ew")
         self.update_controls()
-        self.window.after(60, self.poll)
+        self.window.after(33, self.poll)
 
         if replay:
             self.window.after(100, self.start_replay)
@@ -139,16 +145,17 @@ class CalibrationApp:
     def build_live(self):
         self.live.columnconfigure(0, weight=1)
         self.live.rowconfigure(0, weight=1)
-        previews = ttk.Frame(self.live)
+        previews = self.previews = ttk.Frame(self.live)
         previews.grid(row=0, column=0, sticky="nsew")
         self.views, self.camera_hint, self.count, self.coverage = {}, {}, {}, {}
-        for index, name in enumerate(CAMERA_ORDER):
-            previews.columnconfigure(index, weight=1, uniform="camera")
+        self.cards, self.panels = {}, {}
+        for name in CAMERA_ORDER:
             card = ttk.Frame(previews, padding=(5, 2, 5, 2))
-            card.grid(row=0, column=index, sticky="nsew")
+            self.cards[name] = card
             card.columnconfigure(0, weight=1)
             ttk.Label(card, text=NAMES[name], style="Camera.TLabel").grid(sticky="w")
             panel = tk.Frame(card, bg="#192c31", height=203)
+            self.panels[name] = panel
             panel.grid(row=1, column=0, sticky="ew", pady=(5, 4))
             panel.pack_propagate(False)
             view = tk.Label(panel, text="Sin señal", background="#192c31", foreground="#d6e5e3")
@@ -176,7 +183,27 @@ class CalibrationApp:
         self.solve_button.pack(side="left", padx=8)
         self.progress_text = ttk.Label(actions, text="0 %")
         self.progress_text.pack(side="right")
+        self.layout_cameras()
         self.render_progress()
+
+    def mode(self):
+        return "rig" if self.replay else MODES[self.capture_mode.get()]
+
+    def layout_cameras(self):
+        active = MODE_CAMERAS[self.mode()]
+        for index, name in enumerate(CAMERA_ORDER):
+            self.cards[name].grid_remove()
+            self.previews.columnconfigure(index, weight=0, uniform="")
+        for index, name in enumerate(name for name in CAMERA_ORDER if name in active):
+            self.previews.columnconfigure(index, weight=1, uniform="camera")
+            self.cards[name].grid(row=0, column=index, sticky="nsew")
+            self.panels[name].configure(height=305 if len(active) == 1 else 237)
+
+    def select_mode(self, _event=None):
+        self.clear_views()
+        self.layout_cameras()
+        self.render_progress()
+        self.update_controls()
 
     def build_results(self):
         self.result.columnconfigure(0, weight=1)
@@ -282,11 +309,12 @@ class CalibrationApp:
             self.stop.clear()
             self.paused.clear()
             self.clear_views()
+            mode = self.mode()
 
             def run():
                 try:
                     capture_live(self.session, self.stop, self.paused, self.publish,
-                                 lambda status: self.events.put(("status", status)))
+                                 lambda status: self.events.put(("status", status)), mode)
                 except Exception as error:
                     self.events.put(("source_error", str(error)))
                 finally:
@@ -332,7 +360,7 @@ class CalibrationApp:
         else:
             for name, view in self.views.items():
                 if name in images:
-                    view.image = photo(images[name], max(80, view.winfo_width()-4), 195, view)
+                    view.image = photo(images[name], max(80, view.winfo_width()-4), max(100, view.winfo_height()-4), view)
                     view.configure(image=view.image, text="")
                 else:
                     view.image = None
@@ -371,7 +399,7 @@ class CalibrationApp:
                 self.session_lock.close()
             self.window.destroy()
             return
-        self.window.after(60, self.poll)
+        self.window.after(33, self.poll)
 
     def clear_views(self):
         for name, view in self.views.items():
@@ -380,8 +408,11 @@ class CalibrationApp:
             self.camera_hint[name].set("En espera")
 
     def render_progress(self):
+        mode = self.mode()
+        active = MODE_CAMERAS[mode]
+        pairs = tuple(pair for pair in PAIRS if all(name in active for name in pair))
         if self.session:
-            totals, maps, tips, progress, self.ready = self.session.progress()
+            totals, maps, tips, progress, self.ready = self.session.progress(mode)
         else:
             totals, maps, tips, progress, self.ready = {}, {}, {}, 0., False
         for name in CAMERA_ORDER:
@@ -395,11 +426,11 @@ class CalibrationApp:
                     canvas.create_rectangle(33*x, 15*y, 33*x+30, 15*y+12,
                                             fill=TEAL if filled else EMPTY, outline="")
         assignments = []
-        for a, b in PAIRS:
+        for a, b in pairs:
             train, _, test = totals.get((a, b), [0, 0, 0])
             assignments.append(f"{NAMES[a]}–{NAMES[b]}   {train} ajuste / {test} validación")
-        self.pair_text.set("Poses comunes   ·   " + "     |     ".join(assignments))
-        priority = next((tips[name] for name in PAIRS if name in tips), "")
+        self.pair_text.set("Poses comunes   ·   " + "     |     ".join(assignments) if assignments else "")
+        priority = next((tips[name] for name in pairs if name in tips), "")
         optical = [f"{NAMES[name]} · {tips[name]}" for name in CAMERA_ORDER if name in tips]
         advice = "   |   ".join(filter(None, (priority, *optical[:1])))
         self.advice.set(advice or ("Cobertura suficiente. Puedes calibrar." if self.ready else
@@ -417,16 +448,18 @@ class CalibrationApp:
         self.unit_entry.configure(state=state)
         self.bar_entry.configure(state=state)
         self.pattern_box.configure(state="readonly" if state == "normal" else "disabled")
+        self.mode_box.configure(state="disabled" if self.busy() or self.replay else "readonly")
 
     def solve(self):
         session = self.session
         captures = list(session.captures)
+        mode = self.mode()
         self.paused.set()
-        self.status.set("Calculando ópticas, transformaciones y métricas de validación…")
+        self.status.set(f"Calibrando {MODE_TITLES[mode]} y validando las poses reservadas…")
 
         def run():
             try:
-                out, _ = calibrate_attempt(session.root, captures, session.config, session.target, revision())
+                out, _ = calibrate_attempt(session.root, captures, session.config, session.target, revision(), mode)
                 self.events.put(("solve_done", out))
             except Exception as error:
                 self.events.put(("solve_error", str(error)))
@@ -455,7 +488,8 @@ class CalibrationApp:
             try:
                 result = json.loads(file.read_text())
                 title = "Validación interna aprobada" if result["passes_quality_checks"] else "La calibración necesita revisión"
-                lines = [f"{result['session']['unit']} · {len(result['validation_pose_ids'])} poses reservadas", ""]
+                mode = MODE_TITLES[result.get("mode", "rig")]
+                lines = [f"{result['session']['unit']} · {mode} · {len(result['validation_pose_ids'])} poses reservadas", ""]
                 for name, optical in result["optics"].items():
                     lines += [f"{NAMES[name]} · {optical['model']}",
                               f"Ajuste RMS {optical['train_rms_px']:.2f} px   ·   Validación p95 {optical['held_out_p95_px']:.2f} px",
