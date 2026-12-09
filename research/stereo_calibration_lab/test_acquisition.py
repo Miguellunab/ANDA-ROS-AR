@@ -109,7 +109,8 @@ class AcquisitionTests(unittest.TestCase):
             self.assertLess(result["rectification"]["p95_px"], .10)
             self.assertEqual(result["validation_pose_ids"], [record["id"] for record in restored.captures
                                                               if record["partition"] == "test"])
-            self.assertEqual(len(list(out.glob("*.png"))), 7)
+            self.assertEqual(len(list(out.glob("*.png"))), 8)
+            self.assertTrue((out / "estereo_rectificado_esquinas.png").is_file())
             self.assertIn(source, result["sources"])
 
             for mode, names, expected_pairs in (("rgb", {"rgb"}, set()), ("left0", {"left0"}, set()),
@@ -120,6 +121,72 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertTrue(scoped["passes_quality_checks"], scoped["warnings"])
                 self.assertEqual(set(scoped["optics"]), names)
                 self.assertEqual(set(scoped["transforms"]), expected_pairs)
+
+    def test_pair_preserving_distinctness_and_stereo_rgb_readiness(self):
+        with tempfile.TemporaryDirectory(dir=ANDA) as directory:
+            root = Path(directory) / "session"
+            acq = Acquisition.create(root, settings("unidad-prueba", "compacto", 100.0))
+            corners = acq.corners
+            rng = np.random.default_rng(7)
+            size = (640, 480)
+            K = np.array([[232.0, 0.0, 320.0], [0.0, 232.0, 240.0], [0.0, 0.0, 1.0]])
+            optics = {"model": "fisheye", "K": K, "D": np.zeros((4, 1))}
+
+            def make_sample(cam, rot, off, host_ns):
+                xy = project(corners, rot, off, optics)
+                valid = np.all((xy > 6) & (xy < np.asarray(size) - 6), axis=1)
+                view = View(np.flatnonzero(valid), xy[valid], size)
+                d = descriptor(view, corners)
+                return Sample(view, {"sequence": 1, "host_ns": host_ns, "sdk_time": None, "sdk_ns": None, "sdk_sequence": None}, 100.0, d)
+
+            # First pose
+            s_l0 = make_sample("left0", np.zeros(3), np.array([0.0, 0.0, 0.35]), 1_000_000)
+            s_r0 = make_sample("right0", np.zeros(3), np.array([-0.14, 0.0, 0.35]), 1_000_000)
+            rec1, rej1 = acq.accept_detailed({"left0": s_l0, "right0": s_r0}, "fuentes/s", mode="stereo_rgb", has_priors=True)
+            self.assertIsNotNone(rec1)
+            self.assertIsNone(rej1)
+
+            # Exact duplicate returns clear rejection reason
+            rec_dup, rej_dup = acq.accept_detailed({"left0": s_l0, "right0": s_r0}, "fuentes/s", mode="stereo_rgb", has_priors=True)
+            self.assertIsNone(rec_dup)
+            self.assertIn("pose #1", rej_dup)
+
+            # Pair where left0 is unchanged (same view, same callback timestamp) but right0 changed significantly
+            s_l0_same = make_sample("left0", np.zeros(3), np.array([0.0, 0.0, 0.35]), 2_000_000)
+            s_r0_moved = make_sample("right0", np.array([0.0, 0.35, 0.0]), np.array([-0.05, 0.05, 0.30]), 2_000_000)
+            rec2, rej2 = acq.accept_detailed({"left0": s_l0_same, "right0": s_r0_moved}, "fuentes/s", mode="stereo_rgb", has_priors=True)
+            self.assertIsNotNone(rec2)
+            self.assertEqual(rec2["pairs"], [("left0", "right0")])
+            self.assertIsNone(rej2)
+
+            # Reach stereo_rgb readiness with prior_coverage and 0 RGB poses
+            prior_cov = {"left0": np.ones((3, 4), dtype=bool), "right0": np.ones((3, 4), dtype=bool), "rgb": np.ones((3, 4), dtype=bool)}
+            for i in range(95):
+                rot = rng.uniform(-0.42, 0.42, size=3)
+                off = np.r_[rng.uniform(-0.32, 0.44), rng.uniform(-0.30, 0.30), rng.uniform(0.22, 0.55)]
+                l_xy = project(corners, rot, off, optics)
+                r_xy = project(corners, rot, off - np.array([0.14, 0.0, 0.0]), optics)
+                l_val = np.all((l_xy > 6) & (l_xy < np.asarray(size) - 6), axis=1)
+                r_val = np.all((r_xy > 6) & (r_xy < np.asarray(size) - 6), axis=1)
+                if l_val.sum() < 12 or r_val.sum() < 12:
+                    continue
+                lv = View(np.flatnonzero(l_val), l_xy[l_val], size)
+                rv = View(np.flatnonzero(r_val), r_xy[r_val], size)
+                ld, rd = descriptor(lv, corners), descriptor(rv, corners)
+                if ld is not None and rd is not None:
+                    ts = (i + 3) * 1_000_000
+                    acq.accept_detailed(
+                        {
+                            "left0": Sample(lv, {"sequence": i + 3, "host_ns": ts, "sdk_time": None, "sdk_ns": None, "sdk_sequence": None}, 100.0, ld),
+                            "right0": Sample(rv, {"sequence": i + 3, "host_ns": ts, "sdk_time": None, "sdk_ns": None, "sdk_sequence": None}, 100.0, rd),
+                        },
+                        "fuentes/s",
+                        mode="stereo_rgb",
+                        has_priors=True,
+                    )
+                if acq.progress("stereo_rgb", prior_coverage=prior_cov)[-1]:
+                    break
+            self.assertTrue(acq.progress("stereo_rgb", prior_coverage=prior_cov)[-1])
 
     @staticmethod
     def write_source(path, records, sizes):

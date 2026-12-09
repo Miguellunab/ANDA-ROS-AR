@@ -21,5 +21,6 @@ if ! "$python" -B -c 'import cv2, numpy, tkinter; assert hasattr(cv2.aruco, "Cha
   exit 1
 fi
 export TMPDIR="$anda/recorder-runtime"
+export PYTHONDONTWRITEBYTECODE=1
 cd "$repo"
 exec "$python" -B -m research.stereo_calibration_lab.app "$@"

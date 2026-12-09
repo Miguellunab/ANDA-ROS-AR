@@ -13,21 +13,41 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import cv2 as cv
+import numpy as np
 
 from scripts.anda_recorder import connected_lumas
 
 from .acquisition import Acquisition, BoardTracker, MODE_CAMERAS, NAMES, settings
 from .boards import SQUARE_MM, board
 from .calibrate import CAMERAS, PAIRS
+from .guidance import next_goal
 from .live_source import REPO, RUNS, capture_live, preview_recording
+from .priors import discover_unit_priors
 from .results import calibrate_attempt, datetime_slug
 
 PATTERNS = {"Carta / A4 · 25 mm": "compacto", "A3 · 40 mm": "grande"}
-CAMERA_ORDER = ("rgb", "left0", "right0")
-MODES = {"RGB sola": "rgb", "Grayscale L0 sola": "left0", "Grayscale R0 sola": "right0",
-         "Grayscale L0 / R0": "stereo"}
-MODE_TITLES = {"rgb": "RGB", "left0": "L0", "right0": "R0", "stereo": "L0 / R0", "rig": "RGB / L0 / R0"}
-INK, DIM, TEAL, EMPTY = "#173033", "#4a6366", "#138472", "#dbe5e5"
+CAMERA_ORDER = ("left0", "right0", "rgb")
+MODES = {
+    "Estéreo L0 / R0 + RGB (recomendado)": "stereo_rgb",
+    "Estéreo L0 / R0 (solo mono)": "stereo",
+    "RGB sola": "rgb",
+    "Grayscale L0 sola": "left0",
+    "Grayscale R0 sola": "right0",
+}
+MODE_TITLES = {
+    "rgb": "RGB",
+    "left0": "L0",
+    "right0": "R0",
+    "stereo": "L0 / R0",
+    "stereo_rgb": "Estéreo L0 / R0 + RGB",
+    "rig": "RGB / L0 / R0",
+}
+POLICIES = {
+    "Conservar previos": "preserve",
+    "Refinar con nuevas poses": "refine",
+    "Desde cero": "scratch",
+}
+INK, DIM, TEAL, PRIOR_TEAL, EMPTY = "#173033", "#4a6366", "#138472", "#69a6a1", "#dbe5e5"
 ARCHIVE_COMMIT = "$Format:%H$"
 
 
@@ -39,13 +59,17 @@ def revision():
 
 def photo(image, width, height, master, reuse=None):
     h, w = image.shape[:2]
-    scale = min(width/w, height/h, 1.)
+    scale = min(width / w, height / h, 1.0)
     if scale < 1:
-        image = cv.resize(image, (max(1, round(w*scale)), max(1, round(h*scale))), interpolation=cv.INTER_LINEAR)
+        image = cv.resize(
+            image,
+            (max(1, round(w * scale)), max(1, round(h * scale))),
+            interpolation=cv.INTER_LINEAR,
+        )
     pixels = image if image.ndim == 2 else cv.cvtColor(image, cv.COLOR_BGR2RGB)
     h, w = pixels.shape[:2]
     magic = "P5" if pixels.ndim == 2 else "P6"
-    data = f"{magic}\n{w} {h}\n255\n".encode()+pixels.tobytes()
+    data = f"{magic}\n{w} {h}\n255\n".encode() + pixels.tobytes()
     if reuse is not None:
         reuse.configure(data=data, format="PPM")
         return reuse
@@ -59,6 +83,8 @@ class CalibrationApp:
         self.session = self.session_lock = None
         self.source_thread = self.solve_thread = None
         self.stop, self.paused = threading.Event(), threading.Event()
+        self.enhance_event = threading.Event()
+        self.enhance_event.set()
         self.events = queue.SimpleQueue()
         self.frames = deque(maxlen=1)
         self.closing = False
@@ -66,60 +92,166 @@ class CalibrationApp:
         self.usb_pending = False
         self.attempts = {}
         self.artifacts = {}
+        self.priors = {}
 
-        window.title("ANDA · Calibración de cámaras")
-        window.geometry("1130x740")
-        window.minsize(920, 665)
+        window.title("ANDA · Calibración estéreo de cámaras")
+        window.geometry("1280x860")
+        window.minsize(1020, 740)
         window.protocol("WM_DELETE_WINDOW", self.close)
         style = ttk.Style(window)
-        style.configure("Heading.TLabel", font=("TkDefaultFont", 22, "bold"), foreground=INK)
-        style.configure("Camera.TLabel", font=("TkDefaultFont", 14, "bold"), foreground=INK)
+        style.configure("Heading.TLabel", font=("TkDefaultFont", 20, "bold"), foreground=INK)
+        style.configure("Camera.TLabel", font=("TkDefaultFont", 13, "bold"), foreground=INK)
+        style.configure("Goal.TLabel", font=("TkDefaultFont", 14, "bold"), foreground="#0d4f55")
         style.configure("Muted.TLabel", foreground=DIM)
         window.columnconfigure(0, weight=1)
-        window.rowconfigure(2, weight=1)
+        window.rowconfigure(3, weight=1)
 
-        header = ttk.Frame(window, padding=(20, 12))
+        header = ttk.Frame(window, padding=(18, 10, 18, 4))
         header.grid(row=0, column=0, sticky="ew")
-        ttk.Label(header, text="Calibración de cámaras", style="Heading.TLabel").pack(side="left")
+        ttk.Label(header, text="Calibración estéreo VITURE Luma Ultra", style="Heading.TLabel").pack(side="left")
         self.usb_status = tk.StringVar(value="Reproducción offline" if replay else "Comprobando USB…")
         ttk.Label(header, textvariable=self.usb_status, style="Muted.TLabel").pack(side="right")
 
-        setup = ttk.Frame(window, padding=(20, 0, 20, 12))
+        setup = ttk.Frame(window, padding=(18, 2, 18, 4))
         setup.grid(row=1, column=0, sticky="ew")
-        self.unit = tk.StringVar()
+        self.unit = tk.StringVar(value="Luma-01")
         self.pattern = tk.StringVar(value=next(iter(PATTERNS)))
         self.bar = tk.StringVar(value="100.0")
-        self.unit_entry = self.field(setup, "Unidad física", ttk.Combobox, textvariable=self.unit,
-                                     values=("Luma-01", "Luma-02"), width=17)
-        self.pattern_box = self.field(setup, "Patrón 5 × 7", ttk.Combobox, textvariable=self.pattern,
-                                      values=list(PATTERNS), state="readonly", width=20)
-        self.bar_entry = self.field(setup, "Barra medida (mm)", ttk.Entry, textvariable=self.bar, width=12)
+        self.unit_entry = self.field(
+            setup,
+            "Unidad física",
+            ttk.Combobox,
+            textvariable=self.unit,
+            values=("Luma-01", "Luma-02"),
+            width=14,
+        )
+        self.unit_entry.bind("<<ComboboxSelected>>", lambda _e: self.refresh_priors())
+        self.unit_entry.bind("<FocusOut>", lambda _e: self.refresh_priors())
+        self.pattern_box = self.field(
+            setup,
+            "Patrón 5 × 7",
+            ttk.Combobox,
+            textvariable=self.pattern,
+            values=list(PATTERNS),
+            state="readonly",
+            width=18,
+        )
+        self.pattern_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_priors())
+        self.bar_entry = self.field(setup, "Barra (mm)", ttk.Entry, textvariable=self.bar, width=8)
         self.capture_mode = tk.StringVar(value=next(iter(MODES)))
-        self.mode_box = self.field(setup, "Modo de cámara", ttk.Combobox, textvariable=self.capture_mode,
-                                   values=list(MODES), state="readonly", width=18)
+        self.mode_box = self.field(
+            setup,
+            "Modo de cámara",
+            ttk.Combobox,
+            textvariable=self.capture_mode,
+            values=list(MODES),
+            state="readonly",
+            width=28,
+        )
         self.mode_box.bind("<<ComboboxSelected>>", self.select_mode)
-        ttk.Button(setup, text="Abrir sesión…", command=self.load).pack(side="left", padx=6, anchor="s")
+        self.policy_label = tk.StringVar(value=next(iter(POLICIES)))
+        self.policy_box = self.field(
+            setup,
+            "Intrínsecos",
+            ttk.Combobox,
+            textvariable=self.policy_label,
+            values=list(POLICIES),
+            state="readonly",
+            width=22,
+        )
+        self.policy_box.bind("<<ComboboxSelected>>", lambda _e: self.on_policy_change())
+        ttk.Button(setup, text="Abrir sesión…", command=self.load).pack(side="left", padx=(6, 4), anchor="s")
         self.new_button = ttk.Button(setup, text="Nueva sesión", command=self.new)
         self.new_button.pack(side="left", anchor="s")
 
+        options_row = ttk.Frame(window, padding=(18, 0, 18, 6))
+        options_row.grid(row=2, column=0, sticky="ew")
+        self.prior_summary = tk.StringVar(value="Buscando calibraciones previas de la unidad…")
+        ttk.Label(options_row, textvariable=self.prior_summary, style="Muted.TLabel").pack(side="left")
+        self.enhance_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            options_row,
+            text="Mejora visual en visor (solo pantalla · no altera datos)",
+            variable=self.enhance_var,
+            command=self.toggle_enhance,
+        ).pack(side="right")
+
         self.tabs = ttk.Notebook(window)
-        self.tabs.grid(row=2, column=0, sticky="nsew", padx=20)
-        self.live = ttk.Frame(self.tabs, padding=12)
-        self.result = ttk.Frame(self.tabs, padding=12)
-        self.tabs.add(self.live, text="Adquisición")
-        self.tabs.add(self.result, text="Resultados")
+        self.tabs.grid(row=3, column=0, sticky="nsew", padx=18)
+        self.live = ttk.Frame(self.tabs, padding=10)
+        self.result = ttk.Frame(self.tabs, padding=10)
+        self.tabs.add(self.live, text="Adquisición guiada")
+        self.tabs.add(self.result, text="Resultados y rectificación")
         self.build_live()
         self.build_results()
-        self.status = tk.StringVar(value="Identifica la unidad y abre las cámaras para empezar.")
-        ttk.Label(window, textvariable=self.status, padding=(20, 8), style="Muted.TLabel",
-                  wraplength=890).grid(row=3, column=0, sticky="ew")
+
+        self.status = tk.StringVar(value="Verifica la unidad Luma-01 y pulsa «Abrir cámaras» para empezar.")
+        ttk.Label(window, textvariable=self.status, padding=(18, 6), style="Muted.TLabel", wraplength=1200).grid(
+            row=4, column=0, sticky="ew"
+        )
+
+        self.refresh_priors()
         self.update_controls()
         self.window.after(33, self.poll)
-
         if replay:
             self.window.after(100, self.start_replay)
         else:
             self.window.after(100, self.refresh_usb)
+
+    def policy_code(self):
+        return POLICIES[self.policy_label.get()]
+
+    def active_priors(self):
+        return self.priors if self.policy_code() != "scratch" else {}
+
+    def toggle_enhance(self):
+        if self.enhance_var.get():
+            self.enhance_event.set()
+        else:
+            self.enhance_event.clear()
+
+    def on_policy_change(self):
+        self.render_progress()
+        self.update_controls()
+
+    def refresh_priors(self, serial=None):
+        unit = self.unit.get().strip()
+        pattern_key = PATTERNS[self.pattern.get()]
+        try:
+            measured = float(self.bar.get().strip().replace(",", "."))
+        except ValueError:
+            measured = 100.0
+        square_mm = SQUARE_MM[pattern_key] * measured / 100.0
+        if serial is None and self.session:
+            identity = self.session.root / "unidad.json"
+            if identity.is_file():
+                try:
+                    serial = json.loads(identity.read_text()).get("device_sn_sha256")
+                except (OSError, ValueError):
+                    serial = None
+        self.priors = discover_unit_priors(
+            RUNS,
+            unit,
+            pattern=pattern_key,
+            square_mm=square_mm,
+            device_sn_sha256=serial,
+        )
+        if self.priors:
+            parts = []
+            for cam in ("rgb", "left0", "right0"):
+                if cam in self.priors:
+                    p = self.priors[cam]
+                    weak = f" (reforzar bordes: {', '.join(p['weak_edges'])})" if cam == "right0" and p["weak_edges"] else ""
+                    parts.append(f"{NAMES[cam]} p95 {p['held_out_p95_px']:.2f} px{weak}")
+            serial_tag = next((p["device_sn_sha256"][:8] for p in self.priors.values() if p.get("device_sn_sha256")), None)
+            prefix = f"Intrínsecos previos {unit}" + (f" ({serial_tag})" if serial_tag else "")
+            self.prior_summary.set(prefix + " · " + " | ".join(parts))
+            if self.policy_code() == "scratch" and not self.session:
+                self.policy_label.set("Conservar previos")
+        else:
+            self.prior_summary.set(f"Sin intrínsecos previos validados para «{unit}» ({pattern_key}).")
+        self.render_progress()
+        self.update_controls()
 
     def refresh_usb(self):
         if self.closing:
@@ -130,8 +262,10 @@ class CalibrationApp:
             def survey():
                 try:
                     count = len(connected_lumas())
-                    status = {0: "USB · Sin Luma Ultra", 1: "USB · Luma Ultra detectada"}.get(
-                        count, "USB · Conecta una sola Luma Ultra")
+                    status = {
+                        0: "USB · Sin Luma Ultra",
+                        1: "USB · Luma Ultra detectada",
+                    }.get(count, "USB · Conecta una sola Luma Ultra")
                 except (OSError, ValueError, subprocess.SubprocessError):
                     status = "USB · No se pudo consultar macOS"
                 self.events.put(("usb_status", status))
@@ -142,7 +276,7 @@ class CalibrationApp:
     @staticmethod
     def field(container, label, widget, **props):
         field = ttk.Frame(container)
-        field.pack(side="left", padx=(0, 12))
+        field.pack(side="left", padx=(0, 10))
         ttk.Label(field, text=label).pack(anchor="w")
         control = widget(field, **props)
         control.pack()
@@ -150,45 +284,103 @@ class CalibrationApp:
 
     def build_live(self):
         self.live.columnconfigure(0, weight=1)
-        self.live.rowconfigure(0, weight=1)
+        self.live.rowconfigure(1, weight=1)
+
+        guide_box = tk.Frame(self.live, bg="#e6f2f1", bd=1, relief="solid", padx=12, pady=8)
+        guide_box.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        guide_box.columnconfigure(0, weight=1)
+        self.goal_title = tk.StringVar(value="Abre las cámaras y centra el tablero en la zona cian")
+        self.goal_detail = tk.StringVar(value="La app te indicará zona, distancia, inclinación y motivo exacto de cada captura.")
+        self.lock_badge_var = tk.StringVar(value="Sin señal")
+        tk.Label(
+            guide_box,
+            textvariable=self.goal_title,
+            bg="#e6f2f1",
+            fg="#0b464c",
+            font=("TkDefaultFont", 14, "bold"),
+            anchor="w",
+            wraplength=920,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew")
+        tk.Label(
+            guide_box,
+            textvariable=self.goal_detail,
+            bg="#e6f2f1",
+            fg="#355558",
+            font=("TkDefaultFont", 11),
+            anchor="w",
+            wraplength=920,
+            justify="left",
+        ).grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.lock_badge = tk.Label(
+            guide_box,
+            textvariable=self.lock_badge_var,
+            bg="#2c494e",
+            fg="#eef6f5",
+            font=("TkDefaultFont", 11, "bold"),
+            padx=10,
+            pady=4,
+        )
+        self.lock_badge.grid(row=0, column=1, rowspan=2, padx=(12, 0), sticky="e")
+
         previews = self.previews = ttk.Frame(self.live)
-        previews.grid(row=0, column=0, sticky="nsew")
+        previews.grid(row=1, column=0, sticky="nsew")
+        previews.rowconfigure(0, weight=1)
+
         self.views, self.camera_hint, self.count, self.coverage = {}, {}, {}, {}
         self.cards, self.panels = {}, {}
         for name in CAMERA_ORDER:
             card = ttk.Frame(previews, padding=(5, 2, 5, 2))
             self.cards[name] = card
             card.columnconfigure(0, weight=1)
-            ttk.Label(card, text=NAMES[name], style="Camera.TLabel").grid(sticky="w")
-            panel = tk.Frame(card, bg="#192c31", height=203)
+            card.rowconfigure(1, weight=1)
+            ttk.Label(card, text=NAMES[name], style="Camera.TLabel").grid(row=0, column=0, sticky="w")
+            panel = tk.Frame(card, bg="#192c31", height=320)
             self.panels[name] = panel
-            panel.grid(row=1, column=0, sticky="ew", pady=(5, 4))
+            panel.grid(row=1, column=0, sticky="nsew", pady=(4, 4))
             panel.pack_propagate(False)
             view = tk.Label(panel, text="Sin señal", background="#192c31", foreground="#d6e5e3")
             view.image = view.frame = None
             view.pack(expand=True, fill="both")
             self.views[name] = view
             self.camera_hint[name] = tk.StringVar(value="En espera")
-            ttk.Label(card, textvariable=self.camera_hint[name], style="Muted.TLabel").grid(sticky="w")
-            self.count[name] = ttk.Label(card, text="0 capturas", wraplength=280)
-            self.count[name].grid(sticky="w", pady=(4, 2))
+            ttk.Label(card, textvariable=self.camera_hint[name], style="Muted.TLabel").grid(row=2, column=0, sticky="w")
+            self.count[name] = ttk.Label(card, text="0 capturas", wraplength=320)
+            self.count[name].grid(row=3, column=0, sticky="w", pady=(2, 2))
             cover = tk.Canvas(card, width=133, height=45, highlightthickness=0, background=card_style_bg(self.window))
-            cover.grid(sticky="w")
+            cover.grid(row=4, column=0, sticky="w")
             self.coverage[name] = cover
+
         self.pair_text = tk.StringVar()
-        ttk.Label(self.live, textvariable=self.pair_text, wraplength=850).grid(sticky="ew", pady=(4, 3))
-        self.advice = tk.StringVar(value="Mueve el tablero por los bordes, cambia la distancia e inclínalo en ambos ejes.")
-        ttk.Label(self.live, textvariable=self.advice, wraplength=850, style="Muted.TLabel").grid(sticky="ew", pady=(0, 5))
+        ttk.Label(self.live, textvariable=self.pair_text, wraplength=1160).grid(row=2, column=0, sticky="ew", pady=(6, 2))
+
+        self.feedback_var = tk.StringVar(value="Esperando capturas… (verde = guardada · ámbar = motivo exacto de rechazo)")
+        self.feedback_label = tk.Label(
+            self.live,
+            textvariable=self.feedback_var,
+            bg="#eef4f4",
+            fg=INK,
+            anchor="w",
+            padx=10,
+            pady=5,
+            font=("TkDefaultFont", 11),
+            wraplength=1160,
+            justify="left",
+        )
+        self.feedback_label.grid(row=3, column=0, sticky="ew", pady=(2, 6))
+
         self.progress = ttk.Progressbar(self.live, maximum=100)
-        self.progress.grid(sticky="ew", pady=(0, 5))
+        self.progress.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+
         actions = ttk.Frame(self.live)
-        actions.grid(sticky="ew")
+        actions.grid(row=5, column=0, sticky="ew")
         self.capture_button = ttk.Button(actions, text="Abrir cámaras", command=self.toggle_source)
         self.capture_button.pack(side="left")
-        self.solve_button = ttk.Button(actions, text="Calibrar", command=self.solve)
+        self.solve_button = ttk.Button(actions, text="Calibrar estéreo", command=self.solve)
         self.solve_button.pack(side="left", padx=8)
         self.progress_text = ttk.Label(actions, text="0 %")
         self.progress_text.pack(side="right")
+
         self.layout_cameras()
         self.render_progress()
 
@@ -200,10 +392,15 @@ class CalibrationApp:
         for index, name in enumerate(CAMERA_ORDER):
             self.cards[name].grid_remove()
             self.previews.columnconfigure(index, weight=0, uniform="")
-        for index, name in enumerate(name for name in CAMERA_ORDER if name in active):
-            self.previews.columnconfigure(index, weight=1, uniform="camera")
+        visible = [name for name in CAMERA_ORDER if name in active]
+        for index, name in enumerate(visible):
+            if self.mode() == "stereo_rgb":
+                weight = 3 if name in ("left0", "right0") else 2
+                self.previews.columnconfigure(index, weight=weight)
+            else:
+                self.previews.columnconfigure(index, weight=1, uniform="camera")
             self.cards[name].grid(row=0, column=index, sticky="nsew")
-            self.panels[name].configure(height=305 if len(active) == 1 else 237)
+            self.panels[name].configure(height=360 if len(visible) <= 2 else 310)
 
     def select_mode(self, _event=None):
         self.clear_views()
@@ -219,7 +416,7 @@ class CalibrationApp:
         self.attempt = ttk.Combobox(controls, state="readonly", width=31)
         self.attempt.pack(side="left", padx=(0, 8))
         self.attempt.bind("<<ComboboxSelected>>", self.select_attempt)
-        self.artifact = ttk.Combobox(controls, state="readonly", width=31)
+        self.artifact = ttk.Combobox(controls, state="readonly", width=34)
         self.artifact.pack(side="left")
         self.artifact.bind("<<ComboboxSelected>>", self.select_image)
         ttk.Button(controls, text="Mostrar archivos", command=self.open_folder).pack(side="right")
@@ -228,8 +425,17 @@ class CalibrationApp:
         body = ttk.Panedwindow(self.result, orient="horizontal")
         body.grid(row=2, sticky="nsew")
         text_panel = ttk.Frame(body)
-        self.metrics = tk.Text(text_panel, width=46, height=13, wrap="word", relief="flat",
-                               background="#f2f6f5", foreground=INK, padx=10, pady=10)
+        self.metrics = tk.Text(
+            text_panel,
+            width=48,
+            height=13,
+            wrap="word",
+            relief="flat",
+            background="#f2f6f5",
+            foreground=INK,
+            padx=10,
+            pady=10,
+        )
         scroll = ttk.Scrollbar(text_panel, command=self.metrics.yview)
         self.metrics.configure(yscrollcommand=scroll.set, state="disabled")
         scroll.pack(side="right", fill="y")
@@ -251,7 +457,6 @@ class CalibrationApp:
             lock.close()
             raise ValueError("Esta sesión está abierta en otra instancia.") from error
         try:
-            # Read after taking ownership so the capture list includes the previous writer's last pose.
             session = Acquisition(path)
         except Exception:
             lock.close()
@@ -263,6 +468,7 @@ class CalibrationApp:
         self.unit.set(config["unit"])
         self.pattern.set(next(label for label, value in PATTERNS.items() if value == config["pattern"]))
         self.bar.set(str(config["measured_100mm"]))
+        self.refresh_priors()
         self.render_progress()
         self.refresh_results()
         self.status.set(f"Sesión de {config['unit']} · {len(session.captures)} poses guardadas")
@@ -293,6 +499,7 @@ class CalibrationApp:
         self.pattern.set(next(iter(PATTERNS)))
         self.bar.set("100.0")
         self.clear_views()
+        self.refresh_priors()
         self.render_progress()
         self.refresh_results()
         self.update_controls()
@@ -316,11 +523,20 @@ class CalibrationApp:
             self.paused.clear()
             self.clear_views()
             mode = self.mode()
+            priors = dict(self.active_priors())
 
             def run():
                 try:
-                    capture_live(self.session, self.stop, self.paused, self.publish,
-                                 lambda status: self.events.put(("status", status)), mode)
+                    capture_live(
+                        self.session,
+                        self.stop,
+                        self.paused,
+                        self.publish,
+                        lambda status: self.events.put(("status", status)),
+                        mode,
+                        prior_info=priors,
+                        enhance_event=self.enhance_event,
+                    )
                 except Exception as error:
                     self.events.put(("source_error", str(error)))
                 finally:
@@ -339,7 +555,7 @@ class CalibrationApp:
 
             def run():
                 try:
-                    preview_recording(self.replay, vision, self.stop, self.publish)
+                    preview_recording(self.replay, vision, self.stop, self.publish, enhance_event=self.enhance_event)
                 except Exception as error:
                     self.events.put(("source_error", str(error)))
                 finally:
@@ -351,16 +567,18 @@ class CalibrationApp:
         except (OSError, ValueError) as error:
             self.status.set(str(error))
 
-    def publish(self, images, statuses, record):
-        self.frames.append((dict(images), dict(statuses)))
+    def publish(self, images, statuses, ui_state=None, record=None, rejection_reason=None):
+        self.frames.append((dict(images), dict(statuses), dict(ui_state) if ui_state else None))
         if record:
             names = ", ".join(NAMES[name] for name in record["views"])
             category = {"train": "ajuste", "tune": "modelos", "test": "validación"}[record["partition"]]
-            self.events.put(("capture", f"Pose {record['id']} guardada para {category} · {names}"))
+            self.events.put(("capture", f"✓ Pose #{record['id']} guardada ({category}) · {names}"))
+        elif rejection_reason:
+            self.events.put(("rejection", rejection_reason))
 
     def poll(self):
         try:
-            images, statuses = self.frames.pop()
+            images, statuses, ui_state = self.frames.pop()
         except IndexError:
             pass
         else:
@@ -368,8 +586,13 @@ class CalibrationApp:
                 frame = images.get(name)
                 if frame is not None and frame is not view.frame:
                     first = view.image is None
-                    view.image = photo(frame, max(80, view.winfo_width()-4),
-                                       max(100, view.winfo_height()-4), view, reuse=view.image)
+                    view.image = photo(
+                        frame,
+                        max(120, view.winfo_width() - 4),
+                        max(120, view.winfo_height() - 4),
+                        view,
+                        reuse=view.image,
+                    )
                     view.frame = frame
                     if first:
                         view.configure(image=view.image, text="")
@@ -379,6 +602,23 @@ class CalibrationApp:
                 hint = statuses.get(name, "En espera")
                 if self.camera_hint[name].get() != hint:
                     self.camera_hint[name].set(hint)
+            if ui_state:
+                self.goal_title.set(ui_state["goal_title"])
+                self.goal_detail.set(ui_state["goal_detail"])
+                st = ui_state.get("stereo_state")
+                if st is None:
+                    self.lock_badge_var.set("En espera")
+                    self.lock_badge.configure(bg="#2c494e")
+                elif st[0] and st[2]:
+                    self.lock_badge_var.set(f"✓ L0 + R0 + RGB ({st[1]} esq.)")
+                    self.lock_badge.configure(bg="#147a43")
+                elif st[0]:
+                    self.lock_badge_var.set(f"✓ L0 + R0 ({st[1]} esq.)")
+                    self.lock_badge.configure(bg="#147a43")
+                else:
+                    self.lock_badge_var.set(f"Par incompleto ({st[1]}/8)")
+                    self.lock_badge.configure(bg="#9c5b19")
+
         while not self.events.empty():
             event, value = self.events.get()
             if event == "usb_status":
@@ -395,18 +635,27 @@ class CalibrationApp:
                 self.paused.clear()
                 self.update_controls()
                 if value:
+                    self.refresh_priors()
                     self.refresh_results(value)
                     self.tabs.select(self.result)
-                    self.status.set("Intento guardado. Puedes seguir adquiriendo poses en la misma sesión.")
+                    self.status.set("Calibración guardada en nuevo intento sin sobrescribir las previas.")
             elif event == "capture":
                 self.render_progress()
                 self.update_controls()
+                self.feedback_var.set(value)
+                self.feedback_label.configure(bg="#dcf5e6", fg="#104f2c")
                 self.status.set(value)
+            elif event == "rejection":
+                self.feedback_var.set(f"⚠ {value}")
+                self.feedback_label.configure(bg="#fdebd0", fg="#7c3a0a")
             elif event in ("source_error", "solve_error"):
                 prefix = "Cámaras" if event == "source_error" else "Cálculo"
                 self.status.set(f"{prefix}: {value}")
+                self.feedback_var.set(f"⚠ {prefix}: {value}")
+                self.feedback_label.configure(bg="#fadbd8", fg="#78281f")
             else:
                 self.status.set(value)
+
         if self.closing and not self.busy():
             if self.session_lock:
                 self.session_lock.close()
@@ -419,60 +668,107 @@ class CalibrationApp:
             view.image = view.frame = None
             view.configure(image="", text="Sin señal")
             self.camera_hint[name].set("En espera")
+        self.lock_badge_var.set("En espera")
+        self.lock_badge.configure(bg="#2c494e")
 
     def render_progress(self):
         mode = self.mode()
         active = MODE_CAMERAS[mode]
         pairs = tuple(pair for pair in PAIRS if all(name in active for name in pair))
+        priors = self.active_priors()
+        prior_coverage = {
+            cam: np.asarray(entry["coverage_mask"], dtype=bool)
+            for cam, entry in priors.items()
+            if "coverage_mask" in entry
+        }
         if self.session:
-            totals, maps, tips, progress, self.ready = self.session.progress(mode)
+            totals, maps, _, progress, self.ready = self.session.progress(mode, prior_coverage=prior_coverage)
         else:
-            totals, maps, tips, progress, self.ready = {}, {}, {}, 0., False
+            totals, maps, progress, self.ready = {}, {}, 0.0, False
+
         for name in CAMERA_ORDER:
             count = totals.get(name, [0, 0, 0])
-            self.count[name].configure(text=f"{sum(count)} individuales · {count[0]} ajuste / {count[1]} modelos / {count[2]} valid.")
+            prior_entry = priors.get(name)
+            if prior_entry and mode in ("stereo", "stereo_rgb"):
+                weak = f" · falta: {', '.join(prior_entry['weak_edges'])}" if (name == "right0" and prior_entry["weak_edges"]) else ""
+                self.count[name].configure(
+                    text=f"Previa p95 {prior_entry['held_out_p95_px']:.2f} px{weak} · +{sum(count)} nuevas"
+                )
+            else:
+                self.count[name].configure(
+                    text=f"{sum(count)} poses · {count[0]} ajuste / {count[1]} mod. / {count[2]} valid."
+                )
             canvas = self.coverage[name]
             canvas.delete("all")
-            mask = maps.get(name, [[False]*4]*3)
-            for y, row in enumerate(mask):
-                for x, filled in enumerate(row):
-                    canvas.create_rectangle(33*x, 15*y, 33*x+30, 15*y+12,
-                                            fill=TEAL if filled else EMPTY, outline="")
+            mask = maps.get(name, np.zeros((3, 4), dtype=bool))
+            p_mask = prior_coverage.get(name)
+            for y in range(3):
+                for x in range(4):
+                    if bool(mask[y][x]):
+                        color = TEAL
+                    elif p_mask is not None and bool(p_mask[y][x]):
+                        color = PRIOR_TEAL
+                    else:
+                        color = EMPTY
+                    canvas.create_rectangle(33 * x, 15 * y, 33 * x + 30, 15 * y + 12, fill=color, outline="")
+
         assignments = []
         for a, b in pairs:
             train, _, test = totals.get((a, b), [0, 0, 0])
-            assignments.append(f"{NAMES[a]}–{NAMES[b]}   {train} ajuste / {test} validación")
-        self.pair_text.set("Poses comunes   ·   " + "     |     ".join(assignments) if assignments else "")
-        priority = next((tips[name] for name in pairs if name in tips), "")
-        optical = [f"{NAMES[name]} · {tips[name]}" for name in CAMERA_ORDER if name in tips]
-        advice = "   |   ".join(filter(None, (priority, *optical[:1])))
-        self.advice.set(advice or ("Cobertura suficiente. Puedes calibrar." if self.ready else
-                                  "Varía la posición y la inclinación para completar las poses reservadas."))
-        self.progress.configure(value=100*progress)
-        self.progress_text.configure(text="Listo para calibrar" if self.ready else f"{min(99, int(100*progress))} %")
+            tag = " (opcional)" if (mode == "stereo_rgb" and (a == "rgb" or b == "rgb")) else ""
+            assignments.append(f"{NAMES[a]}–{NAMES[b]}{tag}: {train} ajuste / {test} validación")
+        self.pair_text.set("Pares sincronizados   ·   " + "     |     ".join(assignments) if assignments else "")
+
+        goal = next_goal(mode, self.session, priors)
+        self.goal_title.set(goal.title)
+        self.goal_detail.set(goal.detail)
+
+        self.progress.configure(value=100 * progress)
+        self.progress_text.configure(
+            text="Listo para calibrar" if self.ready else f"{min(99, int(100 * progress))} %"
+        )
 
     def update_controls(self):
         running = self.source_thread is not None
-        self.capture_button.configure(text="Cerrar cámaras" if running else "Abrir cámaras",
-                                      state="disabled" if self.replay or self.closing else "normal")
-        self.solve_button.configure(state="normal" if self.ready and not self.solve_thread and not self.closing else "disabled")
+        self.capture_button.configure(
+            text="Cerrar cámaras" if running else "Abrir cámaras",
+            state="disabled" if self.replay or self.closing else "normal",
+        )
+        mode = self.mode()
+        self.solve_button.configure(
+            text="Calibrar estéreo" if mode in ("stereo", "stereo_rgb") else "Calibrar",
+            state="normal" if self.ready and not self.solve_thread and not self.closing else "disabled",
+        )
         self.new_button.configure(state="disabled" if self.busy() or self.replay else "normal")
         state = "disabled" if self.session or self.replay else "normal"
         self.unit_entry.configure(state=state)
         self.bar_entry.configure(state=state)
         self.pattern_box.configure(state="readonly" if state == "normal" else "disabled")
         self.mode_box.configure(state="disabled" if self.busy() or self.replay else "readonly")
+        self.policy_box.configure(state="disabled" if self.busy() or self.replay else "readonly")
 
     def solve(self):
         session = self.session
         captures = list(session.captures)
         mode = self.mode()
+        policy = self.policy_code()
+        priors = dict(self.active_priors())
         self.paused.set()
-        self.status.set(f"Calibrando {MODE_TITLES[mode]} y validando las poses reservadas…")
+        self.status.set(f"Calibrando {MODE_TITLES[mode]} y validando poses reservadas…")
 
         def run():
             try:
-                out, _ = calibrate_attempt(session.root, captures, session.config, session.target, revision(), mode)
+                out, _ = calibrate_attempt(
+                    session.root,
+                    captures,
+                    session.config,
+                    session.target,
+                    revision(),
+                    mode,
+                    prior_intrinsics=priors,
+                    intrinsics_policy=policy,
+                    runs_root=RUNS,
+                )
                 self.events.put(("solve_done", out))
             except Exception as error:
                 self.events.put(("solve_error", str(error)))
@@ -500,40 +796,111 @@ class CalibrationApp:
         if file:
             try:
                 result = json.loads(file.read_text())
-                title = "Validación interna aprobada" if result["passes_quality_checks"] else "La calibración necesita revisión"
-                mode = MODE_TITLES[result.get("mode", "rig")]
-                lines = [f"{result['session']['unit']} · {mode} · {len(result['validation_pose_ids'])} poses reservadas", ""]
-                for name, optical in result["optics"].items():
-                    lines += [f"{NAMES[name]} · {optical['model']}",
-                              f"Ajuste RMS {optical['train_rms_px']:.2f} px   ·   Validación p95 {optical['held_out_p95_px']:.2f} px",
-                              f"fx {optical['K'][0][0]:.1f}   fy {optical['K'][1][1]:.1f}   cx {optical['K'][0][2]:.1f}   cy {optical['K'][1][2]:.1f}",
-                              "D  " + ", ".join(f"{value:.4g}" for row in optical["D"] for value in row)]
-                    models = result["diagnostics"][name]["models"]
-                    lines.extend(f"Comparación {model} · p95 {score['held_out_p95_px']:.2f} px"
-                                 if isinstance(score, dict) else f"{model} · ajuste fallido"
-                                 for model, score in models.items())
-                    residuals = result["diagnostics"][name].get("validation_pose_rms_px", {})
-                    lines += ["RMS por pose (px)  " + ", ".join(f"#{key} {value:.2f}"
-                                                                 for key, value in residuals.items()), ""]
-                for transform in result["transforms"].values():
-                    a, b = [NAMES[transform[key]] for key in ("from", "to")]
-                    length = 1000*sum(component**2 for component in transform["t_m"])**.5
-                    lines.append(f"{a} → {b} · separación {length:.1f} mm · transferencia p95 "
-                                 f"{transform['validation_transfer_p95_px']:.2f} px")
+                title = (
+                    "Validación interna aprobada"
+                    if result["passes_quality_checks"]
+                    else "La calibración necesita revisión"
+                )
+                mode = MODE_TITLES.get(result.get("mode", "rig"), result.get("mode", "rig"))
+                policy = result.get("intrinsics_policy", "scratch")
+                policy_txt = {
+                    "preserve": "intrínsecos previos conservados",
+                    "refine": "intrínsecos refinados (nuevo intento)",
+                    "scratch": "desde cero",
+                }.get(policy, policy)
+                lines = [
+                    f"{result['session']['unit']} · {mode} · {len(result['validation_pose_ids'])} poses de validación",
+                    f"Política óptica: {policy_txt}",
+                    "",
+                ]
+                if result.get("transforms"):
+                    lines.append("=== TRANSFORMACIONES RELATIVAS ===")
+                    for transform in result["transforms"].values():
+                        a, b = [NAMES[transform[key]] for key in ("from", "to")]
+                        baseline = transform.get("baseline_mm", 1000 * sum(c**2 for c in transform["t_m"]) ** 0.5)
+                        pos = transform.get("pos_to_in_from_mm")
+                        rot = transform.get("rotation_deg", {})
+                        lines.append(
+                            f"{a} → {b} · separación {baseline:.1f} mm · transf. p95 {transform['validation_transfer_p95_px']:.2f} px"
+                        )
+                        if pos:
+                            lines.append(f"  Posición de {b} en {a}: ΔX={pos[0]:+.1f}  ΔY={pos[1]:+.1f}  ΔZ={pos[2]:+.1f} mm")
+                        if rot:
+                            lines.append(
+                                f"  Rotación: {rot['total']:.2f}° (pitch {rot['pitch']:+.2f}° · yaw {rot['yaw']:+.2f}° · roll {rot['roll']:+.2f}°)"
+                            )
+                    lines.append("")
+
                 if "rectification" in result:
                     rect = result["rectification"]
-                    lines.append(f"Rectificación L0–R0 · error en {rect['cross_axis']} p95 {rect['p95_px']:.2f} px")
-                if "closure" in result["diagnostics"]:
+                    lines += [
+                        f"Rectificación L0–R0 · error en {rect['cross_axis']} p50 {rect['p50_px']:.2f} px / p95 {rect['p95_px']:.2f} px",
+                        "",
+                    ]
+                if "closure" in result.get("diagnostics", {}):
                     closure = result["diagnostics"]["closure"]
-                    lines.append(f"Cierre · {closure['rotation_deg']:.2f}° · {1000*closure['translation_m']:.1f} mm")
+                    lines += [
+                        f"Cierre triangular (3 cámaras) · {closure['rotation_deg']:.2f}° · {1000 * closure['translation_m']:.1f} mm",
+                        "",
+                    ]
+
+                phys = result.get("physical_reference", {})
+                if phys:
+                    lines.append("=== REFERENCIA FÍSICA (orientativa, no restrictiva) ===")
+                    for entry in phys.values():
+                        line = f"• {entry['label']}: {entry['estimated_baseline_mm']:.1f} mm (ref. física {entry['physical_ref_baseline_mm']:.0f} mm"
+                        if "codex_indirect_baseline_mm" in entry:
+                            line += f", Codex {entry['codex_indirect_baseline_mm']:.0f} mm"
+                        line += ")"
+                        lines.append(line)
+                        if "estimated_dy_mm" in entry:
+                            lines.append(f"  ΔY={entry['estimated_dy_mm']:+.1f} mm (ref. {entry['physical_ref_dy_mm']:+.0f} mm)")
+                        if "estimated_pitch_deg" in entry:
+                            lo, hi = entry["physical_ref_pitch_deg_range"]
+                            lines.append(f"  Pitch relativo: {entry['estimated_pitch_deg']:+.1f}° (ref. {lo:.0f}–{hi:.0f}°)")
+                    lines.append("")
+
+                lines.append("=== ÓPTICAS E INTRÍNSECOS ===")
+                for name, optical in result["optics"].items():
+                    diag = result["diagnostics"][name]
+                    src = diag.get("source", "calibrada")
+                    src_label = {"prior_preserved": "previa conservada"}.get(src, src)
+                    lines += [
+                        f"{NAMES[name]} · {optical['model']} ({src_label})",
+                        f"  Ajuste RMS {optical['train_rms_px']:.2f} px · Validación p95 {optical['held_out_p95_px']:.2f} px",
+                        f"  fx {optical['K'][0][0]:.1f}  fy {optical['K'][1][1]:.1f}  cx {optical['K'][0][2]:.1f}  cy {optical['K'][1][2]:.1f}",
+                        "  D  " + ", ".join(f"{value:.4g}" for row in optical["D"] for value in (row if isinstance(row, list) else [row])),
+                    ]
+                    comp = diag.get("prior_comparison")
+                    if comp:
+                        lines.append(
+                            f"  Comparación vs previa: p95 {comp['prior_p95_px']:.2f} → {comp['refined_p95_px']:.2f} px "
+                            f"(+{comp['reused_poses']} poses previas)"
+                        )
+                    residuals = diag.get("validation_pose_rms_px", {})
+                    if residuals:
+                        lines.append("  RMS por pose (px): " + ", ".join(f"#{k} {v:.2f}" for k, v in residuals.items()))
+                    lines.append("")
+
                 if result["warnings"]:
-                    lines += ["", "Qué revisar", *[f"• {warning}" for warning in result["warnings"]],
-                              "", "Vuelve a Adquisición y añade poses. Cada cálculo guarda un intento aparte."]
-                choices = [("Estéreo rectificado", "estereo_rectificado.png")]
+                    lines += [
+                        "Qué revisar",
+                        *[f"• {warning}" for warning in result["warnings"]],
+                        "",
+                        "Vuelve a Adquisición guiada y añade poses. Cada cálculo guarda un intento aparte.",
+                    ]
+                choices = [
+                    ("Estéreo rectificado", "estereo_rectificado.png"),
+                    ("Estéreo rectificado (esquinas)", "estereo_rectificado_esquinas.png"),
+                ]
                 for name in CAMERA_ORDER:
-                    choices += [(f"{NAMES[name]} · Original y corregida", f"{name}_comparacion.png"),
-                                (f"{NAMES[name]} · Error de reproyección", f"{name}_reproyeccion.png")]
-                self.artifacts = {label: file.parent / path for label, path in choices if (file.parent / path).is_file()}
+                    choices += [
+                        (f"{NAMES[name]} · Original y corregida", f"{name}_comparacion.png"),
+                        (f"{NAMES[name]} · Error de reproyección", f"{name}_reproyeccion.png"),
+                    ]
+                self.artifacts = {
+                    label: file.parent / path for label, path in choices if (file.parent / path).is_file()
+                }
             except (OSError, ValueError, TypeError, KeyError) as error:
                 title = "No se pudo leer el intento"
                 lines = [str(error)]
@@ -560,8 +927,12 @@ class CalibrationApp:
         if path:
             image = cv.imread(str(path))
             if image is not None:
-                widget.image = photo(image, max(150, widget.winfo_width()-12),
-                                     max(120, widget.winfo_height()-12), widget)
+                widget.image = photo(
+                    image,
+                    max(150, widget.winfo_width() - 12),
+                    max(120, widget.winfo_height() - 12),
+                    widget,
+                )
                 caption = ""
         widget.configure(image=widget.image if widget.image else "", text=caption)
 
@@ -592,8 +963,10 @@ def main():
     cv.setNumThreads(2)
     window = tk.Tk()
     app = CalibrationApp(window, options.replay)
+
     def interrupt(_signal, _frame):
         app.close()
+
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     window.mainloop()
