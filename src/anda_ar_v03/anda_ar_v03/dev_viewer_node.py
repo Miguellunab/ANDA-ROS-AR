@@ -15,7 +15,12 @@ from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 
-from anda_ar_v03.dev_dashboard import PREVIEW_PARAM_SPECS, get_preview_button_rects
+from anda_ar_v03.dev_dashboard import (
+    PREVIEW_PARAM_SPECS,
+    V033_PARAM_SPECS,
+    get_preview_button_rects,
+    get_v033_button_rects,
+)
 
 
 class DevViewerNode(Node):
@@ -26,10 +31,15 @@ class DevViewerNode(Node):
         self.declare_parameter("topic", "/anda/v03/debug_image/compressed")
         self.declare_parameter("window_name", "ANDA V0.3.0 Dev Viewer")
         self.declare_parameter("preview_ui", False)
+        self.declare_parameter("ui_mode", "")
 
         self.topic = str(self.get_parameter("topic").value)
         self.win_name = str(self.get_parameter("window_name").value)
         self.preview_ui = bool(self.get_parameter("preview_ui").value)
+        raw_ui_mode = str(self.get_parameter("ui_mode").value or "").strip().lower()
+        self.ui_mode = raw_ui_mode if raw_ui_mode else ("v032" if self.preview_ui else "legacy")
+        if self.ui_mode == "v033":
+            self.preview_ui = True
 
         self._lock = threading.Lock()
         self._latest_bgr: Optional[np.ndarray] = None
@@ -37,8 +47,10 @@ class DevViewerNode(Node):
         self._ui_initialized: bool = False
         self._quit_requested: bool = False
         self._selected_param: str = "spacing"
-        self._param_steps = {p: step for p, _, step in PREVIEW_PARAM_SPECS}
-        self._button_rects = get_preview_button_rects()
+        specs = V033_PARAM_SPECS if self.ui_mode == "v033" else PREVIEW_PARAM_SPECS
+        self._param_specs = specs
+        self._param_steps = {p: step for p, _, step in specs}
+        self._button_rects = get_v033_button_rects() if self.ui_mode == "v033" else get_preview_button_rects()
 
         self.ctrl_pub = self.create_publisher(String, "/anda/v03/control", 10)
         self.sub = self.create_subscription(CompressedImage, self.topic, self._on_img, 2)
@@ -80,7 +92,7 @@ class DevViewerNode(Node):
         with self._lock:
             img = None if self._latest_bgr is None else self._latest_bgr
         if img is None:
-            h_init = 680 if self.preview_ui else 540
+            h_init = 760 if self.ui_mode == "v033" else (680 if self.preview_ui else 540)
             w_init = 1280 if self.preview_ui else 1240
             img = np.zeros((h_init, w_init, 3), dtype=np.uint8)
             cv2.putText(
@@ -113,7 +125,12 @@ class DevViewerNode(Node):
         if key == 27 or key in (ord("q"), ord("Q")):
             self.send_ctrl({"cmd": "quit"})
             return False
-        if self.preview_ui and ord("1") <= key <= ord("8"):
+        if self.ui_mode == "v033" and (ord("1") <= key <= ord("9") or key == ord("0")):
+            idx = 9 if key == ord("0") else (key - ord("1"))
+            p_name = self._param_specs[idx][0]
+            self._selected_param = p_name
+            self.send_ctrl({"cmd": "select_param", "param": p_name})
+        elif self.preview_ui and ord("1") <= key <= ord("8"):
             idx = key - ord("1")
             p_name = PREVIEW_PARAM_SPECS[idx][0]
             self._selected_param = p_name
@@ -132,6 +149,18 @@ class DevViewerNode(Node):
             self.send_ctrl({"cmd": "toggle_hud"})
         elif key in (ord("v"), ord("V")):
             self.send_ctrl({"cmd": "toggle_record"})
+        elif key in (ord("m"), ord("M"), 32):
+            self.send_ctrl({"cmd": "mark_incident"})
+        elif key in (ord("b"), ord("B")):
+            self.send_ctrl({"cmd": "toggle_stable_hybrid"})
+        elif key in (ord("p"), ord("P")):
+            self.send_ctrl({"cmd": "toggle_near_proximity"})
+        elif key in (ord("f"), ord("F")):
+            self.send_ctrl({"cmd": "toggle_motion_filter_mode"})
+        elif key in (ord("o"), ord("O")):
+            self.send_ctrl({"cmd": "toggle_projection_overlay"})
+        elif key in (ord("k"), ord("K")):
+            self.send_ctrl({"cmd": "save_config_copy"})
         elif key in (ord("+"), ord("=")):
             self.send_ctrl({"cmd": "eye_height_delta", "delta": 0.05})
         elif key in (ord("-"), ord("_")):

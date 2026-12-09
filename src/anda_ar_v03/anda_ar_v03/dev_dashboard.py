@@ -1047,3 +1047,200 @@ def compose_preview_dashboard(
         cv2.LINE_AA,
     )
     return canvas
+
+
+V033_PARAM_SPECS: List[Tuple[str, str, float]] = [
+    ("spacing", "[1] Sep", 0.02),
+    ("width", "[2] Ancho", 0.05),
+    ("thickness", "[3] Grosor", 0.25),
+    ("max_lines", "[4] Cant", 1.0),
+    ("min_dist", "[5] DistMin", 0.02),
+    ("gaze_enter", "[6] Incl.ON", 1.0),
+    ("gaze_exit", "[7] Incl.OFF", 1.0),
+    ("eye_height", "[8] AlturaP", 0.02),
+    ("pitch_offset", "[9] PitchOpt", 0.5),
+    ("hfov", "[0] HFOV", 0.5),
+]
+
+V033_ACTION_SPECS: List[Tuple[str, Dict[str, Any]]] = [
+    ("[L] Modo", {"cmd": "cycle_heading_mode"}),
+    ("[P] Prox", {"cmd": "toggle_near_proximity"}),
+    ("[D] Mirada", {"cmd": "toggle_down_gaze"}),
+    ("[F] Filtro", {"cmd": "toggle_motion_filter_mode"}),
+    ("[V] Grabar", {"cmd": "toggle_record"}),
+    ("[M] Incid.", {"cmd": "mark_incident"}),
+    ("[W] Guardar", {"cmd": "save_calibration"}),
+    ("[Q] Salir", {"cmd": "quit"}),
+]
+
+
+def get_v033_button_rects() -> List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]]:
+    """Devuelve lista de ((x0, y0, x1, y1), cmd_payload, label) para clics en el visor Mac V0.3.3."""
+    rects: List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]] = []
+    card_w, card_h, gap = 244, 62, 8
+    x_start, y_row0, y_row_step = 14, 536, 68
+    for idx, (param, label, step) in enumerate(V033_PARAM_SPECS):
+        row = idx // 5
+        col = idx % 5
+        x0 = x_start + col * (card_w + gap)
+        y0 = y_row0 + row * y_row_step
+        rects.append(((x0, y0, x0 + card_w, y0 + 36), {"cmd": "select_param", "param": param}, label))
+        rects.append(((x0 + 8, y0 + 38, x0 + 114, y0 + 58), {"cmd": "adjust_param", "param": param, "delta": -step}, "-"))
+        rects.append(((x0 + 130, y0 + 38, x0 + 236, y0 + 58), {"cmd": "adjust_param", "param": param, "delta": step}, "+"))
+
+    btn_w, btn_h, btn_gap = 150, 36, 8
+    y_btn = 680
+    for idx, (label, payload) in enumerate(V033_ACTION_SPECS):
+        bx0 = 14 + idx * (btn_w + btn_gap)
+        rects.append(((bx0, y_btn, bx0 + btn_w, y_btn + btn_h), dict(payload), label))
+    return rects
+
+
+def compose_v033_dashboard(
+    core: SpatialFloorCore,
+    status: SpatialStatus,
+    recording: bool = False,
+    selected_param: str = "spacing",
+    save_toast: str = "",
+    highlight_projection_area: bool = True,
+    incident_count: int = 0,
+) -> np.ndarray:
+    """Compone panel interactivo 1280x760 para ANDA V0.3.3 Preview en la pantalla del Mac."""
+    base = compose_preview_dashboard(
+        core,
+        status,
+        recording=recording,
+        selected_param=selected_param,
+        save_toast="",
+        highlight_projection_area=highlight_projection_area,
+    )
+    panel_w, panel_h = 1280, 760
+    canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
+    canvas[:] = (16, 18, 22)
+    # Copiar sección superior (cabecera, cámara RGB, BEV y telemetría) hasta y=522
+    canvas[:522, :] = base[:522, :]
+
+    # Reemplazar cabecera para reflejar V0.3.3
+    cv2.rectangle(canvas, (0, 0), (panel_w, 34), (24, 34, 46), -1)
+    cv2.putText(
+        canvas,
+        "ANDA V0.3.3 PREVIEW | ECO 60Hz OLED | PROGRESIVO + PROXIMIDAD + REGISTRO",
+        (14, 22),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.46,
+        (115, 225, 255),
+        1,
+        cv2.LINE_AA,
+    )
+    mode_map = {
+        "move_aligned": ("MODO: ESTABLE", (45, 210, 95)),
+        "hybrid_preview": ("MODO: HIBRIDO", (40, 195, 255)),
+        "locked": ("MODO: BLOQUEADO", (70, 145, 255)),
+    }
+    mode_txt, mode_col = mode_map.get(status.heading_mode, (status.heading_mode, (200, 200, 200)))
+    cv2.rectangle(canvas, (panel_w - 220, 5), (panel_w - 12, 29), (16, 20, 26), -1)
+    cv2.rectangle(canvas, (panel_w - 220, 5), (panel_w - 12, 29), mode_col, 1)
+    cv2.putText(canvas, mode_txt, (panel_w - 210, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, mode_col, 1, cv2.LINE_AA)
+
+    if save_toast:
+        is_inc = "INCIDENCIA" in save_toast.upper()
+        t_bg = (30, 56, 86) if is_inc else (26, 75, 42)
+        t_fg = (120, 220, 255) if is_inc else (170, 255, 190)
+        cv2.rectangle(canvas, (panel_w - 500, 5), (panel_w - 230, 29), t_bg, -1)
+        cv2.putText(canvas, save_toast[:30], (panel_w - 490, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.42, t_fg, 1, cv2.LINE_AA)
+
+    # Franja extra bajo cámara/telemetría para frecuencia del filtro causal e incidencias
+    cv2.rectangle(canvas, (14, 496), (panel_w - 14, 524), (20, 24, 30), -1)
+    filt_tag = "ADAPT" if status.motion_filter_rate_mode == "adaptive" else (
+        "FIJO" if status.motion_filter_rate_mode == "fixed" else "LEG60"
+    )
+    eff_hz = status.effective_motion_hz if status.effective_motion_hz > 1.0 else status.motion_biquad_fs_hz
+    info_line = (
+        f"Filtro={eff_hz:.1f}Hz/{filt_tag} (biquad={status.motion_biquad_fs_hz:.1f}Hz)  |  "
+        f"Incidencias={incident_count}  |  Grabacion={'ACTIVA (M/ESP para marcar)' if recording else 'OFF (V para grabar)'}"
+    )
+    cv2.putText(canvas, info_line, (22, 515), cv2.FONT_HERSHEY_SIMPLEX, 0.41, (195, 220, 235), 1, cv2.LINE_AA)
+
+    # 2 filas x 5 tarjetas de parámetros
+    min_d_val = status.near_min_dist_m if status.near_proximity_enabled else status.start_dist_m
+    val_map = {
+        "spacing": f"{status.step_spacing_m * 100.0:.0f} cm",
+        "width": f"{status.line_length_m * 100.0:.0f} cm",
+        "thickness": f"{status.thickness_cm:.1f} cm",
+        "max_lines": f"{status.max_lines}",
+        "min_dist": f"{min_d_val * 100.0:.0f} cm",
+        "gaze_enter": f"{status.down_gaze_enter_deg:.0f} deg",
+        "gaze_exit": f"{status.down_gaze_exit_deg:.0f} deg",
+        "eye_height": f"{status.eye_height_m:.2f} m",
+        "pitch_offset": f"{core.calib.display_optics.pitch_offset_deg:+.1f} d",
+        "hfov": f"{core.calib.display_optics.hfov_deg:.1f} d",
+    }
+
+    card_w, card_h, gap = 244, 62, 8
+    x_start, y_row0, y_row_step = 14, 536, 68
+    for idx, (param, label, _) in enumerate(V033_PARAM_SPECS):
+        row = idx // 5
+        col = idx % 5
+        x0 = x_start + col * (card_w + gap)
+        y0 = y_row0 + row * y_row_step
+        is_sel = param == selected_param
+        bg = (30, 38, 48) if is_sel else (24, 27, 33)
+        bd = (70, 215, 255) if is_sel else (58, 64, 74)
+        cv2.rectangle(canvas, (x0, y0), (x0 + card_w, y0 + card_h), bg, -1)
+        cv2.rectangle(canvas, (x0, y0), (x0 + card_w, y0 + card_h), bd, 2 if is_sel else 1)
+        cv2.putText(canvas, label, (x0 + 10, y0 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (185, 205, 220), 1, cv2.LINE_AA)
+        cv2.putText(canvas, val_map.get(param, ""), (x0 + 132, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 250, 240), 1, cv2.LINE_AA)
+
+        cv2.rectangle(canvas, (x0 + 8, y0 + 38), (x0 + 114, y0 + 58), (44, 50, 58), -1)
+        cv2.rectangle(canvas, (x0 + 8, y0 + 38), (x0 + 114, y0 + 58), (82, 92, 106), 1)
+        cv2.putText(canvas, "-", (x0 + 55, y0 + 53), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (230, 235, 240), 2, cv2.LINE_AA)
+
+        cv2.rectangle(canvas, (x0 + 130, y0 + 38), (x0 + 236, y0 + 58), (44, 50, 58), -1)
+        cv2.rectangle(canvas, (x0 + 130, y0 + 38), (x0 + 236, y0 + 58), (82, 92, 106), 1)
+        cv2.putText(canvas, "+", (x0 + 177, y0 + 53), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (230, 235, 240), 2, cv2.LINE_AA)
+
+    btn_w, btn_h, btn_gap = 150, 36, 8
+    y_btn = 680
+    dyn_labels = {
+        "cycle_heading_mode": "[L] Hibrido" if status.heading_mode == "hybrid_preview" else (
+            "[L] Estable" if status.heading_mode == "move_aligned" else "[L] Bloq."
+        ),
+        "toggle_near_proximity": f"[P] Prox: {'ON' if status.near_proximity_enabled else 'OFF'}",
+        "toggle_down_gaze": f"[D] Mirada: {'ON' if status.gaze_gate_enabled else 'OFF'}",
+        "toggle_motion_filter_mode": f"[F] Filt: {filt_tag}",
+        "toggle_record": "[V] REC ON" if recording else "[V] Grabar",
+        "mark_incident": f"[M] Incid ({incident_count})",
+    }
+    for idx, (label, payload) in enumerate(V033_ACTION_SPECS):
+        bx0 = 14 + idx * (btn_w + btn_gap)
+        cmd = payload.get("cmd", "")
+        txt = dyn_labels.get(cmd, label)
+        if cmd == "save_calibration":
+            bcol, bdr = (28, 64, 38), (75, 210, 110)
+        elif cmd == "quit":
+            bcol, bdr = (68, 30, 32), (215, 85, 85)
+        elif cmd == "toggle_record" and recording:
+            bcol, bdr = (80, 28, 34), (245, 80, 90)
+        elif cmd == "mark_incident":
+            bcol, bdr = (36, 54, 78), (95, 190, 255)
+        elif (cmd == "toggle_near_proximity" and status.near_proximity_enabled) or (
+            cmd == "toggle_down_gaze" and status.gaze_gate_enabled
+        ) or (cmd == "toggle_motion_filter_mode" and status.motion_filter_rate_mode == "adaptive"):
+            bcol, bdr = (28, 56, 72), (75, 195, 235)
+        else:
+            bcol, bdr = (30, 34, 42), (76, 86, 98)
+        cv2.rectangle(canvas, (bx0, y_btn), (bx0 + btn_w, y_btn + btn_h), bcol, -1)
+        cv2.rectangle(canvas, (bx0, y_btn), (bx0 + btn_w, y_btn + btn_h), bdr, 1)
+        cv2.putText(canvas, txt, (bx0 + 10, y_btn + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (235, 240, 245), 1, cv2.LINE_AA)
+
+    cv2.putText(
+        canvas,
+        "Atajos: [1-9,0] Param  [,/. o <-/->] Ajuste  [B] Est/Hib  [L] Modo  [P] Prox  [D] Mirada  [F] Filtro  [V] Rec  [M/ESP] Incid  [W] Guardar  [K] Copia  [C/T/R] Calib  [Q] Salir",
+        (14, panel_h - 14),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.37,
+        (205, 212, 222),
+        1,
+        cv2.LINE_AA,
+    )
+    return canvas

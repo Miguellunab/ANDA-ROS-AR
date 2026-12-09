@@ -517,6 +517,12 @@ class SpatialStatus:
     oled_near_bound_m: Optional[float] = None
     wasted_near_m: Optional[float] = None
     wasted_near_oled_pct: Optional[float] = None
+    down_gaze_exit_deg: float = 36.0
+    near_min_dist_m: float = 0.12
+    start_dist_m: float = 0.25
+    effective_motion_hz: float = 0.0
+    motion_biquad_fs_hz: float = 60.0
+    motion_filter_rate_mode: str = "legacy_60hz"
 
 
 class SpatialFloorCore:
@@ -547,6 +553,8 @@ class SpatialFloorCore:
             move_min_speed_mps=self.cfg.move_min_speed_mps,
             neck_lever_arm_m=self.cfg.neck_lever_arm_m,
             handling_jerk_thresh=self.cfg.handling_jerk_thresh,
+            biquad_fs_hz=self.cfg.motion_filter_fs_hz,
+            rate_mode=self.cfg.motion_filter_rate_mode,
         )
         self.heading_tracker = SpatialHeadingTracker(self.cfg)
 
@@ -580,9 +588,18 @@ class SpatialFloorCore:
         self._last_dist_xy: Optional[np.ndarray] = None
 
         self.events: Deque[SpatialEvent] = deque(maxlen=64)
+        self._pending_log_events: Deque[SpatialEvent] = deque(maxlen=256)
 
     def _log_event(self, now_s: float, kind: str, detail: str) -> None:
-        self.events.append(SpatialEvent(t_s=float(now_s), kind=kind, detail=detail))
+        ev = SpatialEvent(t_s=float(now_s), kind=kind, detail=detail)
+        self.events.append(ev)
+        self._pending_log_events.append(ev)
+
+    def drain_logged_events(self) -> List[SpatialEvent]:
+        """Devuelve y limpia los eventos generados desde el último drenaje."""
+        items = list(self._pending_log_events)
+        self._pending_log_events.clear()
+        return items
 
     def _recent_stable_pos_and_head(self, expected_gen: int) -> Optional[Tuple[np.ndarray, np.ndarray]]:
         latest = self.pose_buffer.latest
@@ -759,6 +776,14 @@ class SpatialFloorCore:
         self._log_event(now_s, "HEADING_MODE", nxt)
         return nxt
 
+    def toggle_stable_hybrid(self, now_s: float = 0.0) -> str:
+        """Alterna directamente entre modo Estable (move_aligned) e Híbrido (hybrid_preview)."""
+        nxt = "move_aligned" if self.cfg.heading_mode == "hybrid_preview" else "hybrid_preview"
+        self.cfg.heading_mode = nxt
+        self.heading_tracker._reset_anticipation()
+        self._log_event(now_s, "HEADING_MODE", nxt)
+        return nxt
+
     def toggle_tile_grid(self, now_s: float = 0.0) -> bool:
         self.show_tile_grid = not self.show_tile_grid
         self._log_event(now_s, "TILE_GRID", "ON" if self.show_tile_grid else "OFF")
@@ -777,8 +802,34 @@ class SpatialFloorCore:
 
     def toggle_near_proximity(self, now_s: float = 0.0) -> bool:
         self.cfg.near_proximity_enabled = not bool(self.cfg.near_proximity_enabled)
+        if self.track is not None:
+            self.track.phase_offset_m = self._compute_track_phase(self.track.heading_xy)
+            self.track.lines_by_row.clear()
+        self._retiring_lines.clear()
         self._log_event(now_s, "NEAR_PROXIMITY", "ON" if self.cfg.near_proximity_enabled else "OFF")
         return bool(self.cfg.near_proximity_enabled)
+
+    def set_min_dist_m(self, new_m: float, now_s: float = 0.0) -> float:
+        if bool(self.cfg.near_proximity_enabled):
+            val = round(float(np.clip(new_m, 0.06, 1.00)), 3)
+            self.cfg.near_min_dist_m = val
+        else:
+            val = round(float(np.clip(new_m, 0.06, 1.20)), 3)
+            self.cfg.start_dist_m = val
+        if self.track is not None:
+            self.track.phase_offset_m = self._compute_track_phase(self.track.heading_xy)
+            self.track.lines_by_row.clear()
+        self._retiring_lines.clear()
+        self._log_event(now_s, "PARAM_MIN_DIST", f"{val:.2f}m")
+        return val
+
+    def toggle_motion_filter_mode(self, now_s: float = 0.0) -> str:
+        """Alterna el filtro causal entre adaptación a frecuencia real ('adaptive') y 'legacy_60hz'."""
+        nxt = "legacy_60hz" if self.motion_filter.rate_mode != "legacy_60hz" else "adaptive"
+        self.cfg.motion_filter_rate_mode = nxt
+        self.motion_filter.set_rate_mode(nxt, fs_hz=self.cfg.motion_filter_fs_hz)
+        self._log_event(now_s, "MOTION_FILTER_MODE", f"{nxt} fs={self.motion_filter._biquad.fs:.1f}Hz")
+        return nxt
 
     def set_line_spacing(self, new_m: float, now_s: float = 0.0) -> float:
         val = round(float(np.clip(new_m, 0.20, 1.20)), 3)
@@ -816,10 +867,18 @@ class SpatialFloorCore:
         return val
 
     def set_down_gaze_enter_deg(self, new_deg: float, now_s: float = 0.0) -> float:
-        val = round(float(np.clip(new_deg, 20.0, 70.0)), 1)
+        gap = max(2.0, float(self.cfg.down_gaze_enter_deg) - float(self.cfg.down_gaze_exit_deg))
+        val = round(float(np.clip(new_deg, 16.0, 75.0)), 1)
         self.cfg.down_gaze_enter_deg = val
-        self.cfg.down_gaze_exit_deg = round(max(12.0, val - 6.0), 1)
+        self.cfg.down_gaze_exit_deg = round(max(10.0, min(val - 2.0, val - gap)), 1)
         self._log_event(now_s, "PARAM_GAZE_DEG", f"{val:.0f}deg")
+        return val
+
+    def set_down_gaze_exit_deg(self, new_deg: float, now_s: float = 0.0) -> float:
+        max_exit = max(10.0, float(self.cfg.down_gaze_enter_deg) - 2.0)
+        val = round(float(np.clip(new_deg, 10.0, max_exit)), 1)
+        self.cfg.down_gaze_exit_deg = val
+        self._log_event(now_s, "PARAM_GAZE_EXIT_DEG", f"{val:.0f}deg")
         return val
 
     def ingest_imu_agg(
@@ -1187,6 +1246,14 @@ class SpatialFloorCore:
                 line_length_m=float(self.cfg.line_length_m),
                 thickness_cm=float(self.cfg.thickness_cm),
                 max_lines=int(self.cfg.max_lines),
+                progressive_transition=bool(self.cfg.progressive_transition),
+                near_proximity_enabled=bool(self.cfg.near_proximity_enabled),
+                down_gaze_exit_deg=float(self.cfg.down_gaze_exit_deg),
+                near_min_dist_m=float(self.cfg.near_min_dist_m),
+                start_dist_m=float(self.cfg.start_dist_m),
+                effective_motion_hz=float(self._last_motion.effective_hz) if self._last_motion is not None else 0.0,
+                motion_biquad_fs_hz=float(self.motion_filter._biquad.fs),
+                motion_filter_rate_mode=self.motion_filter.rate_mode,
             )
 
         ypr = ros_quat_to_ypr_deg(latest.quat_ros_xyzw)
@@ -1234,6 +1301,14 @@ class SpatialFloorCore:
                 line_length_m=float(self.cfg.line_length_m),
                 thickness_cm=float(self.cfg.thickness_cm),
                 max_lines=int(self.cfg.max_lines),
+                progressive_transition=bool(self.cfg.progressive_transition),
+                near_proximity_enabled=bool(self.cfg.near_proximity_enabled),
+                down_gaze_exit_deg=float(self.cfg.down_gaze_exit_deg),
+                near_min_dist_m=float(self.cfg.near_min_dist_m),
+                start_dist_m=float(self.cfg.start_dist_m),
+                effective_motion_hz=float(self._last_motion.effective_hz) if self._last_motion is not None else 0.0,
+                motion_biquad_fs_hz=float(self.motion_filter._biquad.fs),
+                motion_filter_rate_mode=self.motion_filter.rate_mode,
             )
 
         motion = self.motion_filter.update(latest.pos_ros[:2], latest.quat_ros_xyzw, head_xy, t_now)
@@ -1450,4 +1525,10 @@ class SpatialFloorCore:
             oled_near_bound_m=oled_near_bound_m,
             wasted_near_m=wasted_near_m,
             wasted_near_oled_pct=wasted_near_oled_pct,
+            down_gaze_exit_deg=float(self.cfg.down_gaze_exit_deg),
+            near_min_dist_m=float(self.cfg.near_min_dist_m),
+            start_dist_m=float(self.cfg.start_dist_m),
+            effective_motion_hz=float(motion.effective_hz),
+            motion_biquad_fs_hz=float(motion.biquad_fs_hz),
+            motion_filter_rate_mode=motion.rate_mode,
         )

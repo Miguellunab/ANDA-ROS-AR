@@ -22,7 +22,12 @@ from std_msgs.msg import Int32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from anda_ar_v03.calibration import load_calibration_config, save_calibration_config
-from anda_ar_v03.dev_dashboard import compose_dev_dashboard, compose_preview_dashboard, compose_spatial_dashboard
+from anda_ar_v03.dev_dashboard import (
+    compose_dev_dashboard,
+    compose_preview_dashboard,
+    compose_spatial_dashboard,
+    compose_v033_dashboard,
+)
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
 from anda_ar_v03.session_io import SessionRecorder
 from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
@@ -71,7 +76,10 @@ class AndaV03Node(Node):
         self.declare_parameter("tile_grid_spacing_m", -1.0)
         self.declare_parameter("glasses_clean_mode", False)
         self.declare_parameter("preview_ui", False)
+        self.declare_parameter("ui_mode", "")
         self.declare_parameter("down_gaze_enabled", "auto")
+        self.declare_parameter("near_proximity_enabled", "auto")
+        self.declare_parameter("motion_filter_rate_mode", "auto")
         self.declare_parameter("udp_rx_port", 50051)
         self.declare_parameter("udp_tx_port", 50052)
         self.declare_parameter("rgb_tcp_port", 50053)
@@ -101,6 +109,7 @@ class AndaV03Node(Node):
         models_dir = str(self.get_parameter("models_dir").value)
         model_id = str(self.get_parameter("model_id").value)
         enable_perc = bool(self.get_parameter("enable_perception").value) and (self.engine_mode != "spatial_dev")
+        plan_period = 0.033 if self.engine_mode == "spatial_dev" else 0.040
 
         self.engine: Optional[GaitEngine] = None
         self.spatial_core: Optional[SpatialFloorCore] = None
@@ -113,6 +122,19 @@ class AndaV03Node(Node):
                 self.calib.spatial_dev.down_gaze_enabled = True
             elif raw_dg in ("false", "0", "no"):
                 self.calib.spatial_dev.down_gaze_enabled = False
+            raw_np = str(self.get_parameter("near_proximity_enabled").value or "").strip().lower()
+            if raw_np in ("true", "1", "yes"):
+                self.calib.spatial_dev.near_proximity_enabled = True
+            elif raw_np in ("false", "0", "no"):
+                self.calib.spatial_dev.near_proximity_enabled = False
+            raw_mf = str(self.get_parameter("motion_filter_rate_mode").value or "").strip().lower()
+            if raw_mf in ("adaptive", "fixed", "legacy_60hz"):
+                self.calib.spatial_dev.motion_filter_rate_mode = raw_mf
+            if (
+                self.calib.spatial_dev.motion_filter_rate_mode != "legacy_60hz"
+                and abs(float(self.calib.spatial_dev.motion_filter_fs_hz) - 30.303) < 0.2
+            ):
+                self.calib.spatial_dev.motion_filter_fs_hz = round(1.0 / plan_period, 3)
             show_grid = bool(self.get_parameter("show_tile_grid").value)
             self.spatial_core = SpatialFloorCore(
                 self.calib,
@@ -166,9 +188,18 @@ class AndaV03Node(Node):
             self.calib.spatial_dev.glasses_clean_mode
         )
         self.preview_ui = bool(self.get_parameter("preview_ui").value)
+        raw_ui_mode = str(self.get_parameter("ui_mode").value or "").strip().lower()
+        self.ui_mode = raw_ui_mode if raw_ui_mode else ("v032" if self.preview_ui else "legacy")
+        if self.ui_mode == "v033":
+            self.preview_ui = True
         self._selected_param = "spacing"
         self._save_toast = ""
         self._save_toast_until = 0.0
+        self._highlight_proj = True
+        self._param_rev = 0
+        self._rec_start_ns = 0
+        self._incident_seq = 0
+        self._last_status_sp: Optional[SpatialStatus] = None
         self._recorder_lock = threading.Lock()
         self._recorder: Optional[SessionRecorder] = None
         rec_dir = str(self.get_parameter("record_dir").value or "")
@@ -191,14 +222,15 @@ class AndaV03Node(Node):
 
         self._banner_sent = False
         self.poll_timer = self.create_timer(0.015, self._poll_udp)
-        plan_period = 0.033 if self.engine_mode == "spatial_dev" else 0.040
         self.plan_timer = self.create_timer(plan_period, self._tick_plan)
 
         if self.engine_mode == "spatial_dev":
             assert self.spatial_core is not None
+            ver_tag = "V0.3.3" if self.ui_mode == "v033" else "V0.3.1"
             self.get_logger().info(
-                f"ANDA V0.3.1 ready [spatial_dev, NO AI] | UDP :{rx_port} -> ROS2 -> UDP :{tx_port}, RGB TCP :{self.rgb_tcp_port} | "
-                f"heading={self.spatial_core.cfg.heading_mode} auto_calib={self.spatial_core.auto_calibrate_on_lock}"
+                f"ANDA {ver_tag} ready [spatial_dev, NO AI] | UDP :{rx_port} -> ROS2 -> UDP :{tx_port}, RGB TCP :{self.rgb_tcp_port} | "
+                f"heading={self.spatial_core.cfg.heading_mode} prox={self.spatial_core.cfg.near_proximity_enabled} "
+                f"motion_filter={self.spatial_core.cfg.motion_filter_rate_mode} auto_calib={self.spatial_core.auto_calibrate_on_lock}"
             )
         else:
             assert self.engine is not None
@@ -207,17 +239,29 @@ class AndaV03Node(Node):
                 f"model={self.engine.active_model_id}, proc={self.calib.gait.process_width}x{self.calib.gait.process_height}@{self.calib.gait.perception_target_fps:.1f}Hz"
             )
 
-    def _start_recording(self, target_dir: Optional[Path] = None) -> None:
+    def _start_recording(self, target_dir: Optional[Path] = None) -> Path:
         with self._recorder_lock:
             if self._recorder is not None:
-                return
+                return self._recorder.root
             out = target_dir or (self.recordings_root / f"session_{time.strftime('%Y%m%d_%H%M%S')}")
-            ver = "0.3.1" if self.engine_mode == "spatial_dev" else "0.3.0"
+            if self.ui_mode == "v033":
+                ver = "0.3.3-preview"
+            elif self.engine_mode == "spatial_dev":
+                ver = "0.3.1"
+            else:
+                ver = "0.3.0"
+            self._rec_start_ns = time.monotonic_ns()
             self._recorder = SessionRecorder(
                 out,
                 meta={"version": ver, "engine_mode": self.engine_mode, "calibration": self.calib.to_dict()},
             )
+            self._recorder.write_event(
+                self._rec_start_ns,
+                "PARAMS_SNAPSHOT",
+                {"param_rev": self._param_rev, "calibration": self.calib.to_dict()},
+            )
             self.get_logger().info(f"Recording session -> {out}")
+            return out
 
     def _stop_recording(self) -> None:
         with self._recorder_lock:
@@ -237,6 +281,13 @@ class AndaV03Node(Node):
         with self._recorder_lock:
             if self._recorder is not None:
                 self._recorder.write_event(time.monotonic_ns(), event_type, payload)
+
+    def _record_params_snapshot(self, trigger: str) -> None:
+        self._param_rev += 1
+        self._record_event(
+            "PARAMS_SNAPSHOT",
+            {"param_rev": self._param_rev, "trigger": trigger, "calibration": self.calib.to_dict()},
+        )
 
     def _on_control(self, msg: String) -> None:
         try:
@@ -268,6 +319,7 @@ class AndaV03Node(Node):
                 elif self.engine is not None:
                     self.engine.set_eye_height(self.engine.eye_height_m + delta)
             self._record_event("HEIGHT_ADJUST", {"delta": delta})
+            self._record_params_snapshot("eye_height_delta")
         elif cmd == "calibrate_floor" and self.spatial_core is not None:
             with self._lock:
                 ok = self.spatial_core.calibrate_standing(now_s)
@@ -285,17 +337,52 @@ class AndaV03Node(Node):
             with self._lock:
                 mode_val = self.spatial_core.toggle_heading_mode(now_s)
             self._record_event("HEADING_MODE", {"mode": mode_val})
+            self._record_params_snapshot("toggle_heading_lock")
         elif cmd == "cycle_heading_mode" and self.spatial_core is not None:
             with self._lock:
                 mode_val = self.spatial_core.cycle_heading_mode(now_s)
             self._record_event("HEADING_MODE", {"mode": mode_val})
+            self._record_params_snapshot("cycle_heading_mode")
+        elif cmd == "toggle_stable_hybrid" and self.spatial_core is not None:
+            with self._lock:
+                mode_val = self.spatial_core.toggle_stable_hybrid(now_s)
+            self._record_event("HEADING_MODE", {"mode": mode_val})
+            self._record_params_snapshot("toggle_stable_hybrid")
+        elif cmd == "toggle_near_proximity" and self.spatial_core is not None:
+            with self._lock:
+                prox = self.spatial_core.toggle_near_proximity(now_s)
+            self._record_event("NEAR_PROXIMITY", {"enabled": prox})
+            self._record_params_snapshot("toggle_near_proximity")
+        elif cmd == "toggle_motion_filter_mode" and self.spatial_core is not None:
+            with self._lock:
+                mf_mode = self.spatial_core.toggle_motion_filter_mode(now_s)
+            self._record_event(
+                "MOTION_FILTER_MODE",
+                {"mode": mf_mode, "biquad_fs_hz": round(self.spatial_core.motion_filter._biquad.fs, 2)},
+            )
+            self._record_params_snapshot("toggle_motion_filter_mode")
+        elif cmd == "toggle_projection_overlay":
+            self._highlight_proj = not self._highlight_proj
         elif cmd == "toggle_down_gaze" and self.spatial_core is not None:
             with self._lock:
                 dg = self.spatial_core.toggle_down_gaze(now_s)
             self._record_event("DOWN_GAZE_GATE", {"enabled": dg})
+            self._record_params_snapshot("toggle_down_gaze")
         elif cmd == "select_param":
             p_name = str(data.get("param", "spacing"))
-            if p_name in ("spacing", "width", "thickness", "max_lines", "gaze_angle", "eye_height", "pitch_offset", "hfov"):
+            if p_name in (
+                "spacing",
+                "width",
+                "thickness",
+                "max_lines",
+                "min_dist",
+                "gaze_angle",
+                "gaze_enter",
+                "gaze_exit",
+                "eye_height",
+                "pitch_offset",
+                "hfov",
+            ):
                 self._selected_param = p_name
         elif cmd == "adjust_param" and self.spatial_core is not None:
             p_name = str(data.get("param", self._selected_param))
@@ -311,8 +398,17 @@ class AndaV03Node(Node):
                     self.spatial_core.set_line_thickness_cm(self.spatial_core.cfg.thickness_cm + delta, now_s)
                 elif p_name == "max_lines":
                     self.spatial_core.set_max_lines(self.spatial_core.cfg.max_lines + int(round(delta)), now_s)
-                elif p_name == "gaze_angle":
+                elif p_name == "min_dist":
+                    cur = (
+                        self.spatial_core.cfg.near_min_dist_m
+                        if self.spatial_core.cfg.near_proximity_enabled
+                        else self.spatial_core.cfg.start_dist_m
+                    )
+                    self.spatial_core.set_min_dist_m(cur + delta, now_s)
+                elif p_name in ("gaze_angle", "gaze_enter"):
                     self.spatial_core.set_down_gaze_enter_deg(self.spatial_core.cfg.down_gaze_enter_deg + delta, now_s)
+                elif p_name == "gaze_exit":
+                    self.spatial_core.set_down_gaze_exit_deg(self.spatial_core.cfg.down_gaze_exit_deg + delta, now_s)
                 elif p_name == "eye_height":
                     self.spatial_core.adjust_floor_height(delta, now_s)
                 elif p_name == "pitch_offset":
@@ -328,16 +424,69 @@ class AndaV03Node(Node):
             if optics_cmd is not None:
                 self._send_native_cmd(optics_cmd)
             self._record_event("ADJUST_PARAM", {"param": p_name, "delta": delta})
+            self._record_params_snapshot(f"adjust:{p_name}")
+        elif cmd == "mark_incident":
+            rec_dir = self._start_recording()
+            self._incident_seq += 1
+            now_ns = time.monotonic_ns()
+            with self._lock:
+                st_cur = self._last_status_sp
+            inc_payload = {
+                "mark_id": self._incident_seq,
+                "wall_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "t_rel_s": round(max(0.0, (now_ns - self._rec_start_ns) * 1e-9), 3) if self._rec_start_ns else 0.0,
+                "param_rev": self._param_rev,
+                "recording_dir": str(rec_dir),
+                "calibration": self.calib.to_dict(),
+            }
+            if st_cur is not None:
+                inc_payload["state"] = {
+                    "state_code": st_cur.state_code,
+                    "motion_state": st_cur.motion_state,
+                    "heading_mode": st_cur.heading_mode,
+                    "pose_status": st_cur.pose_status,
+                    "pos_ros": [round(float(v), 4) for v in st_cur.pos_ros],
+                    "ypr_deg": [round(float(v), 2) for v in st_cur.ypr_deg],
+                    "v_comp_mps": round(float(st_cur.v_comp_mps), 3),
+                    "az_rms": round(float(st_cur.az_rms), 3),
+                    "effective_motion_hz": round(float(st_cur.effective_motion_hz), 2),
+                    "motion_biquad_fs_hz": round(float(st_cur.motion_biquad_fs_hz), 2),
+                    "motion_filter_rate_mode": st_cur.motion_filter_rate_mode,
+                    "glasses_visible_lines": st_cur.glasses_visible_lines,
+                    "world_lines": st_cur.world_lines,
+                    "first_visible_dist_m": round(float(st_cur.first_visible_dist_m), 3)
+                    if st_cur.first_visible_dist_m is not None
+                    else None,
+                }
+            self._record_event("USER_INCIDENT_MARK", inc_payload)
+            self._save_toast = f"INCIDENCIA #{self._incident_seq} MARCADA"
+            self._save_toast_until = now_s + 3.5
+            self.get_logger().warn(f"USER_INCIDENT_MARK #{self._incident_seq} -> {rec_dir}")
         elif cmd == "save_calibration":
             try:
                 saved = save_calibration_config(self.calib)
                 self._save_toast = f"GUARDADO OK: {Path(saved).name}"
                 self._save_toast_until = now_s + 3.5
+                self._record_event("CONFIG_SAVED", {"path": str(saved)})
                 self.get_logger().info(f"Saved calibration to {saved}")
             except Exception as exc:
                 self._save_toast = "ERROR AL GUARDAR"
                 self._save_toast_until = now_s + 3.5
                 self.get_logger().warn(f"Failed saving calibration: {exc}")
+        elif cmd == "save_config_copy":
+            try:
+                orig_src = self.calib.source_path
+                out_copy = self.recordings_root / "saved_configs" / f"anda_v033_{time.strftime('%Y%m%d_%H%M%S')}.yaml"
+                saved = save_calibration_config(self.calib, path=out_copy)
+                self.calib.source_path = orig_src
+                self._save_toast = f"COPIA: {Path(saved).name}"
+                self._save_toast_until = now_s + 3.5
+                self._record_event("CONFIG_COPY_SAVED", {"path": str(saved)})
+                self.get_logger().info(f"Saved calibration copy to {saved}")
+            except Exception as exc:
+                self._save_toast = "ERROR AL COPIAR"
+                self._save_toast_until = now_s + 3.5
+                self.get_logger().warn(f"Failed saving calibration copy: {exc}")
         elif cmd == "quit":
             self._send_native_cmd({"cmd": "quit"})
             self._record_event("QUIT_CMD")
@@ -534,6 +683,8 @@ class AndaV03Node(Node):
                     self._send_native_cmd({"cmd": "banner", "text": "ANDA V0.3.1 [SPATIAL DEV - KNOWN FLAT FLOOR]"})
             with self._lock:
                 st_sp: SpatialStatus = self.spatial_core.step(now_s)
+                self._last_status_sp = st_sp
+                drained_events = self.spatial_core.drain_logged_events()
             try:
                 payload_dict = {"gen": st_sp.recenter_gen, "quads": st_sp.quads_gl}
                 if (not self.glasses_clean_mode) and st_sp.grid_lines_gl:
@@ -544,6 +695,76 @@ class AndaV03Node(Node):
                 pass
             self._publish_spatial_markers_and_status(st_sp)
 
+            with self._recorder_lock:
+                if self._recorder is not None:
+                    now_ns = time.monotonic_ns()
+                    for ev in drained_events:
+                        self._recorder.write_event(now_ns, f"CORE_{ev.kind}", {"core_t_s": round(ev.t_s, 4), "detail": ev.detail})
+                    self._recorder.write_state(
+                        {
+                            "mono_ns": now_ns,
+                            "t_rel_s": round(max(0.0, (now_ns - self._rec_start_ns) * 1e-9), 4) if self._rec_start_ns else 0.0,
+                            "gen": st_sp.recenter_gen,
+                            "pose_status": st_sp.pose_status,
+                            "pos_ros": [round(float(v), 4) for v in st_sp.pos_ros],
+                            "ypr_deg": [round(float(v), 2) for v in st_sp.ypr_deg],
+                            "state_code": st_sp.state_code,
+                            "motion_state": st_sp.motion_state,
+                            "is_moving": st_sp.is_moving,
+                            "speed_mps": round(float(st_sp.speed_mps), 3),
+                            "v_comp_mps": round(float(st_sp.v_comp_mps), 3),
+                            "az_rms": round(float(st_sp.az_rms), 3),
+                            "effective_motion_hz": round(float(st_sp.effective_motion_hz), 2),
+                            "motion_biquad_fs_hz": round(float(st_sp.motion_biquad_fs_hz), 2),
+                            "motion_filter_rate_mode": st_sp.motion_filter_rate_mode,
+                            "heading_mode": st_sp.heading_mode,
+                            "track_heading_deg": round(float(st_sp.track_heading_deg), 2),
+                            "move_heading_deg": round(float(st_sp.move_heading_deg), 2)
+                            if st_sp.move_heading_deg is not None
+                            else None,
+                            "head_yaw_deg": round(float(st_sp.head_yaw_deg), 2),
+                            "head_vs_track_deg": round(float(st_sp.head_vs_track_deg), 2),
+                            "anticipate_progress": round(float(st_sp.anticipate_progress), 3),
+                            "gaze_gate_enabled": st_sp.gaze_gate_enabled,
+                            "gaze_down_active": st_sp.gaze_down_active,
+                            "gaze_opacity": round(float(st_sp.gaze_opacity), 3),
+                            "down_gaze_enter_deg": round(float(st_sp.down_gaze_enter_deg), 1),
+                            "down_gaze_exit_deg": round(float(st_sp.down_gaze_exit_deg), 1),
+                            "near_proximity_enabled": st_sp.near_proximity_enabled,
+                            "near_min_dist_m": round(float(st_sp.near_min_dist_m), 3),
+                            "first_visible_dist_m": round(float(st_sp.first_visible_dist_m), 3)
+                            if st_sp.first_visible_dist_m is not None
+                            else None,
+                            "oled_near_bound_m": round(float(st_sp.oled_near_bound_m), 3)
+                            if st_sp.oled_near_bound_m is not None
+                            else None,
+                            "wasted_near_oled_pct": round(float(st_sp.wasted_near_oled_pct), 1)
+                            if st_sp.wasted_near_oled_pct is not None
+                            else None,
+                            "world_lines": st_sp.world_lines,
+                            "glasses_visible_lines": st_sp.glasses_visible_lines,
+                            "retiring_lines": st_sp.retiring_lines,
+                            "param_rev": self._param_rev,
+                            "cues": [
+                                {
+                                    "id": ln.line_id,
+                                    "tr": ln.track_id,
+                                    "row": ln.row_index,
+                                    "x": round(float(ln.center_xy[0]), 4),
+                                    "y": round(float(ln.center_xy[1]), 4),
+                                    "z": round(float(ln.z_floor_m), 4),
+                                    "d": round(float(ln.dist_along_track_m), 3),
+                                    "len": round(float(ln.length_m), 3),
+                                    "th_cm": round(float(ln.thickness_m * 100.0), 2),
+                                    "op": round(float(ln.opacity), 3),
+                                    "vis": bool(ln.in_glasses_fov),
+                                    "ret": bool(ln.is_retiring),
+                                }
+                                for ln in st_sp.lines_snapshot
+                            ],
+                        }
+                    )
+
             need_debug = self.debug_pub.get_subscription_count() > 0
             need_save = bool(self.save_debug_path) and (now_s - self._last_save_tp) >= 0.8
             if (need_debug and (now_s - self._last_debug_tp) >= 0.06) or need_save:
@@ -551,7 +772,17 @@ class AndaV03Node(Node):
                     is_rec = self._recorder is not None
                 toast = self._save_toast if now_s <= self._save_toast_until else ""
                 with self._lock:
-                    if self.preview_ui:
+                    if self.ui_mode == "v033":
+                        dash = compose_v033_dashboard(
+                            self.spatial_core,
+                            st_sp,
+                            recording=is_rec,
+                            selected_param=self._selected_param,
+                            save_toast=toast,
+                            highlight_projection_area=self._highlight_proj,
+                            incident_count=self._incident_seq,
+                        )
+                    elif self.preview_ui:
                         dash = compose_preview_dashboard(
                             self.spatial_core,
                             st_sp,
