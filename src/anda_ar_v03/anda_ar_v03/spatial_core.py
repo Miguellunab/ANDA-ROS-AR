@@ -14,8 +14,10 @@ from anda_ar_v03.motion_filter import MotionEstimate, RealtimeMotionFilter
 from anda_ar_v03.pose_buffer import (
     PoseBuffer,
     PoseSample,
+    display_floor_near_bound_along_track,
     gl_pose_to_ros,
     head_forward_xy_from_quat,
+    project_world_points_to_display,
     quad_visible_in_display,
     quad_visible_in_rgb,
     ros_point_to_gl,
@@ -156,10 +158,17 @@ class SpatialTrack:
     origin_xy: np.ndarray
     heading_xy: np.ndarray
     tangent_xy: np.ndarray  # vector derecho (+hy, -hx) en ROS XY
+    phase_offset_m: float = 0.0
     lines_by_row: Dict[int, SpatialLine] = field(default_factory=dict)
 
     @classmethod
-    def create(cls, track_id: int, origin_xy: np.ndarray, heading_xy: np.ndarray) -> "SpatialTrack":
+    def create(
+        cls,
+        track_id: int,
+        origin_xy: np.ndarray,
+        heading_xy: np.ndarray,
+        phase_offset_m: float = 0.0,
+    ) -> "SpatialTrack":
         h = _normalize_2d(heading_xy)
         t = np.array([h[1], -h[0]], dtype=np.float64)
         return cls(
@@ -167,6 +176,7 @@ class SpatialTrack:
             origin_xy=np.asarray(origin_xy, dtype=np.float64).reshape(2).copy(),
             heading_xy=h,
             tangent_xy=t,
+            phase_offset_m=float(phase_offset_m),
         )
 
     def world_to_local(self, xy: np.ndarray) -> Tuple[float, float]:
@@ -500,6 +510,13 @@ class SpatialStatus:
     max_lines: int = 10
     retiring_lines: int = 0
     progressive_transition: bool = False
+    near_proximity_enabled: bool = False
+    first_visible_dist_m: Optional[float] = None
+    first_visible_euclid_m: Optional[float] = None
+    first_visible_oled_v_norm: Optional[float] = None
+    oled_near_bound_m: Optional[float] = None
+    wasted_near_m: Optional[float] = None
+    wasted_near_oled_pct: Optional[float] = None
 
 
 class SpatialFloorCore:
@@ -584,8 +601,29 @@ class SpatialFloorCore:
         head_xy = head_forward_xy_from_quat(tail[-1].quat_ros_xyzw)
         return pos_mean, head_xy
 
+    def _compute_track_phase(self, heading_xy: np.ndarray) -> float:
+        spacing = max(0.20, float(self.cfg.step_spacing_m))
+        if not bool(self.cfg.near_proximity_enabled):
+            return 0.5 * spacing
+        d_min = max(0.05, float(self.cfg.near_min_dist_m))
+        d_target = d_min
+        latest = self.pose_buffer.latest
+        if latest is not None and self.z_floor_m is not None:
+            d_lo, _ = display_floor_near_bound_along_track(
+                latest.pos_ros,
+                latest.quat_ros_xyzw,
+                float(self.z_floor_m),
+                heading_xy,
+                self.calib.display_optics,
+                bottom_margin_frac=float(self.cfg.near_display_margin_frac),
+            )
+            if d_lo is not None and d_lo <= (float(self.cfg.max_range_m) - spacing):
+                d_target = max(d_min, float(d_lo))
+        return float(d_target % spacing)
+
     def _reset_track(self, origin_xy: np.ndarray, heading_xy: np.ndarray) -> None:
-        self.track = SpatialTrack.create(self._next_track_id, origin_xy, heading_xy)
+        phase = self._compute_track_phase(heading_xy)
+        self.track = SpatialTrack.create(self._next_track_id, origin_xy, heading_xy, phase_offset_m=phase)
         self._next_track_id += 1
         self._retiring_lines.clear()
         self._track_transition_s = -10.0
@@ -596,7 +634,8 @@ class SpatialFloorCore:
             self._reset_track(origin_xy, heading_xy)
             return
 
-        new_track = SpatialTrack.create(self._next_track_id, origin_xy, heading_xy)
+        phase = self._compute_track_phase(heading_xy)
+        new_track = SpatialTrack.create(self._next_track_id, origin_xy, heading_xy, phase_offset_m=phase)
         self._next_track_id += 1
 
         candidates: List[Tuple[float, SpatialLine]] = []
@@ -736,11 +775,17 @@ class SpatialFloorCore:
         self._log_event(now_s, "DOWN_GAZE_GATE", "ON" if self.cfg.down_gaze_enabled else "OFF")
         return self.cfg.down_gaze_enabled
 
+    def toggle_near_proximity(self, now_s: float = 0.0) -> bool:
+        self.cfg.near_proximity_enabled = not bool(self.cfg.near_proximity_enabled)
+        self._log_event(now_s, "NEAR_PROXIMITY", "ON" if self.cfg.near_proximity_enabled else "OFF")
+        return bool(self.cfg.near_proximity_enabled)
+
     def set_line_spacing(self, new_m: float, now_s: float = 0.0) -> float:
         val = round(float(np.clip(new_m, 0.20, 1.20)), 3)
         self.cfg.step_spacing_m = val
         if self.track is not None:
             self.track.lines_by_row.clear()
+            self.track.phase_offset_m = self._compute_track_phase(self.track.heading_xy)
         self._retiring_lines.clear()
         self._log_event(now_s, "PARAM_SPACING", f"{val:.2f}m")
         return val
@@ -907,8 +952,11 @@ class SpatialFloorCore:
                 del self.track.lines_by_row[r_idx]
                 self._log_event(now_s, "LINE_RETIRED_LATERAL", f"id={ln.line_id} row={r_idx}")
 
-        first_row = int(math.ceil((s_user + self.cfg.start_dist_m) / spacing - 0.5 - 1e-6))
-        last_row = int(math.floor((s_user + self.cfg.max_range_m) / spacing - 0.5 + 1e-6))
+        near_on = bool(self.cfg.near_proximity_enabled)
+        phase = float(self.track.phase_offset_m) if near_on else (0.5 * spacing)
+        d_spawn_min = max(0.05, float(self.cfg.near_min_dist_m)) if near_on else float(self.cfg.start_dist_m)
+        first_row = int(math.ceil((s_user + d_spawn_min - phase) / spacing - 1e-6))
+        last_row = int(math.floor((s_user + self.cfg.max_range_m - phase) / spacing + 1e-6))
         thick_m = float(np.clip(self.cfg.thickness_cm, 0.5, 12.0)) / 100.0
         len_m = float(np.clip(self.cfg.line_length_m, 0.20, 2.00))
         z_fl = float(self.z_floor_m)
@@ -922,7 +970,7 @@ class SpatialFloorCore:
         if not progressive:
             active_count = len(self.track.lines_by_row)
             for r_idx in range(first_row, last_row + 1):
-                s_k = (float(r_idx) + 0.5) * spacing
+                s_k = phase + float(r_idx) * spacing
                 if r_idx in self.track.lines_by_row:
                     ln = self.track.lines_by_row[r_idx]
                     ln.z_floor_m = z_fl
@@ -958,10 +1006,23 @@ class SpatialFloorCore:
         is_initial_fill = (len(self.track.lines_by_row) == 0) and (not self._retiring_lines) and (self._track_transition_s < 0.0)
         behind_thr = float(self.cfg.behind_retire_m)
 
+        d_lo_cur: Optional[float] = None
+        if near_on and in_turn_wave:
+            latest = self.pose_buffer.latest
+            if latest is not None:
+                d_lo_cur, _ = display_floor_near_bound_along_track(
+                    latest.pos_ros,
+                    latest.quat_ros_xyzw,
+                    z_fl,
+                    self.track.heading_xy,
+                    self.calib.display_optics,
+                    bottom_margin_frac=0.0,
+                )
+
         active_count = len(self.track.lines_by_row)
         spawn_order = 0
         for r_idx in range(first_row, last_row + 1):
-            s_k = (float(r_idx) + 0.5) * spacing
+            s_k = phase + float(r_idx) * spacing
             d_rel = s_k - s_user
             if r_idx in self.track.lines_by_row:
                 ln = self.track.lines_by_row[r_idx]
@@ -971,7 +1032,8 @@ class SpatialFloorCore:
                 if active_count >= int(self.cfg.max_lines):
                     break
                 center_xy = self.track.local_to_world(s_k, u_user)
-                delay_s = float(spawn_order) * float(self.cfg.line_spawn_stagger_s) if in_turn_wave else 0.0
+                in_vis_range = (not near_on) or (d_lo_cur is None) or (d_rel >= d_lo_cur - 0.05)
+                delay_s = float(spawn_order) * float(self.cfg.line_spawn_stagger_s) if (in_turn_wave and in_vis_range) else 0.0
                 init_op = 1.0 if (is_initial_fill or fade_in_s <= 0.02) else 0.0
                 ln = SpatialLine(
                     line_id=self._next_line_id,
@@ -993,7 +1055,8 @@ class SpatialFloorCore:
                 self._next_line_id += 1
                 self.track.lines_by_row[r_idx] = ln
                 active_count += 1
-                spawn_order += 1
+                if in_vis_range:
+                    spawn_order += 1
                 self._log_event(now_s, "LINE_SPAWNED", f"id={ln.line_id} row={r_idx} d={d_rel:.2f}m")
 
             tail_cap = 1.0
@@ -1009,7 +1072,7 @@ class SpatialFloorCore:
             else:
                 ln.local_opacity = 0.0
 
-        # También avanzar opacidad de filas activas previas que quedaron entre behind_retire_m y start_dist_m
+        # También avanzar opacidad de filas activas previas que quedaron entre behind_retire_m y d_spawn_min
         for r_idx, ln in self.track.lines_by_row.items():
             if r_idx < first_row:
                 s_ln, _ = self.track.world_to_local(ln.center_xy)
@@ -1017,8 +1080,14 @@ class SpatialFloorCore:
                 ln.z_floor_m = z_fl
                 ln.dist_along_track_m = d_rel
                 tail_span = max(0.05, 0.05 - behind_thr)
-                tail_cap = max(0.0, min(1.0, (d_rel - behind_thr) / tail_span))
-                ln.local_opacity = min(ln.local_opacity, tail_cap)
+                tail_cap = 1.0 if d_rel >= 0.05 else max(0.0, min(1.0, (d_rel - behind_thr) / tail_span))
+                if (float(now_s) - ln.created_s) >= ln.spawn_delay_s:
+                    if fade_in_s > 0.02:
+                        ln.local_opacity = min(tail_cap, ln.local_opacity + dt_eff / fade_in_s)
+                    else:
+                        ln.local_opacity = tail_cap
+                else:
+                    ln.local_opacity = 0.0
 
         active_sorted = [self.track.lines_by_row[k] for k in sorted(self.track.lines_by_row)]
         active_segs = [
@@ -1277,6 +1346,53 @@ class SpatialFloorCore:
                 vis_reason = f"FUERA DE FOV GAFAS (pitch={pitch_deg:+.1f} deg)"
             quads_gl = [ln.to_gl_quad() for ln in lines]
 
+        oled_near_bound_m, _ = display_floor_near_bound_along_track(
+            latest.pos_ros,
+            latest.quat_ros_xyzw,
+            float(self.z_floor_m),
+            self.track.heading_xy,
+            self.calib.display_optics,
+            bottom_margin_frac=0.0,
+        )
+        first_visible_dist_m: Optional[float] = None
+        first_visible_euclid_m: Optional[float] = None
+        first_visible_oled_v_norm: Optional[float] = None
+        wasted_near_m: Optional[float] = None
+        wasted_near_oled_pct: Optional[float] = None
+
+        active_vis = [
+            ln
+            for ln in lines
+            if (not ln.is_retiring) and ln.in_glasses_fov and (not gaze_hidden) and ln.opacity > 0.05
+        ]
+        if active_vis:
+            pts_ctr = np.array(
+                [[float(ln.center_xy[0]), float(ln.center_xy[1]), float(ln.z_floor_m)] for ln in active_vis],
+                dtype=np.float64,
+            )
+            uv_disp, front_disp = project_world_points_to_display(
+                pts_ctr,
+                latest.pos_ros,
+                latest.quat_ros_xyzw,
+                self.calib.display_optics,
+                width=1920,
+                height=1200,
+            )
+            valid_idx = [i for i in range(len(active_vis)) if front_disp[i] and np.isfinite(uv_disp[i, 1])]
+            if valid_idx:
+                best_i = min(valid_idx, key=lambda i: uv_disp[i, 1])
+                first_ln = active_vis[best_i]
+                v_norm = float(np.clip(uv_disp[best_i, 1] / 1200.0, 0.0, 1.0))
+                first_visible_oled_v_norm = v_norm
+                wasted_near_oled_pct = 100.0 * v_norm
+            else:
+                first_ln = min(active_vis, key=lambda ln: ln.dist_along_track_m)
+            first_visible_dist_m = float(first_ln.dist_along_track_m)
+            first_visible_euclid_m = float(np.linalg.norm(first_ln.center_xy - latest.pos_ros[:2]))
+            if oled_near_bound_m is not None:
+                eff_near = max(float(self.cfg.near_min_dist_m), float(oled_near_bound_m))
+                wasted_near_m = max(0.0, first_visible_dist_m - eff_near)
+
         grid_lines_gl = self._build_tile_grid_gl(latest.pos_ros[:2])
         track_yaw = math.degrees(math.atan2(float(self.track.heading_xy[1]), float(self.track.heading_xy[0])))
         move_yaw = (
@@ -1327,4 +1443,11 @@ class SpatialFloorCore:
             max_lines=int(self.cfg.max_lines),
             retiring_lines=len(self._retiring_lines),
             progressive_transition=bool(self.cfg.progressive_transition),
+            near_proximity_enabled=bool(self.cfg.near_proximity_enabled),
+            first_visible_dist_m=first_visible_dist_m,
+            first_visible_euclid_m=first_visible_euclid_m,
+            first_visible_oled_v_norm=first_visible_oled_v_norm,
+            oled_near_bound_m=oled_near_bound_m,
+            wasted_near_m=wasted_near_m,
+            wasted_near_oled_pct=wasted_near_oled_pct,
         )

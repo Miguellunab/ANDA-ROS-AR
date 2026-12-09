@@ -158,6 +158,9 @@ class SpatialDevConfig:
     retire_overlap_dist_m: float = 0.22
     retire_max_lines: int = 16
     glasses_clean_mode: bool = False
+    near_proximity_enabled: bool = False
+    near_min_dist_m: float = 0.12
+    near_display_margin_frac: float = 0.05
 
 
 @dataclass
@@ -270,6 +273,9 @@ class AndaCalibrationConfig:
                 "retire_overlap_dist_m": self.spatial_dev.retire_overlap_dist_m,
                 "retire_max_lines": self.spatial_dev.retire_max_lines,
                 "glasses_clean_mode": self.spatial_dev.glasses_clean_mode,
+                "near_proximity_enabled": self.spatial_dev.near_proximity_enabled,
+                "near_min_dist_m": self.spatial_dev.near_min_dist_m,
+                "near_display_margin_frac": self.spatial_dev.near_display_margin_frac,
             },
         }
 
@@ -388,6 +394,9 @@ def load_calibration_config(path: Optional[str | Path] = None) -> AndaCalibratio
         retire_overlap_dist_m=float(sdev_raw.get("retire_overlap_dist_m", 0.22)),
         retire_max_lines=int(sdev_raw.get("retire_max_lines", 16)),
         glasses_clean_mode=bool(sdev_raw.get("glasses_clean_mode", False)),
+        near_proximity_enabled=bool(sdev_raw.get("near_proximity_enabled", False)),
+        near_min_dist_m=float(sdev_raw.get("near_min_dist_m", 0.12)),
+        near_display_margin_frac=float(sdev_raw.get("near_display_margin_frac", 0.05)),
     )
 
     return AndaCalibrationConfig(
