@@ -474,3 +474,12 @@ def test_v034_dashboard_modalities_buttons_and_keybindings(tmp_path: Path):
     for k in ("a", "i", "n", "z", "x"):
         assert k in V034_KEYBINDINGS
     assert len(V034_KEYBINDINGS) == len(set(V034_KEYBINDINGS.keys()))
+
+
+def test_v034_launcher_guards_empty_audio_device_and_syntax():
+    launcher = REPO_ROOT / "scripts" / "anda-v034"
+    txt = launcher.read_text(encoding="utf-8")
+    assert 'if [[ -n "$audio_device_arg" ]]; then' in txt
+    assert "audio_device:='${audio_device_arg}'\"" in txt
+    res = subprocess.run(["bash", "-n", str(launcher)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
