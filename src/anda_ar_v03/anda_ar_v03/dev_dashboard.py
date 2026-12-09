@@ -8,10 +8,21 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
-from anda_ar_v02.v02_renderer import render_memory_map_bgr
+try:
+    from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
+except ImportError:
+    CLASS_COLORS_BGR = None  # type: ignore[assignment]
 
-from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+try:
+    from anda_ar_v02.v02_renderer import render_memory_map_bgr
+except ImportError:
+    render_memory_map_bgr = None  # type: ignore[assignment]
+
+try:
+    from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+except ImportError:
+    EngineStatus = Any  # type: ignore[assignment,misc]
+    GaitEngine = Any  # type: ignore[assignment,misc]
 from anda_ar_v03.pose_buffer import (
     project_display_floor_footprint_world,
     project_display_fov_to_rgb,
@@ -28,6 +39,8 @@ def compose_dev_dashboard(
     recording: bool = False,
 ) -> np.ndarray:
     """Compone panel 1240x540 para desarrollo en la pantalla del Mac."""
+    if render_memory_map_bgr is None or CLASS_COLORS_BGR is None:
+        raise RuntimeError("compose_dev_dashboard requiere anda_ar_perception y anda_ar_v02 (modo ai_v030).")
     cam_w, cam_h = 768, 432
     panel_w, panel_h = 1240, 540
     canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)

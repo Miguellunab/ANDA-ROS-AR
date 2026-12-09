@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import copy
 import dataclasses
 import json
@@ -11,7 +12,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import cv2
 from geometry_msgs.msg import Point, PoseStamped
@@ -30,7 +31,11 @@ from anda_ar_v03.dev_dashboard import (
     compose_spatial_dashboard,
     compose_v033_dashboard,
 )
-from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+try:
+    from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+except ImportError:
+    EngineStatus = Any  # type: ignore[assignment,misc]
+    GaitEngine = None  # type: ignore[assignment,misc]
 from anda_ar_v03.live_video import AsyncVideoRecorder, RenderSnapshot
 from anda_ar_v03.session_io import SessionRecorder
 from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
@@ -67,7 +72,7 @@ class AndaV03Node(Node):
         cv2.setNumThreads(1)
 
         self.declare_parameter("calibration_file", "")
-        self.declare_parameter("models_dir", os.environ.get("ANDA_MODELS_DIR", "/Volumes/HumanDev/anda_env/models"))
+        self.declare_parameter("models_dir", os.environ.get("ANDA_MODELS_DIR", ""))
         self.declare_parameter("model_id", "auto")
         self.declare_parameter("eye_height_m", -1.0)
         self.declare_parameter("perception_target_fps", -1.0)
@@ -86,10 +91,14 @@ class AndaV03Node(Node):
         self.declare_parameter("udp_rx_port", 50051)
         self.declare_parameter("udp_tx_port", 50052)
         self.declare_parameter("rgb_tcp_port", 50053)
+        self.declare_parameter("ctrl_udp_port", 50054)
         self.declare_parameter("enable_rgb", True)
         self.declare_parameter("enable_perception", True)
         self.declare_parameter("record_dir", "")
-        self.declare_parameter("recordings_root", os.environ.get("ANDA_RECORDINGS_DIR", "/Volumes/HumanDev/ANDA-V030-Recordings"))
+        self.declare_parameter(
+            "recordings_root",
+            os.environ.get("ANDA_RECORDINGS_DIR", str(Path.home() / "anda-recordings")),
+        )
         self.declare_parameter("save_debug_path", "")
 
         calib_file = str(self.get_parameter("calibration_file").value or "")
@@ -146,6 +155,10 @@ class AndaV03Node(Node):
                 show_tile_grid=show_grid,
             )
         else:
+            if GaitEngine is None:
+                raise RuntimeError(
+                    "GaitEngine requiere anda_ar_perception y anda_ar_v02 (use engine_mode:=spatial_dev)."
+                )
             self.engine = GaitEngine(
                 self.calib,
                 models_dir=models_dir,
@@ -157,6 +170,7 @@ class AndaV03Node(Node):
         rx_port = int(self.get_parameter("udp_rx_port").value)
         tx_port = int(self.get_parameter("udp_tx_port").value)
         self.rgb_tcp_port = int(self.get_parameter("rgb_tcp_port").value)
+        ctrl_udp_port = int(self.get_parameter("ctrl_udp_port").value)
         self.enable_rgb = bool(self.get_parameter("enable_rgb").value)
         self.recordings_root = Path(str(self.get_parameter("recordings_root").value))
         self.save_debug_path = str(self.get_parameter("save_debug_path").value or "")
@@ -165,6 +179,13 @@ class AndaV03Node(Node):
         self.rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.rx_sock.bind(("127.0.0.1", rx_port))
         self.rx_sock.setblocking(False)
+
+        self.ctrl_sock: Optional[socket.socket] = None
+        if ctrl_udp_port > 0:
+            self.ctrl_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.ctrl_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.ctrl_sock.bind(("127.0.0.1", ctrl_udp_port))
+            self.ctrl_sock.setblocking(False)
 
         self.tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.tx_addr = ("127.0.0.1", tx_port)
@@ -190,6 +211,11 @@ class AndaV03Node(Node):
         self._rgb_rx_count = 0
         self._render_count = 0
         self._plan_count = 0
+        self._udp_rx_count = 0
+        self._core_metrics_path = os.environ.get("ANDA_CORE_METRICS_PATH", "").strip()
+        self._plan_ms_win: deque = deque(maxlen=120)
+        self._metrics_prev_tp = time.monotonic()
+        self._metrics_prev_counts = (0, 0, 0, 0)
         self._pending_bgr: Optional[np.ndarray] = None
         self._pending_cap_ns: int = 0
         self._pending_seq: int = 0
@@ -452,6 +478,10 @@ class AndaV03Node(Node):
             data = json.loads(msg.data)
         except Exception:
             return
+        if isinstance(data, dict):
+            self._handle_control_dict(data)
+
+    def _handle_control_dict(self, data: dict) -> None:
         cmd = str(data.get("cmd", "")).lower()
         now_s = time.monotonic()
         if cmd == "recenter":
@@ -506,11 +536,27 @@ class AndaV03Node(Node):
                 mode_val = self.spatial_core.toggle_stable_hybrid(now_s)
             self._record_event("HEADING_MODE", {"mode": mode_val})
             self._record_params_snapshot("toggle_stable_hybrid")
+        elif cmd == "set_heading_mode" and self.spatial_core is not None:
+            req_mode = str(data.get("mode", "")).strip()
+            if req_mode in ("move_aligned", "hybrid_preview", "locked"):
+                with self._lock:
+                    self.spatial_core.cfg.heading_mode = req_mode
+                    self.spatial_core.heading_tracker._reset_anticipation()
+                    self.spatial_core._log_event(now_s, "HEADING_MODE", req_mode)
+                self._record_event("HEADING_MODE", {"mode": req_mode})
+                self._record_params_snapshot("set_heading_mode")
         elif cmd == "toggle_near_proximity" and self.spatial_core is not None:
             with self._lock:
                 prox = self.spatial_core.toggle_near_proximity(now_s)
             self._record_event("NEAR_PROXIMITY", {"enabled": prox})
             self._record_params_snapshot("toggle_near_proximity")
+        elif cmd == "set_near_proximity" and self.spatial_core is not None:
+            en = bool(data.get("enabled", True))
+            with self._lock:
+                if bool(self.spatial_core.cfg.near_proximity_enabled) != en:
+                    self.spatial_core.toggle_near_proximity(now_s)
+            self._record_event("NEAR_PROXIMITY", {"enabled": en})
+            self._record_params_snapshot("set_near_proximity")
         elif cmd == "toggle_motion_filter_mode" and self.spatial_core is not None:
             with self._lock:
                 mf_mode = self.spatial_core.toggle_motion_filter_mode(now_s)
@@ -519,6 +565,17 @@ class AndaV03Node(Node):
                 {"mode": mf_mode, "biquad_fs_hz": round(self.spatial_core.motion_filter._biquad.fs, 2)},
             )
             self._record_params_snapshot("toggle_motion_filter_mode")
+        elif cmd == "set_motion_filter_mode" and self.spatial_core is not None:
+            req_mf = str(data.get("mode", "")).strip().lower()
+            if req_mf in ("adaptive", "fixed", "legacy_60hz"):
+                with self._lock:
+                    mf_mode = self.spatial_core.motion_filter.set_rate_mode(req_mf)
+                    self.spatial_core.cfg.motion_filter_rate_mode = mf_mode
+                self._record_event(
+                    "MOTION_FILTER_MODE",
+                    {"mode": mf_mode, "biquad_fs_hz": round(self.spatial_core.motion_filter._biquad.fs, 2)},
+                )
+                self._record_params_snapshot("set_motion_filter_mode")
         elif cmd == "toggle_projection_overlay":
             self._highlight_proj = not self._highlight_proj
         elif cmd == "toggle_down_gaze" and self.spatial_core is not None:
@@ -526,6 +583,13 @@ class AndaV03Node(Node):
                 dg = self.spatial_core.toggle_down_gaze(now_s)
             self._record_event("DOWN_GAZE_GATE", {"enabled": dg})
             self._record_params_snapshot("toggle_down_gaze")
+        elif cmd == "set_down_gaze" and self.spatial_core is not None:
+            en = bool(data.get("enabled", True))
+            with self._lock:
+                if bool(self.spatial_core.cfg.down_gaze_enabled) != en:
+                    self.spatial_core.toggle_down_gaze(now_s)
+            self._record_event("DOWN_GAZE_GATE", {"enabled": en})
+            self._record_params_snapshot("set_down_gaze")
         elif cmd == "select_param":
             p_name = str(data.get("param", "spacing"))
             if p_name in (
@@ -769,6 +833,21 @@ class AndaV03Node(Node):
 
     def _poll_udp(self) -> None:
         now_s = time.monotonic()
+        if self.ctrl_sock is not None:
+            for _ in range(16):
+                try:
+                    cdata, _ = self.ctrl_sock.recvfrom(4096)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+                try:
+                    cdict = json.loads(cdata.decode("utf-8"))
+                except Exception:
+                    continue
+                if isinstance(cdict, dict):
+                    self._handle_control_dict(cdict)
+
         for _ in range(24):
             try:
                 data, _ = self.rx_sock.recvfrom(8192)
@@ -781,6 +860,7 @@ class AndaV03Node(Node):
                 pkt = json.loads(data.decode("utf-8"))
             except Exception:
                 continue
+            self._udp_rx_count += 1
 
             with self._recorder_lock:
                 if self._recorder is not None:
@@ -848,6 +928,7 @@ class AndaV03Node(Node):
                     self._send_native_cmd({"cmd": "hud", "show": False})
                 else:
                     self._send_native_cmd({"cmd": "banner", "text": "ANDA V0.3.1 [SPATIAL DEV - KNOWN FLAT FLOOR]"})
+            t_step0 = time.perf_counter()
             with self._lock:
                 st_sp: SpatialStatus = self.spatial_core.step(now_s)
                 self._last_status_sp = st_sp
@@ -862,8 +943,10 @@ class AndaV03Node(Node):
                 self.tx_sock.sendto(payload, self.tx_addr)
             except OSError:
                 pass
+            self._plan_ms_win.append((time.perf_counter() - t_step0) * 1000.0)
             self._publish_spatial_markers_and_status(st_sp)
             self._plan_count += 1
+            self._maybe_write_core_metrics(now_s, st_sp)
 
             with self._recorder_lock:
                 if self._recorder is not None:
@@ -1109,6 +1192,47 @@ class AndaV03Node(Node):
         )
         self.status_pub.publish(status_msg)
 
+    def _maybe_write_core_metrics(self, now_s: float, st_sp: SpatialStatus) -> None:
+        if not self._core_metrics_path:
+            return
+        dt = now_s - self._metrics_prev_tp
+        if dt < 1.0:
+            return
+        cur = (self._plan_count, self._udp_rx_count, self._rgb_rx_count, self._render_count)
+        prev = self._metrics_prev_counts
+        self._metrics_prev_counts = cur
+        self._metrics_prev_tp = now_s
+        ms_arr = list(self._plan_ms_win)
+        plan_ms_med = float(np.median(ms_arr)) if ms_arr else 0.0
+        plan_ms_p95 = float(np.percentile(ms_arr, 95)) if ms_arr else 0.0
+        metrics = {
+            "runtime": "ros2",
+            "ts_wall": time.time(),
+            "plan_hz": round((cur[0] - prev[0]) / dt, 2),
+            "udp_rx_hz": round((cur[1] - prev[1]) / dt, 2),
+            "rgb_rx_hz": round((cur[2] - prev[2]) / dt, 2),
+            "render_hz": round((cur[3] - prev[3]) / dt, 2),
+            "plan_ms_med": round(plan_ms_med, 3),
+            "plan_ms_p95": round(plan_ms_p95, 3),
+            "state_code": st_sp.state_code,
+            "motion_state": st_sp.motion_state,
+            "heading_mode": st_sp.heading_mode,
+            "near_proximity": bool(st_sp.near_proximity_enabled),
+            "down_gaze_enabled": bool(st_sp.gaze_gate_enabled),
+            "motion_filter_mode": st_sp.motion_filter_rate_mode,
+            "effective_motion_hz": round(float(st_sp.effective_motion_hz), 2),
+            "visible_lines": int(st_sp.glasses_visible_lines),
+            "world_lines": int(st_sp.world_lines),
+        }
+        try:
+            p = Path(self._core_metrics_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps(metrics, separators=(",", ":")) + "\n", encoding="utf-8")
+            tmp.replace(p)
+        except OSError:
+            pass
+
     def destroy_node(self) -> None:
         self._stop_evt.set()
         self._frame_evt.set()
@@ -1123,6 +1247,8 @@ class AndaV03Node(Node):
         if self._perc_thread is not None and self._perc_thread.is_alive():
             self._perc_thread.join(timeout=1.5)
         self.rx_sock.close()
+        if self.ctrl_sock is not None:
+            self.ctrl_sock.close()
         self.tx_sock.close()
         super().destroy_node()
 

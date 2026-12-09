@@ -9,7 +9,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("calibration_file", default_value=""),
-            DeclareLaunchArgument("models_dir", default_value="/Volumes/HumanDev/anda_env/models"),
+            DeclareLaunchArgument("models_dir", default_value=""),
             DeclareLaunchArgument("model_id", default_value="auto"),
             DeclareLaunchArgument("eye_height_m", default_value="-1.0"),
             DeclareLaunchArgument("perception_target_fps", default_value="-1.0"),
@@ -31,6 +31,7 @@ def generate_launch_description():
             DeclareLaunchArgument("viewer_window_name", default_value="ANDA Dev Viewer"),
             DeclareLaunchArgument("record_dir", default_value=""),
             DeclareLaunchArgument("save_debug_path", default_value=""),
+            DeclareLaunchArgument("ctrl_udp_port", default_value="50054"),
             Node(
                 package="anda_ar_v03",
                 executable="v03_node",
@@ -59,6 +60,7 @@ def generate_launch_description():
                         "motion_filter_rate_mode": LaunchConfiguration("motion_filter_rate_mode"),
                         "record_dir": LaunchConfiguration("record_dir"),
                         "save_debug_path": LaunchConfiguration("save_debug_path"),
+                        "ctrl_udp_port": LaunchConfiguration("ctrl_udp_port"),
                     }
                 ],
             ),

@@ -1,0 +1,553 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+resolve_script_path() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    dir="$(cd "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  printf '%s\n' "$src"
+}
+
+SCRIPT_PATH="$(resolve_script_path)"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ENV_FILE="$REPO_DIR/.anda_unoq.env"
+
+if [[ -f "$ENV_FILE" ]]; then
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+fi
+
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+ROS_SETUP="${ROS_SETUP:-}"
+VITURE_SDK_DIR="${VITURE_SDK_DIR:-}"
+RUNTIME_DIR="${ANDA_UNOQ_RUNTIME:-$REPO_DIR/.runtime}"
+NATIVE_DIR="${ANDA_UNOQ_NATIVE_DIR:-$RUNTIME_DIR/native}"
+WS_DIR="${ANDA_UNOQ_WS:-$RUNTIME_DIR/ros2_ws}"
+PID_DIR="$RUNTIME_DIR/run"
+PID_FILE="$PID_DIR/anda_unoq.pids"
+LOG_DIR="$RUNTIME_DIR/logs"
+NATIVE_METRICS="$PID_DIR/native_metrics.json"
+CORE_METRICS="$PID_DIR/core_metrics.json"
+
+export ANDA_VITURE_CACHE="${ANDA_VITURE_CACHE:-$RUNTIME_DIR/viture_cache}"
+export ANDA_RECORDINGS_DIR="${ANDA_RECORDINGS_DIR:-$HOME/anda-recordings}"
+export ROS_LOG_DIR="${ROS_LOG_DIR:-$LOG_DIR/ros}"
+export ANDA_NATIVE_METRICS_PATH="$NATIVE_METRICS"
+export ANDA_CORE_METRICS_PATH="$CORE_METRICS"
+
+CALIB_YAML="${ANDA_V033_CALIB:-$REPO_DIR/config/v033/viture_v033_profile.yaml}"
+PYPATH="$REPO_DIR/src/anda_ar_v03"
+
+mkdir -p "$NATIVE_DIR" "$PID_DIR" "$LOG_DIR" "$ROS_LOG_DIR" "$ANDA_VITURE_CACHE" "$ANDA_RECORDINGS_DIR"
+
+usage() {
+  cat << 'EOF'
+Uso: ./scripts/anda-unoq [comando] [opciones]
+
+Lanzador portable de ANDA V0.3.3 Preview para Arduino UNO Q (Linux ARM64).
+
+Comandos:
+  setup [opts]     Detecta ROS 2 / VITURE SDK, guarda .anda_unoq.env y compila
+  build [opts]     Compila anda_ar_linux y anda_ar_v03 (--no-sdk, --no-sdl, --no-ros)
+  run [opts]       Ejecuta ANDA V0.3.3 en UNO Q (por defecto --eco)
+  record [opts]    Ejecuta grabando sesion completa en ANDA_RECORDINGS_DIR
+  set <accion>     Cambia modo o parametro en vivo via UDP (:50054)
+  perf [opts]      Mide rendimiento real (CPU, RAM, GPU, temp, FPS, plan_hz, latencia)
+  verify [opts]    Verifica algoritmo causal (P01 --compare-baseline o --synthetic)
+  test             Ejecuta suite pytest de anda_ar_v03
+  update           git pull --ff-only origin research/uno-q-portability + build
+  stop             Detiene limpiamente todos los procesos de ANDA
+  package-zip      Genera ZIP limpio desde git sin credenciales ni SDK
+
+Opciones de run / record:
+  --eco                     Perfil minimo: sin visor web ni camara RGB (por defecto)
+  --dev                     Perfil desarrollo: activa visor web (:8080) y camara RGB
+  --ros2                    Usa nodo ROS 2 (por defecto si ROS_SETUP esta configurado)
+  --direct                  Usa runtime espacial directo sin ROS 2
+  --hybrid                  Modo de rumbo Hibrido progresivo
+  --stable                  Modo de rumbo Estable progresivo
+  --locked                  Modo de rumbo Bloqueado
+  --proximity               Activa regla de proximidad OLED
+  --no-proximity            Desactiva regla de proximidad OLED
+  --adaptive-motion-filter  Filtro causal adaptado (~30.3 Hz)
+  --legacy-motion-filter    Filtro causal legado (60 Hz)
+  --always-show             Desactiva compuerta de mirada abajo
+  --grid                    Muestra rejilla en visor (nunca en gafas en modo limpio)
+  --profile YAML            Usa perfil YAML alternativo
+  --spacing M               Separacion inicial en metros
+  --eye-height M            Altura perceptual en metros
+  --display-mode M          keep (defecto) | 1200p | 1080p
+  --video-driver D          auto (defecto) | wayland | x11 | kmsdrm
+  --display-index N         Indice de pantalla SDL2 (-1 = auto)
+  --windowed                Ventana 960x600 en lugar de pantalla completa
+  --headless                Ejecuta puente SDK sin ventana GLES2
+  --mock                    Pose 6DoF sintetica sin gafas fisicas conectadas
+  --brightness N            Brillo OLED (1 = ECO por defecto)
+  --volume N                Volumen gafas (-1 = no tocar, conserva audio V0.3.4)
+  --rgb-cam / --no-rgb-cam  Fuerza activar/desactivar camara RGB frontal
+  --rgb-fps N               FPS stream RGB hacia visor (15 por defecto en --dev)
+  --web-port N              Puerto del visor web (8080 por defecto en --dev)
+  --local-viewer            En modo --ros2 --dev abre tambien dev_viewer_node OpenCV
+  --duration S              Duracion maxima en segundos (util para benchmarks)
+
+Ejemplos de 'set':
+  ./scripts/anda-unoq set mode stable|hybrid|locked
+  ./scripts/anda-unoq set proximity on|off
+  ./scripts/anda-unoq set gaze on|off
+  ./scripts/anda-unoq set filter adaptive|legacy
+  ./scripts/anda-unoq set param spacing 0.02
+  ./scripts/anda-unoq set recenter | calib | touch | record | incident | save | quit
+EOF
+}
+
+collect_descendants() {
+  local parent="$1"
+  local child
+  for child in $(pgrep -P "$parent" 2>/dev/null || true); do
+    collect_descendants "$child"
+    printf '%s\n' "$child"
+  done
+}
+
+stop_pid_tree() {
+  local pid="$1"
+  local sig="$2"
+  [[ -z "$pid" ]] && return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  local desc
+  desc="$(collect_descendants "$pid" || true)"
+  if [[ -n "$desc" ]]; then
+    local cpid
+    for cpid in $desc; do
+      kill "-$sig" "$cpid" 2>/dev/null || true
+    done
+  fi
+  kill "-$sig" "$pid" 2>/dev/null || true
+}
+
+stop_recorded_pids() {
+  [[ ! -f "$PID_FILE" ]] && return 0
+  local pids=()
+  local p
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && pids+=("$p")
+  done < "$PID_FILE"
+  for p in "${pids[@]+"${pids[@]}"}"; do stop_pid_tree "$p" "INT"; done
+  sleep 0.4
+  for p in "${pids[@]+"${pids[@]}"}"; do stop_pid_tree "$p" "TERM"; done
+  sleep 0.3
+  for p in "${pids[@]+"${pids[@]}"}"; do
+    if kill -0 "$p" 2>/dev/null; then stop_pid_tree "$p" "KILL"; fi
+  done
+  rm -f "$PID_FILE"
+}
+
+write_pid_file() {
+  : > "$PID_FILE"
+  local p
+  for p in "$@"; do
+    [[ -n "$p" ]] && printf '%s\n' "$p" >> "$PID_FILE"
+  done
+}
+
+cmd_build() {
+  local native_args=()
+  local build_ros=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-sdk|--no-sdl) native_args+=("$1"); shift ;;
+      --no-ros) build_ros=0; shift ;;
+      *) echo "Opcion desconocida en build: $1" >&2; return 2 ;;
+    esac
+  done
+
+  ANDA_UNOQ_NATIVE_DIR="$NATIVE_DIR" "$REPO_DIR/native/anda_linux_ar/build_linux_ar.sh" "${native_args[@]+"${native_args[@]}"}"
+
+  if [[ "$build_ros" -eq 1 && -n "$ROS_SETUP" && -f "$ROS_SETUP" ]] && command -v colcon >/dev/null 2>&1; then
+    mkdir -p "$WS_DIR/src"
+    ln -sfn "$REPO_DIR/src/anda_ar_v03" "$WS_DIR/src/anda_ar_v03"
+    set +u
+    # shellcheck disable=SC1090
+    source "$ROS_SETUP"
+    set -u
+    (cd "$WS_DIR" && colcon build --symlink-install --packages-select anda_ar_v03)
+  fi
+}
+
+read_calib_flags() {
+  "$PYTHON_BIN" - "$CALIB_YAML" << 'PY'
+import sys, yaml
+from pathlib import Path
+p = Path(sys.argv[1])
+d = yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
+disp = d.get("display_optics") or {}
+gait = d.get("gait") or {}
+print(
+    f"--hfov {disp.get('hfov_deg', 44.5)} "
+    f"--cx-offset {disp.get('cx_offset_px', 0.0)} "
+    f"--cy-offset {disp.get('cy_offset_px', 0.0)} "
+    f"--pitch-offset-deg {disp.get('pitch_offset_deg', 0.0)} "
+    f"--yaw-offset-deg {disp.get('yaw_offset_deg', 0.0)} "
+    f"--roll-offset-deg {disp.get('roll_offset_deg', 0.0)} "
+    f"--predict-ms {disp.get('predict_ms', 12.0)} "
+    f"--eye-height {gait.get('eye_height_m', 2.15)}"
+)
+PY
+}
+
+cmd_run_or_record() {
+  local mode="$1"
+  shift
+
+  local profile="eco"
+  local runtime_mode="auto"
+  local heading_mode=""
+  local down_gaze_arg=""
+  local near_prox_arg=""
+  local motion_mode_arg=""
+  local show_grid="false"
+  local step_spacing="-1.0"
+  local eye_height="-1.0"
+  local record_dir=""
+  local brightness="1"
+  local volume="-1"
+  local display_mode="keep"
+  local video_driver="auto"
+  local display_index="-1"
+  local rgb_cam="auto"
+  local rgb_fps="15"
+  local web_port="0"
+  local local_viewer=0
+  local ar_extra=()
+
+  if [[ "$mode" == "record" ]]; then
+    record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"
+  fi
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --eco) profile="eco"; shift ;;
+      --dev) profile="dev"; shift ;;
+      --ros2) runtime_mode="ros2"; shift ;;
+      --direct) runtime_mode="direct"; shift ;;
+      --hybrid) heading_mode="hybrid_preview"; shift ;;
+      --stable) heading_mode="move_aligned"; shift ;;
+      --locked|--lock-heading) heading_mode="locked"; shift ;;
+      --proximity) near_prox_arg="true"; shift ;;
+      --no-proximity) near_prox_arg="false"; shift ;;
+      --adaptive-motion-filter) motion_mode_arg="adaptive"; shift ;;
+      --legacy-motion-filter) motion_mode_arg="legacy_60hz"; shift ;;
+      --always-show) down_gaze_arg="false"; shift ;;
+      --grid) show_grid="true"; shift ;;
+      --profile) CALIB_YAML="${2:?--profile requiere YAML}"; shift 2 ;;
+      --spacing) step_spacing="${2:?--spacing requiere metros}"; shift 2 ;;
+      --eye-height) eye_height="${2:?--eye-height requiere metros}"; ar_extra+=("--eye-height" "$eye_height"); shift 2 ;;
+      --display-mode) display_mode="${2:?falta modo}"; shift 2 ;;
+      --video-driver) video_driver="${2:?falta driver}"; shift 2 ;;
+      --display-index) display_index="${2:?falta indice}"; shift 2 ;;
+      --brightness) brightness="${2:?falta brillo}"; shift 2 ;;
+      --volume) volume="${2:?falta volumen}"; shift 2 ;;
+      --rgb-cam) rgb_cam="1"; shift ;;
+      --no-rgb-cam) rgb_cam="0"; shift ;;
+      --rgb-fps) rgb_fps="${2:?falta fps}"; shift 2 ;;
+      --web-port) web_port="${2:?falta puerto}"; shift 2 ;;
+      --local-viewer) local_viewer=1; shift ;;
+      --record)
+        if [[ -n "${2:-}" && "${2:0:1}" != "-" ]]; then
+          record_dir="$2"; shift 2
+        else
+          record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"; shift
+        fi
+        ;;
+      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid)
+        ar_extra+=("$1" "${2:?falta valor para $1}"); shift 2
+        ;;
+      --hud|--diag-anchor|--windowed|--headless|--mock)
+        ar_extra+=("$1"); shift
+        ;;
+      *) echo "Opcion desconocida: $1" >&2; return 2 ;;
+    esac
+  done
+
+  if [[ "$profile" == "dev" ]]; then
+    [[ "$web_port" -eq 0 ]] && web_port="8080"
+    [[ "$rgb_cam" == "auto" ]] && rgb_cam="1"
+  else
+    [[ "$rgb_cam" == "auto" ]] && rgb_cam="0"
+  fi
+  if [[ -n "$record_dir" && "$rgb_cam" == "0" ]]; then
+    # Si graba sesion, solo habilita RGB si el usuario no lo nego
+    :
+  fi
+
+  if [[ "$runtime_mode" == "auto" ]]; then
+    if [[ -n "$ROS_SETUP" && -f "$ROS_SETUP" && -d "$WS_DIR/install/anda_ar_v03" ]]; then
+      runtime_mode="ros2"
+    else
+      runtime_mode="direct"
+    fi
+  fi
+
+  if [[ ! -x "$NATIVE_DIR/anda_ar_linux" ]]; then
+    echo "Binario nativo no compilado; ejecutando build..."
+    cmd_build
+  fi
+
+  stop_recorded_pids
+  rm -f "$NATIVE_METRICS" "$CORE_METRICS"
+
+  local core_log="$LOG_DIR/core_${runtime_mode}.log"
+  local web_log="$LOG_DIR/web_viewer.log"
+  local CORE_BG_PID=""
+  local WEB_BG_PID=""
+  local AR_BG_PID=""
+
+  cleanup() {
+    for pvar in "$AR_BG_PID" "$WEB_BG_PID" "$CORE_BG_PID"; do
+      if [[ -n "$pvar" ]] && kill -0 "$pvar" 2>/dev/null; then
+        stop_pid_tree "$pvar" "INT"
+        local _w
+        for _w in $(seq 1 15); do
+          kill -0 "$pvar" 2>/dev/null || break
+          sleep 0.2
+        done
+        if kill -0 "$pvar" 2>/dev/null; then
+          stop_pid_tree "$pvar" "TERM"
+        fi
+        wait "$pvar" 2>/dev/null || true
+      fi
+    done
+    rm -f "$PID_FILE"
+  }
+  trap cleanup EXIT INT TERM
+
+  if [[ "$runtime_mode" == "ros2" ]]; then
+    if [[ -z "$ROS_SETUP" || ! -f "$ROS_SETUP" ]]; then
+      echo "ERROR: ROS_SETUP no configurado. Usa --direct o ejecuta ./scripts/setup_uno_q.sh." >&2
+      return 1
+    fi
+    local enable_viewer_str="false"
+    [[ "$local_viewer" -eq 1 ]] && enable_viewer_str="true"
+    local enable_rgb_str="false"
+    [[ "$rgb_cam" == "1" ]] && enable_rgb_str="true"
+
+    local launch_args="calibration_file:='${CALIB_YAML}' eye_height_m:=${eye_height} enable_rgb:=${enable_rgb_str} enable_perception:=false enable_viewer:=${enable_viewer_str} engine_mode:='spatial_dev' auto_calibrate:=true show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} glasses_clean_mode:=true preview_ui:=true ui_mode:='v033' viewer_window_name:='ANDA V0.3.3 UNO Q'"
+    [[ -n "$heading_mode" ]] && launch_args="${launch_args} heading_mode:='${heading_mode}'"
+    [[ -n "$down_gaze_arg" ]] && launch_args="${launch_args} down_gaze_enabled:='${down_gaze_arg}'"
+    [[ -n "$near_prox_arg" ]] && launch_args="${launch_args} near_proximity_enabled:='${near_prox_arg}'"
+    [[ -n "$motion_mode_arg" ]] && launch_args="${launch_args} motion_filter_rate_mode:='${motion_mode_arg}'"
+    if [[ -n "$record_dir" ]]; then
+      mkdir -p "$record_dir"
+      launch_args="${launch_args} record_dir:='${record_dir}'"
+    fi
+
+    echo "Iniciando ANDA V0.3.3 [runtime=ros2, perfil=${profile}]..."
+    (
+      set +u
+      # shellcheck disable=SC1090
+      source "$ROS_SETUP"
+      # shellcheck disable=SC1091
+      source "$WS_DIR/install/setup.bash"
+      set -u
+      export PYTHONPATH="$PYPATH:${PYTHONPATH:-}"
+      exec ros2 launch anda_ar_v03 anda_v030.launch.py ${launch_args}
+    ) >"$core_log" 2>&1 &
+    CORE_BG_PID=$!
+    write_pid_file "$CORE_BG_PID"
+
+    for _i in $(seq 1 45); do
+      if grep -qE "ANDA V0.3.(0|1|2|3) ready" "$core_log" 2>/dev/null; then
+        break
+      fi
+      if ! kill -0 "$CORE_BG_PID" 2>/dev/null; then
+        echo "ERROR: v03_node termino prematuramente. Log:" >&2
+        cat "$core_log" >&2 || true
+        return 1
+      fi
+      sleep 0.3
+    done
+
+    if [[ "$web_port" -gt 0 ]]; then
+      (
+        set +u
+        # shellcheck disable=SC1090
+        source "$ROS_SETUP"
+        # shellcheck disable=SC1091
+        [[ -f "$WS_DIR/install/setup.bash" ]] && source "$WS_DIR/install/setup.bash"
+        set -u
+        export PYTHONPATH="$PYPATH:${PYTHONPATH:-}"
+        exec "$PYTHON_BIN" -m anda_ar_v03.web_viewer --port "$web_port" \
+          --native-metrics "$NATIVE_METRICS" --core-metrics "$CORE_METRICS"
+      ) >"$web_log" 2>&1 &
+      WEB_BG_PID=$!
+      echo "Visor Web Dev: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1'):${web_port}/"
+    fi
+  else
+    local direct_args=(--profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
+    [[ -n "$heading_mode" ]] && direct_args+=(--heading-mode "$heading_mode")
+    [[ -n "$down_gaze_arg" ]] && direct_args+=(--down-gaze "$down_gaze_arg")
+    [[ -n "$near_prox_arg" ]] && direct_args+=(--near-proximity "$near_prox_arg")
+    [[ -n "$motion_mode_arg" ]] && direct_args+=(--motion-filter-rate-mode "$motion_mode_arg")
+    [[ "$show_grid" == "true" ]] && direct_args+=(--grid)
+    [[ "$rgb_cam" == "1" ]] && direct_args+=(--enable-rgb)
+    [[ "$web_port" -gt 0 ]] && direct_args+=(--web-port "$web_port")
+    if [[ -n "$record_dir" ]]; then
+      mkdir -p "$record_dir"
+      direct_args+=(--record-dir "$record_dir")
+    fi
+
+    echo "Iniciando ANDA V0.3.3 [runtime=direct, perfil=${profile}]..."
+    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "$PYTHON_BIN" -m anda_ar_v03.direct_runtime "${direct_args[@]}" >"$core_log" 2>&1 &
+    CORE_BG_PID=$!
+    write_pid_file "$CORE_BG_PID"
+
+    for _i in $(seq 1 30); do
+      if grep -q "ANDA V0.3.3 ready" "$core_log" 2>/dev/null; then
+        break
+      fi
+      if ! kill -0 "$CORE_BG_PID" 2>/dev/null; then
+        echo "ERROR: direct_runtime termino prematuramente. Log:" >&2
+        cat "$core_log" >&2 || true
+        return 1
+      fi
+      sleep 0.2
+    done
+    if [[ "$web_port" -gt 0 ]]; then
+      echo "Visor Web Dev: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1'):${web_port}/"
+    fi
+  fi
+
+  local calib_flags=()
+  local flag_str
+  flag_str="$(read_calib_flags)"
+  [[ -n "$flag_str" ]] && read -r -a calib_flags <<< "$flag_str"
+
+  local native_args=(
+    --brightness "$brightness"
+    --volume "$volume"
+    --display-mode "$display_mode"
+    --video-driver "$video_driver"
+    --display-index "$display_index"
+    --stats-file "$NATIVE_METRICS"
+  )
+  [[ "$rgb_cam" == "1" ]] && native_args+=(--rgb-cam --rgb-fps "$rgb_fps")
+
+  echo "Lanzando anda_ar_linux (GLES2/EGL, driver=${video_driver}, display_mode=${display_mode})..."
+  "$NATIVE_DIR/anda_ar_linux" \
+    "${native_args[@]}" \
+    ${calib_flags[@]+"${calib_flags[@]}"} \
+    ${ar_extra[@]+"${ar_extra[@]}"} &
+  AR_BG_PID=$!
+  write_pid_file "$CORE_BG_PID" "$WEB_BG_PID" "$AR_BG_PID"
+
+  local ar_rc=0
+  wait "$AR_BG_PID" || ar_rc=$?
+  AR_BG_PID=""
+  cleanup
+  trap - EXIT INT TERM
+  return "$ar_rc"
+}
+
+cmd_set() {
+  local action="${1:?Falta accion (ej. mode, proximity, gaze, filter, param, recenter, calib, quit)}"
+  local val="${2:-}"
+  local val2="${3:-}"
+  PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "$PYTHON_BIN" - "$action" "$val" "$val2" << 'PY'
+import json, socket, sys
+action = sys.argv[1].lower()
+v1 = sys.argv[2]
+v2 = sys.argv[3]
+
+payload = None
+if action == "mode":
+    m = {"hybrid": "hybrid_preview", "hibrido": "hybrid_preview", "stable": "move_aligned", "estable": "move_aligned", "locked": "locked", "bloqueado": "locked"}.get(v1.lower(), v1)
+    payload = {"cmd": "set_heading_mode", "mode": m}
+elif action in ("proximity", "prox"):
+    en = v1.lower() in ("1", "on", "true", "si")
+    payload = {"cmd": "set_near_proximity", "enabled": en}
+elif action in ("gaze", "mirada"):
+    en = v1.lower() in ("1", "on", "true", "si")
+    payload = {"cmd": "set_down_gaze", "enabled": en}
+elif action in ("filter", "filtro"):
+    m = {"legacy": "legacy_60hz", "legado": "legacy_60hz"}.get(v1.lower(), v1.lower())
+    payload = {"cmd": "set_motion_filter_mode", "mode": m}
+elif action == "param":
+    payload = {"cmd": "adjust_param", "param": v1, "delta": float(v2)}
+elif action == "recenter":
+    payload = {"cmd": "recenter"}
+elif action == "calib":
+    payload = {"cmd": "calibrate_floor"}
+elif action == "touch":
+    payload = {"cmd": "calibrate_touch"}
+elif action == "grid":
+    payload = {"cmd": "toggle_grid"}
+elif action == "record":
+    payload = {"cmd": "toggle_record"}
+elif action == "incident":
+    payload = {"cmd": "mark_incident"}
+elif action == "save":
+    payload = {"cmd": "save_calibration"}
+elif action == "copy":
+    payload = {"cmd": "save_config_copy"}
+elif action == "quit":
+    payload = {"cmd": "quit"}
+else:
+    raise SystemExit(f"Accion desconocida: {action}")
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.sendto(json.dumps(payload).encode("utf-8"), ("127.0.0.1", 50054))
+print("Comando enviado:", payload)
+PY
+}
+
+SUBCMD="${1:-help}"
+case "$SUBCMD" in
+  -h|--help|help) usage ;;
+  setup) shift; exec "$SCRIPT_DIR/setup_uno_q.sh" "$@" ;;
+  build) shift; cmd_build "$@" ;;
+  run) shift; cmd_run_or_record run "$@" ;;
+  record) shift; cmd_run_or_record record "$@" ;;
+  set) shift; cmd_set "$@" ;;
+  perf)
+    shift
+    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.perf_monitor \
+      --pid-file "$PID_FILE" --native-metrics "$NATIVE_METRICS" --core-metrics "$CORE_METRICS" "$@"
+    ;;
+  verify)
+    shift
+    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.verify_v033_preview "$@"
+    ;;
+  test)
+    shift
+    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m pytest -v \
+      -o "cache_dir=$RUNTIME_DIR/pytest_cache" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_uno_q_portability.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_near_proximity_lab.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v032_preview.py" "$@"
+    ;;
+  update)
+    git -C "$REPO_DIR" pull --ff-only origin research/uno-q-portability
+    cmd_build
+    ;;
+  stop)
+    stop_recorded_pids
+    echo "ANDA UNO Q detenido."
+    ;;
+  package-zip)
+    shift
+    OUT_ZIP="${1:-$REPO_DIR/.runtime/ANDA-UNO-Q-Portability.zip}"
+    mkdir -p "$(dirname "$OUT_ZIP")"
+    rm -f "$OUT_ZIP"
+    git -C "$REPO_DIR" archive --format=zip --prefix=ANDA-UNO-Q-Portability/ -o "$OUT_ZIP" HEAD
+    echo "ZIP generado: $OUT_ZIP"
+    ;;
+  --*) cmd_run_or_record run "$@" ;;
+  *) echo "Subcomando desconocido: $SUBCMD" >&2; usage; exit 2 ;;
+esac
