@@ -2,20 +2,31 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
-## Experimento de proyección rápida
+## ANDA V0.2.4 · Guía cercana de marcha, persistencia de corredor y estabilidad temporal
 
-La rama `research/fast-pose-provider` añade una proyección experimental de
-las líneas ancladas con giroscopio y corrección visual. El fixture de Replay
-Lab reproduce giros, retrasos de percepción y pérdidas de seguimiento en
-ROS 2 Jazzy.
+La rama `development/v0.2.4` refina la asistencia a la marcha sobre V0.2.3 con líneas cercanas y separación natural (`separacion_m=0.42`, `cantidad=5`, `start_dist_m=0.28`, `max_range_m=3.20`), regularización suave de altura y pitch monocular, primera línea transversal a la dirección inmediata de marcha, persistencia e histéresis del corredor activo (evitando saltos laterales en `riverside-path`), mayor estabilidad ante giros de cabeza y comparativas sincronizadas a velocidad real (`1x` y `0.5x`).
 
 ```bash
 ./scripts/anda build
+./scripts/anda verify
+ANDA_PROFILE=pc ./scripts/anda v0.2.4
+# Evaluación comparativa V0.2.3 vs V0.2.4 a velocidad real (1x y 0.5x):
+python3 research/v024/evaluate_v024.py
+```
+
+Consulta [la guía de ANDA V0.2.4](docs/ANDA_V02_4.md).
+
+### Orientación rápida experimental
+
+`fast_pose:=true` habilita la reproyección de líneas ya ancladas usando giro y pose visual reciente. Está desactivada por defecto. Para verificarla en ROS 2 Jazzy sin hardware:
+
+```bash
+./scripts/anda build
+mkdir -p .replay-lab
 ./scripts/anda replay fast-pose --out .replay-lab/resultado-pose --bag .replay-lab/fast-pose
 ```
 
-Consulta el [contrato de sensores, las pruebas y el launch sin hardware](docs/FAST_POSE_PROVIDER.md).
-Genera un ZIP del commit actual con `./scripts/archive-fast-pose`.
+Consulta [la configuración de la ruta rápida, el replay y las limitaciones físicas](docs/FAST_POSE_PROVIDER.md).
 
 ## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
 
@@ -62,24 +73,6 @@ Usa `--no-gui` para pruebas sin visor o `--gui --debug` para abrir también el d
 - [Instalación, calibración y medición en Raspberry Pi 4 o Fedora](docs/RASPBERRY_PI.md)
 - [Decisiones y verificaciones de portabilidad](docs/PORTABILITY.md)
 - [Cambios de seguimiento, memoria y planificación en V0.2.1](docs/ANDA_V02_1.md)
-
-## Percepción multi-modelo intercambiable (`research/multi-model-perception`)
-
-Esta rama incorpora un motor de segmentación configurable en `anda_ar_perception` (`model_id`, `perception_config_file`, `models_dir`, `ANDA_MODELS_DIR` y `floor_confidence_threshold`) para intercambiar sin modificar el seguimiento ni el planificador de V0.2.2 entre:
-
-- `segformer_b0_int8` *(referencia por defecto)* y `segformer_b0_fp32`
-- `topformer_small_int8_qdq` y `topformer_small_fp32`
-- `seaformer_tiny_fp32`
-
-```bash
-# Ejemplo usando un preset YAML y los pesos locales de AI Lab en solo lectura:
-ANDA_MODELS_DIR=/home/miguel/Documentos/anda-ai-lab/research/ai_lab/onnx \
-  ./scripts/anda v0.2.2 perception_config_file:=/workspace/config/perception/pi4_topformer_small_int8_qdq.yaml
-```
-
-- [Guía de configuración y esquema para automatización](docs/MULTI_MODEL_PERCEPTION.md)
-- [Esquema JSON](config/perception/schema.json) y presets en [`config/perception/`](config/perception/)
-- [Informe comparativo en vídeos reales de Dataset Lab](research/multi_model_perception/REPORT.md)
 
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 

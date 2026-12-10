@@ -7,19 +7,20 @@ import time
 import cv2
 import numpy as np
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 
 from anda_ar_v02.fast_projection import (
     FLOOR_MAX_AGE_NS, GROUND_FRAME, FloorMaskWarp, Projection, ProjectionScene,
-    TravelHeading, prepare_projection, visual_pose,
+    prepare_projection, visual_pose,
 )
 from anda_ar_v02.pose_provider import GyroPoseProvider, GyroSample, RigidTransform
 from anda_ar_v02.v02_renderer import render_v02_augmented_frame
 
 
 class FastPosePath:
-    def __init__(self, node, sensor_qos, metrics_qos):
+    def __init__(self, node, image_qos, metrics_qos):
         self.node = node
         self.camera_frame = node.get_parameter("fast_camera_frame").value
         extrinsic = RigidTransform(
@@ -27,7 +28,6 @@ class FastPosePath:
             json.loads(node.get_parameter("fast_imu_to_camera_xyzw").value),
         )
         self.provider = GyroPoseProvider(GROUND_FRAME, extrinsic)
-        self.heading = TravelHeading()
         self.lines = ()
         self.warp = None
         self.last_image_ns = 0
@@ -35,10 +35,11 @@ class FastPosePath:
 
         self._imu_group = MutuallyExclusiveCallbackGroup()
         node.create_subscription(
-            Imu, node.get_parameter("fast_imu_topic").value, self._on_imu, sensor_qos,
+            Imu, node.get_parameter("fast_imu_topic").value, self._on_imu,
+            QoSProfile(depth=32, reliability=ReliabilityPolicy.BEST_EFFORT),
             callback_group=self._imu_group,
         )
-        self.image_pub = node.create_publisher(Image, "/anda/fast/image_augmented", sensor_qos)
+        self.image_pub = node.create_publisher(Image, "/anda/fast/image_augmented", image_qos)
         self.metrics_pub = node.create_publisher(String, "/anda/fast/metrics", metrics_qos)
 
     def _on_imu(self, msg):
@@ -52,33 +53,27 @@ class FastPosePath:
         except ValueError:
             return
 
-    def reset(self, *, new_world_stamp_ns=None):
-        if new_world_stamp_ns is not None:
-            self.provider.invalidate(new_world_stamp_ns - 1)
-        else:
-            self.provider.reset()
-            self.last_image_ns = 0
-        self.heading = TravelHeading()
+    def reset(self):
+        self.provider.reset()
+        self.last_image_ns = 0
         self.lines = ()
         self.visual_rx_s = None
 
-    def calibrate(self, msg, K, D, width, height):
-        self.reset()
+    def calibrate(self, distortion_model, K, D, width, height):
         self.warp = None
-        if msg.header.frame_id == self.camera_frame and msg.distortion_model in ("", "plumb_bob", "rational_polynomial"):
+        if distortion_model in ("", "plumb_bob", "rational_polynomial"):
             if len(D) in (0, 4, 5, 8, 12, 14) and np.isfinite(D).all() and np.isfinite(K).all():
                 try:
                     self.warp = FloorMaskWarp(K, D, width, height)
                 except (cv2.error, np.linalg.LinAlgError):
                     self.node.get_logger().warn("Proyección rápida sin calibración utilizable")
 
-    def accept_visual(self, msg, snap, lines, stamp_ns, now_s):
+    def accept_visual(self, snap, lines, stamp_ns, now_s):
         pose = None
-        if msg.header.frame_id == self.camera_frame and snap is not None and snap.valid and snap.H_g2n is not None:
+        if snap is not None and snap.valid and snap.H_g2n is not None:
             pose = visual_pose(stamp_ns, self.camera_frame, snap.H_g2n, snap.cam_xy, snap.fwd_xy)
         if pose is None:
             self.provider.invalidate(stamp_ns)
-            self.heading.clear_history()
             self.lines = ()
             self.visual_rx_s = None
         elif self.provider.correct(pose):
@@ -86,28 +81,26 @@ class FastPosePath:
             self.lines = tuple(deepcopy(lines))
             self.visual_rx_s = now_s
 
-    def publish(self, msg, bgr, stamp_ns, now_s, started_s, *, bundle, exact_mask_pose, latest_mask_stamp):
-        result = Projection("no_valid_scene")
-        scene = None
-        can_render = (
-            self.warp is not None and self.warp.size == bgr.shape[1::-1]
-            and stamp_ns > self.last_image_ns
-            and (msg.header.frame_id == self.camera_frame)
+    def _project(self, bgr, stamp_ns, now_s, bundle, exact_mask_pose):
+        if self.warp is None or self.warp.size != bgr.shape[1::-1]:
+            return Projection("camera_mismatch"), None
+        if self.visual_rx_s is None or not self.lines:
+            return Projection("no_valid_scene"), None
+        if not 0 <= (now_s - self.visual_rx_s) * 1e9 <= self.provider.max_prediction_ns:
+            return Projection("visual_anchor_stale"), None
+        if exact_mask_pose is None:
+            return Projection("waiting_exact_mask_pose"), None
+        if not 0 <= (now_s - bundle.rx_mono) * 1e9 <= FLOOR_MAX_AGE_NS:
+            return Projection("floor_expired"), None
+        scene = ProjectionScene(
+            GROUND_FRAME, self.camera_frame, self.lines, bundle.stamp_ns,
+            bundle.safe_seg_u8, exact_mask_pose[2],
         )
-        if can_render and (
-            self.visual_rx_s is not None
-            and 0 <= (now_s - self.visual_rx_s) * 1e9 <= self.provider.max_prediction_ns
-        ):
-            if self.lines and bundle is not None and exact_mask_pose is not None and (
-                latest_mask_stamp == bundle.stamp_ns
-                and 0 <= (now_s - bundle.rx_mono) * 1e9 <= FLOOR_MAX_AGE_NS
-            ):
-                scene = ProjectionScene(
-                    GROUND_FRAME, self.camera_frame, self.lines, bundle.stamp_ns,
-                    bundle.safe_seg_u8, exact_mask_pose[2],
-                )
-            result = prepare_projection(self.provider, scene, stamp_ns, msg.header.frame_id, self.warp)
-        self.last_image_ns = max(stamp_ns, self.last_image_ns)
+        return prepare_projection(self.provider, scene, stamp_ns, self.camera_frame, self.warp), scene
+
+    def publish(self, msg, bgr, stamp_ns, now_s, started_s, *, bundle, exact_mask_pose):
+        result, scene = self._project(bgr, stamp_ns, now_s, bundle, exact_mask_pose)
+        self.last_image_ns = stamp_ns
 
         painted = result.safe_mask is not None
         visible = 0
