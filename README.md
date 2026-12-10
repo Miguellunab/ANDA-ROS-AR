@@ -29,49 +29,23 @@ Usa `--no-gui` para pruebas sin visor o `--gui --debug` para abrir también el d
 - [Decisiones y verificaciones de portabilidad](docs/PORTABILITY.md)
 - [Cambios de seguimiento, memoria y planificación en V0.2.1](docs/ANDA_V02_1.md)
 
-## ANDA Replay Lab · Comparación sin webcam
+## Percepción multi-modelo intercambiable (`research/multi-model-perception`)
 
-Con el workspace compilado y el modelo INT8 disponible:
+Esta rama incorpora un motor de segmentación configurable en `anda_ar_perception` (`model_id`, `perception_config_file`, `models_dir`, `ANDA_MODELS_DIR` y `floor_confidence_threshold`) para intercambiar sin modificar el seguimiento ni el planificador de V0.2.2 entre:
 
-```bash
-mkdir -p .replay-lab
-./scripts/anda replay synthetic .replay-lab/fija --scene static
-./scripts/anda replay compare .replay-lab/fija --out .replay-lab/resultados
-```
-
-La comparación ejecuta `pc`, `pi4` y `quality` sobre el mismo bag y exporta
-CSV, Markdown y, con `--video`, un AVI por perfil. La guía incluye captura de
-cámara, reproducción manual y un contrato de tópicos para incorporar VITURE.
-[Guía de Replay Lab](docs/REPLAY_LAB.md).
-
-## ANDA Dataset Lab · Evaluación de vídeo real
-
-Dataset Lab importa MP4 y RGB indexado con profundidad, pose o IMU opcionales.
-Ejecuta los tres perfiles sobre secuencias públicas sin acceder a una cámara.
+- `segformer_b0_int8` *(referencia por defecto)* y `segformer_b0_fp32`
+- `topformer_small_int8_qdq` y `topformer_small_fp32`
+- `seaformer_tiny_fp32`
 
 ```bash
-./scripts/dataset-lab prepare tum-floor
-./scripts/dataset-lab run --label suelo --video tum-floor
+# Ejemplo usando un preset YAML y los pesos locales de AI Lab en solo lectura:
+ANDA_MODELS_DIR=/home/miguel/Documentos/anda-ai-lab/research/ai_lab/onnx \
+  ./scripts/anda v0.2.2 perception_config_file:=/workspace/config/perception/pi4_topformer_small_int8_qdq.yaml
 ```
 
-[Guía de Dataset Lab](docs/DATASET_LAB.md) ·
-[Resultados reproducibles](research/dataset_lab/RESULTS.md).
-
-## ANDA Optimization Lab · Ajuste y evaluación automatizados
-
-Reproduce recorridos reales y vídeos de celular, compara configuraciones sobre
-los mismos fotogramas y exporta métricas y evidencia visual. Incluye recorridos
-reservados, escenas negativas y controles con referencias externas.
-
-```bash
-./scripts/optimization-lab build
-./scripts/anda download-model
-./scripts/optimization-lab prepare
-./scripts/optimization-lab run ajuste --split tune --configs baseline short-lines
-```
-
-[Guía de Optimization Lab](docs/OPTIMIZATION_LAB.md) ·
-[Resultados de la campaña V0.2.2](research/optimization_lab/RESULTS.md).
+- [Guía de configuración y esquema para automatización](docs/MULTI_MODEL_PERCEPTION.md)
+- [Esquema JSON](config/perception/schema.json) y presets en [`config/perception/`](config/perception/)
+- [Informe comparativo en vídeos reales de Dataset Lab](research/multi_model_perception/REPORT.md)
 
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 

@@ -216,7 +216,6 @@ def render_v02_augmented_frame(
                     left = w - left - box_w
                 visible_boxes.append((left, top + y0, box_w, box_h))
             if visible_geometry is not None:
-                # Fixed pixel lattice of the mask that will actually be blended, in raw camera axes.
                 y_offset, x_offset = (-y0) % 4, (-x0) % 4
                 ys_sample, xs_sample = np.nonzero(roi_mask[y_offset::4, x_offset::4])
                 pixels = np.column_stack((x0 + x_offset + xs_sample * 4, y0 + y_offset + ys_sample * 4))

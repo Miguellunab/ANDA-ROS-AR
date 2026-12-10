@@ -1,4 +1,4 @@
-"""Nodo ROS 2 de segmentación semántica en tiempo real para ANDA."""
+"""Nodo ROS 2 de segmentación semántica multi-modelo en tiempo real para ANDA."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
-from anda_ar_perception.segmenter import SegFormerSegmenter, render_segmentation_rgb
+from anda_ar_perception.model_registry import resolve_perception_config
+from anda_ar_perception.segmenter import OnnxSemanticSegmenter, render_segmentation_rgb
 from anda_ar_perception.taxonomy import CLASS_KEYS
 
 
@@ -47,39 +48,84 @@ def _int_desc(description: str, min_val: int, max_val: int) -> ParameterDescript
 class PerceptionNode(Node):
     """Consume imágenes de cámara y publica máscara semántica, visualización y métricas."""
 
+    _STATIC_PARAMS = frozenset(
+        {
+            "model_id",
+            "model_path",
+            "models_dir",
+            "perception_config_file",
+            "image_topic",
+            "camera_info_topic",
+            "input_width",
+            "input_height",
+            "intra_op_threads",
+            "postprocess_max_width",
+            "postprocess_max_height",
+        }
+    )
+
     def __init__(self) -> None:
         super().__init__("anda_ar_perception")
         cv2.setNumThreads(1)
 
-        default_model = "/workspace/models/segformer-b0-ade20k-int8.onnx"
-        self.declare_parameter("model_path", default_model)
+        self.declare_parameter("model_id", "")
+        self.declare_parameter("model_path", "")
+        self.declare_parameter("models_dir", "/workspace/models")
+        self.declare_parameter("perception_config_file", "")
         self.declare_parameter("image_topic", "/camera/image_raw")
         self.declare_parameter("camera_info_topic", "/camera/camera_info")
-        self.declare_parameter("input_width", 320, _int_desc("Ancho de entrada al modelo", 64, 1024))
-        self.declare_parameter("input_height", 256, _int_desc("Alto de entrada al modelo", 64, 1024))
-        self.declare_parameter("intra_op_threads", 4, _int_desc("Hilos intra-op ONNX Runtime", 1, 16))
+        self.declare_parameter("input_width", 0, _int_desc("Ancho de entrada al modelo (0 = preset/config)", 0, 1024))
+        self.declare_parameter("input_height", 0, _int_desc("Alto de entrada al modelo (0 = preset/config)", 0, 1024))
+        self.declare_parameter("intra_op_threads", 0, _int_desc("Hilos intra-op ONNX Runtime (0 = preset/config)", 0, 16))
+        self.declare_parameter("postprocess_max_width", 0, _int_desc("Ancho máx. de probs posproceso (0 = preset)", 0, 1024))
+        self.declare_parameter("postprocess_max_height", 0, _int_desc("Alto máx. de probs posproceso (0 = preset)", 0, 1024))
 
-        self.declare_parameter("target_fps", 8.0, _float_desc("Frecuencia objetivo (0 = máximo)", 0.0, 60.0))
-        self.declare_parameter("confidence_threshold", 0.50, _float_desc("Umbral de confianza (gris si menor)", 0.0, 0.99))
+        self.declare_parameter("target_fps", -1.0, _float_desc("Frecuencia objetivo (-1 = preset/config, 0 = máximo)", -1.0, 60.0))
+        self.declare_parameter("confidence_threshold", -1.0, _float_desc("Umbral de confianza (-1 = preset/config)", -1.0, 0.99))
+        self.declare_parameter(
+            "floor_confidence_threshold",
+            -1.0,
+            _float_desc("Umbral asimétrico para suelo (-1 = preset/config, 0 = igual al global)", -1.0, 0.99),
+        )
         self.declare_parameter("overlay_alpha", 0.55, _float_desc("Opacidad de la máscara sobre el vídeo", 0.0, 1.0))
-        self.declare_parameter("temporal_alpha", 0.0, _float_desc("Suavizado temporal EMA de probabilidades", 0.0, 0.9))
+        self.declare_parameter("temporal_alpha", -1.0, _float_desc("Suavizado temporal EMA (-1 = preset/config)", -1.0, 0.9))
         self.declare_parameter("undistort", False)
         self.declare_parameter("mirror", False)
         self.declare_parameter("show_hud", True)
         self.declare_parameter("show_legend", True)
 
-        self.model_path = str(self.get_parameter("model_path").value)
         self.image_topic = str(self.get_parameter("image_topic").value)
         self.camera_info_topic = str(self.get_parameter("camera_info_topic").value)
-        self.input_width = int(self.get_parameter("input_width").value)
-        self.input_height = int(self.get_parameter("input_height").value)
-        self.intra_op_threads = int(self.get_parameter("intra_op_threads").value)
+
+        runtime_cfg = resolve_perception_config(
+            model_id=str(self.get_parameter("model_id").value),
+            model_path=str(self.get_parameter("model_path").value),
+            models_dir=str(self.get_parameter("models_dir").value),
+            config_file=str(self.get_parameter("perception_config_file").value),
+            input_width=int(self.get_parameter("input_width").value),
+            input_height=int(self.get_parameter("input_height").value),
+            intra_op_threads=int(self.get_parameter("intra_op_threads").value),
+            target_fps=float(self.get_parameter("target_fps").value),
+            confidence_threshold=float(self.get_parameter("confidence_threshold").value),
+            floor_confidence_threshold=float(self.get_parameter("floor_confidence_threshold").value),
+            temporal_alpha=float(self.get_parameter("temporal_alpha").value),
+            max_prob_width=int(self.get_parameter("postprocess_max_width").value),
+            max_prob_height=int(self.get_parameter("postprocess_max_height").value),
+        )
+
+        self.runtime_config = runtime_cfg
+        self.model_id = runtime_cfg.spec.model_id
+        self.model_path = str(runtime_cfg.model_path)
+        self.input_width = runtime_cfg.input_width
+        self.input_height = runtime_cfg.input_height
+        self.intra_op_threads = runtime_cfg.intra_op_threads
 
         self._param_lock = threading.Lock()
-        self.target_fps = float(self.get_parameter("target_fps").value)
-        self.confidence_threshold = float(self.get_parameter("confidence_threshold").value)
+        self.target_fps = float(runtime_cfg.target_fps)
+        self.confidence_threshold = float(runtime_cfg.postprocess.confidence_threshold)
+        self.floor_confidence_threshold = float(runtime_cfg.postprocess.floor_confidence_threshold)
         self.overlay_alpha = float(self.get_parameter("overlay_alpha").value)
-        self.temporal_alpha = float(self.get_parameter("temporal_alpha").value)
+        self.temporal_alpha = float(runtime_cfg.postprocess.temporal_alpha)
         self.undistort = bool(self.get_parameter("undistort").value)
         self.mirror = bool(self.get_parameter("mirror").value)
         self.show_hud = bool(self.get_parameter("show_hud").value)
@@ -87,12 +133,7 @@ class PerceptionNode(Node):
 
         self.add_on_set_parameters_callback(self._on_set_parameters)
 
-        self.segmenter = SegFormerSegmenter(
-            model_path=self.model_path,
-            input_width=self.input_width,
-            input_height=self.input_height,
-            intra_op_threads=self.intra_op_threads,
-        )
+        self.segmenter = OnnxSemanticSegmenter(config=runtime_cfg)
         self.bridge = CvBridge()
         self.process = psutil.Process(os.getpid())
         self.process.cpu_percent(interval=None)
@@ -132,28 +173,44 @@ class PerceptionNode(Node):
         self._worker.start()
 
         self.get_logger().info(
-            f"anda_ar_perception listo | modelo={Path(self.model_path).name} "
-            f"entrada={self.input_width}x{self.input_height} hilos={self.intra_op_threads} "
-            f"target_fps={self.target_fps:.1f} topico={self.image_topic}"
+            f"anda_ar_perception listo | id={self.model_id} archivo={Path(self.model_path).name} "
+            f"entrada={self.input_width}x{self.input_height} norm={runtime_cfg.preprocess.normalization} "
+            f"hilos={self.intra_op_threads} target_fps={self.target_fps:.1f} "
+            f"conf={self.confidence_threshold:.2f} floor_conf={self.floor_confidence_threshold:.2f} "
+            f"topico={self.image_topic}"
         )
 
     def _on_set_parameters(self, params) -> SetParametersResult:
         with self._param_lock:
             for p in params:
                 name = p.name
-                if name in {"model_path", "image_topic", "camera_info_topic", "input_width", "input_height", "intra_op_threads"}:
+                if name in self._STATIC_PARAMS:
                     return SetParametersResult(
                         successful=False,
                         reason=f"El parámetro '{name}' es estático al arranque; reinicia el nodo para cambiarlo.",
                     )
                 if name == "target_fps":
-                    self.target_fps = float(p.value)
+                    val = float(p.value)
+                    if val < 0.0:
+                        return SetParametersResult(successful=False, reason="target_fps debe ser >= 0.0.")
+                    self.target_fps = val
                 elif name == "confidence_threshold":
-                    self.confidence_threshold = float(p.value)
+                    val = float(p.value)
+                    if not (0.0 <= val < 1.0):
+                        return SetParametersResult(successful=False, reason="confidence_threshold debe estar en [0, 1).")
+                    self.confidence_threshold = val
+                elif name == "floor_confidence_threshold":
+                    val = float(p.value)
+                    if not (0.0 <= val < 1.0):
+                        return SetParametersResult(successful=False, reason="floor_confidence_threshold debe estar en [0, 1).")
+                    self.floor_confidence_threshold = val
                 elif name == "overlay_alpha":
                     self.overlay_alpha = float(p.value)
                 elif name == "temporal_alpha":
-                    self.temporal_alpha = float(p.value)
+                    val = float(p.value)
+                    if not (0.0 <= val <= 0.9):
+                        return SetParametersResult(successful=False, reason="temporal_alpha debe estar en [0, 0.9].")
+                    self.temporal_alpha = val
                     if self.temporal_alpha <= 0.0:
                         self.segmenter.reset_temporal_state()
                 elif name == "undistort":
@@ -222,6 +279,7 @@ class PerceptionNode(Node):
             with self._param_lock:
                 target_fps = self.target_fps
                 conf_thr = self.confidence_threshold
+                floor_conf_thr = self.floor_confidence_threshold
                 overlay_alpha = self.overlay_alpha
                 temporal_alpha = self.temporal_alpha
                 use_undistort = self.undistort
@@ -263,6 +321,7 @@ class PerceptionNode(Node):
             result = self.segmenter.segment(
                 frame_rgb,
                 confidence_threshold=conf_thr,
+                floor_confidence_threshold=floor_conf_thr,
                 temporal_alpha=temporal_alpha,
             )
 
@@ -285,8 +344,9 @@ class PerceptionNode(Node):
 
             if self.pub_vis.get_subscription_count() > 0:
                 hud_lines = (
-                    f"FPS: {self._fps_ema:4.1f} | Inf: {result.inference_ms:5.1f} ms | Tot: {result.total_ms:5.1f} ms",
-                    f"CPU: {cpu_pct:5.1f}% | RAM: {rss_mb:5.1f} MiB | Conf: {result.mean_confidence:4.2f}",
+                    f"{self.model_id} ({self.input_width}x{self.input_height}) | FPS: {self._fps_ema:4.1f}",
+                    f"Inf: {result.inference_ms:5.1f}ms | Tot: {result.total_ms:5.1f}ms | Conf: {result.mean_confidence:4.2f}",
+                    f"CPU: {cpu_pct:5.1f}% | RAM: {rss_mb:5.1f}MiB | Thr: {conf_thr:.2f}/{floor_conf_thr:.2f}",
                     f"Suelo:{result.class_ratios['floor']*100:4.0f}% Pared:{result.class_ratios['wall']*100:4.0f}% "
                     f"Obst:{result.class_ratios['obstacle']*100:4.0f}% Pers:{result.class_ratios['person']*100:4.0f}%",
                 )
@@ -310,10 +370,17 @@ class PerceptionNode(Node):
             self.pub_mask.publish(mask_msg)
 
             stamp_sec = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+            stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
             payload = {
+                "model_id": self.model_id,
+                "architecture": self.runtime_config.spec.architecture,
+                "precision": self.runtime_config.spec.precision,
+                "normalization": self.runtime_config.preprocess.normalization,
                 "model_path": Path(self.model_path).name,
                 "input_width": self.input_width,
                 "input_height": self.input_height,
+                "intra_op_threads": self.intra_op_threads,
+                "target_fps": round(target_fps, 2),
                 "inference_ms": round(result.inference_ms, 2),
                 "preprocess_ms": round(result.preprocess_ms, 2),
                 "postprocess_ms": round(result.postprocess_ms, 2),
@@ -323,13 +390,15 @@ class PerceptionNode(Node):
                 "cpu_pct": round(cpu_pct, 1),
                 "rss_mb": round(rss_mb, 2),
                 "confidence_threshold": round(conf_thr, 2),
+                "floor_confidence_threshold": round(floor_conf_thr, 2),
+                "temporal_alpha": round(temporal_alpha, 2),
                 "mean_confidence": round(result.mean_confidence, 3),
                 "class_ratios": {k: result.class_ratios[k] for k in CLASS_KEYS},
                 "calibrated": is_calibrated,
                 "undistort": undistorted_applied,
                 "mirror": mirror,
                 "stamp_sec": round(stamp_sec, 6),
-                "stamp_ns": msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec,
+                "stamp_ns": stamp_ns,
             }
             metrics_msg = String()
             metrics_msg.data = json.dumps(payload, separators=(",", ":"))
