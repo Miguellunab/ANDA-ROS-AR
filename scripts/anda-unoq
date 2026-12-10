@@ -42,7 +42,7 @@ export ANDA_CORE_METRICS_PATH="$CORE_METRICS"
 
 CALIB_YAML="${ANDA_UNOQ_CALIB:-$REPO_DIR/config/v036/viture_v036_profile.yaml}"
 UNOQ_BRANCH="${ANDA_UNOQ_BRANCH:-platform/hardware}"
-PYPATH="$REPO_DIR/src/anda_ar_v03:$REPO_DIR/src/anda_ar_v02:$REPO_DIR/src/anda_ar_lines"
+PYPATH="$REPO_DIR/src/anda_ar_v03:$REPO_DIR/src/anda_ar_v02:$REPO_DIR/src/anda_ar_lines:$REPO_DIR/src/anda_ar_perception"
 
 mkdir -p "$NATIVE_DIR" "$PID_DIR" "$LOG_DIR" "$ROS_LOG_DIR" "$ANDA_VITURE_CACHE" "$ANDA_RECORDINGS_DIR"
 

@@ -1,3 +1,5 @@
+> **Guía histórica (v0.3.3).** La versión vigente para UNO Q es [ANDA_UNOQ_V036_GUIDE.md](ANDA_UNOQ_V036_GUIDE.md) (base macOS v0.3.6-rc.1).
+
 # Guía de Portabilidad y Ejecución — ANDA V0.3.3 Preview en Arduino UNO Q
 
 **Rama:** `research/uno-q-portability` (derivada de `development/v0.3.3-preview`, commit base `7d6f3fa`)  
