@@ -32,6 +32,9 @@ class HeadingTrace:
     v_comp: List[float] = field(default_factory=list)
     motion: List[str] = field(default_factory=list)
     pose_ok: List[bool] = field(default_factory=list)
+    health: List[str] = field(default_factory=list)
+    state_code: List[str] = field(default_factory=list)
+    events: List[Tuple[float, str, str]] = field(default_factory=list)
     realign_t: List[float] = field(default_factory=list)
     realign_deg: List[float] = field(default_factory=list)
     realign_kind: List[str] = field(default_factory=list)
@@ -123,7 +126,7 @@ def replay_heading(
         while next_pose <= jmax:
             pkt = poses[next_pose]
             next_pose += 1
-            core.ingest_gl_pose(pkt["pose"], int(pkt["mono_ns"]), int(pkt.get("gen", 1)), int(pkt.get("status", 1)), t_now)
+            core.ingest_gl_pose(pkt["pose"], int(pkt["mono_ns"]), int(pkt.get("gen", 1)), int(pkt.get("status", 1)), t_now, imu_6=pkt.get("imu"))
             agg = pkt.get("imu_agg")
             if agg and len(agg) == 6:
                 core.ingest_imu_agg(agg[:3], float(agg[3]), float(agg[4]), int(agg[5]), t_now)
@@ -138,7 +141,10 @@ def replay_heading(
         trace.v_comp.append(float(st.v_comp_mps))
         trace.motion.append(str(st.motion_state))
         trace.pose_ok.append(int(st.pose_status) == 0)
+        trace.health.append(str(st.tracker_health))
+        trace.state_code.append(str(st.state_code))
         for ev in core.drain_logged_events():
+            trace.events.append((t_rel, ev.kind, ev.detail))
             if ev.kind in ("TRACK_REALIGNED_TO_MOVE", "TRACK_ANTICIPATED_GAZE"):
                 trace.realign_t.append(t_rel)
                 try:
