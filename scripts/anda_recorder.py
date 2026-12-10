@@ -44,8 +44,10 @@ def session_path(path):
 
 
 def connect(root):
-    conn = sqlite3.connect(f"{(root / DB).resolve().as_uri()}?mode=ro", uri=True)
+    db_file = (root / DB).resolve()
+    conn = sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=1.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=1000")
     conn.execute("PRAGMA query_only=ON")
     conn.execute("PRAGMA temp_store=MEMORY")
     return contextlib.closing(conn)
@@ -59,6 +61,30 @@ def metadata(conn):
     if meta.get("format") != "anda-multisensor":
         raise ValueError("El archivo no es una sesión ANDA multisensor")
     return meta
+
+
+def recover_wal(root):
+    db_file = (root / DB).resolve()
+    if not db_file.is_file():
+        raise FileNotFoundError(f"No existe {db_file}")
+    with contextlib.closing(sqlite3.connect(db_file, isolation_level=None, timeout=5.0)) as conn:
+        conn.execute("PRAGMA busy_timeout=5000")
+        busy, log_frames, ckpt_frames = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        integrity = [r[0] for r in conn.execute("PRAGMA integrity_check")]
+        meta = dict(conn.execute("SELECT key, value FROM metadata")) if integrity == ["ok"] else {}
+        if meta.get("state") == "open":
+            conn.execute("INSERT OR REPLACE INTO metadata VALUES ('state', 'interrupted')")
+    wal_file = root / f"{DB}-wal"
+    wal_bytes = wal_file.stat().st_size if wal_file.exists() else 0
+    return {
+        "session": str(root),
+        "checkpoint_busy": int(busy),
+        "log_frames": int(log_frames),
+        "checkpointed_frames": int(ckpt_frames),
+        "wal_bytes_remaining": int(wal_bytes),
+        "integrity_check": integrity,
+        "valid": integrity == ["ok"] and int(busy) == 0,
+    }
 
 
 def timing(rows, stream, start, end):
@@ -213,6 +239,13 @@ def inspect_multisensor(root, deep):
                     "auto_exposure_rc", "rgb_stop_rc", "device_stop_rc", "sdk_shutdown_rc"):
             if int(meta.get(key, 0)):
                 warnings.append(f"{key}={meta[key]}")
+        if meta.get("wal_stop_reason"):
+            issues.append(f"La captura se detuvo por seguridad SQLite/almacenamiento ({meta['wal_stop_reason']})")
+        if int(meta.get("wal_starvation_events", 0)) > 0:
+            warnings.append(f"Se detectaron {meta['wal_starvation_events']} eventos de bloqueo de checkpoint WAL")
+        wal_file = root / f"{DB}-wal"
+        if wal_file.is_file() and wal_file.stat().st_size > 0:
+            warnings.append(f"El archivo session.sqlite3-wal conserva {wal_file.stat().st_size} bytes sin consolidar")
         skipped = int(meta.get("pose_poll_skipped_ticks", 0))
         if skipped:
             warnings.append(f"El reloj de consulta omitió {skipped} ticks de pose")
@@ -258,7 +291,16 @@ def inspect_legacy(root):
 
 def inspect(root, deep=False):
     if (root / DB).is_file():
-        return inspect_multisensor(root, deep)
+        try:
+            return inspect_multisensor(root, deep)
+        except sqlite3.OperationalError as error:
+            wal_file = root / f"{DB}-wal"
+            if wal_file.is_file() and wal_file.stat().st_size > 0:
+                raise ValueError(
+                    f"No se pudo leer {root / DB} en modo solo lectura con WAL pendiente "
+                    f"({wal_file.stat().st_size} bytes): {error}. Ejecuta `anda-recorder recover {root}`."
+                ) from error
+            raise
     return inspect_legacy(root)
 
 
@@ -585,6 +627,9 @@ def main():
     check.add_argument("--json", action="store_true")
     check.add_argument("--deep", action="store_true", help="Comprueba también las páginas SQLite")
     check.add_argument("--strict", action="store_true", help="Devuelve error ante advertencias además de errores")
+    rec = commands.add_parser("recover", help="Consolida un WAL pendiente tras una interrupción abrupta")
+    rec.add_argument("session", type=Path)
+    rec.add_argument("--json", action="store_true")
     play = commands.add_parser("replay", help="Reproduce la línea temporal o exporta muestras e imágenes")
     play.add_argument("session", type=Path)
     play.add_argument("--stream", dest="streams", action="append", choices=STREAMS)
@@ -603,6 +648,14 @@ def main():
             report = inspect(session_path(args.session), deep=args.deep)
             display(report, args.json)
             return int(not report["valid"] or (args.strict and bool(report["warnings"])))
+        if args.command == "recover":
+            res = recover_wal(session_path(args.session))
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(f"WAL recover: busy={res['checkpoint_busy']} frames={res['checkpointed_frames']}/{res['log_frames']} "
+                      f"wal_restante={res['wal_bytes_remaining']}B integrity={res['integrity_check']}")
+            return int(not res["valid"])
         return replay(args)
     except BrokenPipeError:
         return 0

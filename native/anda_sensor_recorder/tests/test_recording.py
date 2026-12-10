@@ -1,5 +1,6 @@
 """Run the asynchronous writer, validator and lossless export with synthetic inputs."""
 
+import argparse
 from contextlib import closing
 import json
 import os
@@ -11,7 +12,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 CLI = HERE.parents[2] / "scripts/anda-recorder"
-RUNTIME = Path("/Volumes/HumanDev/ANDA/recorder-runtime")
+DEFAULT_EXTERNAL_VOLUME = Path(os.environ.get("ANDA_EXTERNAL_VOLUME", "/Volumes/HumanDev"))
 
 
 def run(*args, code=0):
@@ -39,14 +40,39 @@ def check_live_writer(binary, root):
         else:
             raise AssertionError("El lector no recibió cuadros mientras seguía activo el escritor")
         assert process.wait(timeout=8) == 0
-    report = json.loads(run(CLI, "inspect", root, "--deep", "--json"))
+    wal_file = root / "session.sqlite3-wal"
+    assert not wal_file.exists() or wal_file.stat().st_size == 0
+    report = json.loads(run(CLI, "inspect", root, "--deep", "--strict", "--json"))
     assert report["valid"] and report["streams"]["stereo"]["received"] == 75
 
 
-def main():
-    assert os.path.ismount("/Volumes/HumanDev"), "Monta HumanDev para ejecutar esta prueba"
-    RUNTIME.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=RUNTIME) as temporary:
+def resolve_temp_base(require_external=False):
+    explicit = os.environ.get("ANDA_TEST_TMPDIR")
+    if explicit:
+        base = Path(explicit)
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    if require_external:
+        assert os.path.ismount(DEFAULT_EXTERNAL_VOLUME), (
+            f"Monta {DEFAULT_EXTERNAL_VOLUME} para ejecutar la prueba de almacenamiento externo"
+        )
+        base = DEFAULT_EXTERNAL_VOLUME / "ANDA/recorder-runtime"
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    return None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--require-external-storage",
+        action="store_true",
+        default=os.environ.get("ANDA_REQUIRE_EXTERNAL_STORAGE") == "1",
+        help="Exige el volumen externo montado (ANDA_EXTERNAL_VOLUME) y ejecuta ahí los temporales.",
+    )
+    args = parser.parse_args(argv)
+    temp_base = resolve_temp_base(require_external=args.require_external_storage)
+    with tempfile.TemporaryDirectory(dir=temp_base) as temporary:
         root = Path(temporary)
         binary = root / "fixture"
         run("clang++", "-std=c++17", "-Wall", "-Wextra", "-O2",

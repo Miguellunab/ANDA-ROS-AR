@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <csignal>
+#include <cstdlib>
 #include <limits>
 #include <iomanip>
 #include <sstream>
@@ -400,7 +401,11 @@ static void record(Store& store, const char* cache, double duration, double pred
         device.handle = nullptr;
     }
     store.drain();
-    if (store.failed()) throw std::runtime_error("Falló la escritura de la sesión");
+    if (store.failed()) {
+        const auto reason = store.stopReason();
+        throw std::runtime_error(reason.empty() ? "Falló la escritura de la sesión"
+                                                : "Falló la escritura de la sesión (" + reason + ")");
+    }
     store.put("start_host_ns", std::to_string(begin));
     if (telemetry) store.put("pose_poll_skipped_ticks", std::to_string(skippedTicks));
     store.put("end_host_ns", std::to_string(end));
@@ -413,6 +418,24 @@ static void record(Store& store, const char* cache, double duration, double pred
     store.put("sdk_shutdown_rc", std::to_string(shutdown));
     if (!store.finish(interrupted ? "interrupted" : "complete"))
         throw std::runtime_error("No se pudo finalizar la sesión");
+}
+
+static LiveConfig parseLiveConfigFromEnv() {
+    LiveConfig cfg;
+    const char* raw = std::getenv("ANDA_LIVE_WAL_MODE");
+    if (!raw || !*raw) return cfg;
+    const std::string mode(raw);
+    if (mode == "full_auto") {
+        cfg.mode = LiveWalMode::FullAuto;
+    } else if (mode == "normal_auto") {
+        cfg.mode = LiveWalMode::NormalAuto;
+    } else if (mode == "normal_auto_16384") {
+        cfg.mode = LiveWalMode::NormalAuto;
+        cfg.autocheckpointPages = 16384;
+    } else if (mode == "normal_async") {
+        cfg.mode = LiveWalMode::NormalAsyncCheckpoint;
+    }
+    return cfg;
 }
 
 int main(int argc, char** argv) {
@@ -439,7 +462,7 @@ int main(int argc, char** argv) {
             if (!calibration.empty() && (!fs::is_regular_file(calibration) || fs::file_size(calibration) > (1 << 20)))
                 throw std::runtime_error("El archivo de calibración debe existir y pesar hasta 1 MiB");
             if (!fs::create_directory(root)) throw std::runtime_error("Ya existe la sesión " + root.string());
-            Store store(root / "session.sqlite3", viewer, 32 << 20, liveDb);
+            Store store(root / "session.sqlite3", viewer, 32 << 20, liveDb, parseLiveConfigFromEnv());
             store.put("profile", mode == "rgb" ? "RGB" : "ECO");
             if (liveDb) store.put("capture_mode", mode);
             store.put("source", "viture_carina");
@@ -467,8 +490,18 @@ int main(int argc, char** argv) {
             } catch (const std::exception& error) {
                 store.drain();
                 if (!store.failed()) {
-                    store.put("failure", error.what());
-                    store.put("state", "failed");
+                    try {
+                        store.put("failure", error.what());
+                        store.put("state", "failed");
+                    } catch (...) {
+                    }
+                } else if (!store.stopReason().empty() && store.stopReason() != "sqlite_full") {
+                    try {
+                        store.put("wal_stop_reason", store.stopReason());
+                        store.put("failure", error.what());
+                        store.put("state", "failed");
+                    } catch (...) {
+                    }
                 }
                 throw;
             }

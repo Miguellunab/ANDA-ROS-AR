@@ -1,4 +1,5 @@
 """Exercise capture gating, partitions and persisted results without opening USB."""
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -13,7 +14,7 @@ from scripts import anda_recorder
 from research.stereo_calibration_lab.acquisition import Acquisition, BoardTracker, Sample, descriptor, settings
 from research.stereo_calibration_lab.boards import board
 from research.stereo_calibration_lab.calibrate import CAMERAS, PAIRS, View, detect, project
-from research.stereo_calibration_lab.live_source import ANDA, verify_unit
+from research.stereo_calibration_lab.live_source import verify_unit
 from research.stereo_calibration_lab.results import calibrate_attempt
 
 
@@ -43,7 +44,7 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(stable is not None, i >= 5)
         blurred = cv.GaussianBlur(image, (39, 39), 10)
         self.assertIsNone(tracker.screen("rgb", blurred, {"host_ns": 640_000_001})[1])
-        with tempfile.TemporaryDirectory(dir=ANDA) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ANDA_TEST_TMPDIR") or None) as directory:
             root = Path(directory) / "session"
             acquisition = Acquisition.create(root, settings("unidad-prueba", "compacto", 100.))
             record = acquisition.accept({"rgb": stable}, "fuentes/prueba")
@@ -66,7 +67,7 @@ class AcquisitionTests(unittest.TestCase):
         np.testing.assert_allclose(full.xy, tracked.xy, atol=1.0)
 
     def test_explicit_partitions_and_rectified_artifacts(self):
-        with tempfile.TemporaryDirectory(dir=ANDA) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ANDA_TEST_TMPDIR") or None) as directory:
             root = Path(directory) / "session"
             acq = Acquisition.create(root, settings("unidad-prueba", "compacto", 99.9))
             source = "fuentes/sintetica"
@@ -123,7 +124,7 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertEqual(set(scoped["transforms"]), expected_pairs)
 
     def test_pair_preserving_distinctness_and_stereo_rgb_readiness(self):
-        with tempfile.TemporaryDirectory(dir=ANDA) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ANDA_TEST_TMPDIR") or None) as directory:
             root = Path(directory) / "session"
             acq = Acquisition.create(root, settings("unidad-prueba", "compacto", 100.0))
             corners = acq.corners
