@@ -131,6 +131,16 @@ class SpatialDevConfig:
     move_min_speed_mps: float = 0.15
     turn_realign_deg: float = 25.0
     turn_realign_disp_m: float = 0.18
+    # Rumbo de marcha: "gait_cycle" (ventana de ciclo completo + incertidumbre) o "legacy" (ventana fija 0.45 s)
+    heading_estimator: str = "gait_cycle"
+    heading_sway_amp_m: float = 0.05
+    heading_default_stride_s: float = 1.9
+    heading_confirm_s: float = 0.35
+    heading_sigma_k: float = 2.5
+    heading_fine_min_dev_deg: float = 25.0
+    heading_fast_sigma_k: float = 2.5
+    heading_head_agree_deg: float = 25.0
+    heading_head_assist_dev_deg: float = 0.0
     heading_mode: str = "move_aligned"
     auto_calibrate_on_lock: bool = True
     down_gaze_enabled: bool = False
@@ -264,6 +274,15 @@ class AndaCalibrationConfig:
                 "move_min_speed_mps": self.spatial_dev.move_min_speed_mps,
                 "turn_realign_deg": self.spatial_dev.turn_realign_deg,
                 "turn_realign_disp_m": self.spatial_dev.turn_realign_disp_m,
+                "heading_estimator": self.spatial_dev.heading_estimator,
+                "heading_sway_amp_m": self.spatial_dev.heading_sway_amp_m,
+                "heading_default_stride_s": self.spatial_dev.heading_default_stride_s,
+                "heading_confirm_s": self.spatial_dev.heading_confirm_s,
+                "heading_sigma_k": self.spatial_dev.heading_sigma_k,
+                "heading_fine_min_dev_deg": self.spatial_dev.heading_fine_min_dev_deg,
+                "heading_fast_sigma_k": self.spatial_dev.heading_fast_sigma_k,
+                "heading_head_agree_deg": self.spatial_dev.heading_head_agree_deg,
+                "heading_head_assist_dev_deg": self.spatial_dev.heading_head_assist_dev_deg,
                 "heading_mode": self.spatial_dev.heading_mode,
                 "auto_calibrate_on_lock": self.spatial_dev.auto_calibrate_on_lock,
                 "down_gaze_enabled": self.spatial_dev.down_gaze_enabled,
@@ -405,6 +424,15 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         move_min_speed_mps=float(sdev_raw.get("move_min_speed_mps", 0.15)),
         turn_realign_deg=float(sdev_raw.get("turn_realign_deg", 25.0)),
         turn_realign_disp_m=float(sdev_raw.get("turn_realign_disp_m", 0.18)),
+        heading_estimator=str(sdev_raw.get("heading_estimator", "gait_cycle")),
+        heading_sway_amp_m=float(sdev_raw.get("heading_sway_amp_m", 0.05)),
+        heading_default_stride_s=float(sdev_raw.get("heading_default_stride_s", 1.9)),
+        heading_confirm_s=float(sdev_raw.get("heading_confirm_s", 0.35)),
+        heading_sigma_k=float(sdev_raw.get("heading_sigma_k", 2.5)),
+        heading_fine_min_dev_deg=float(sdev_raw.get("heading_fine_min_dev_deg", 25.0)),
+        heading_fast_sigma_k=float(sdev_raw.get("heading_fast_sigma_k", 2.5)),
+        heading_head_agree_deg=float(sdev_raw.get("heading_head_agree_deg", 25.0)),
+        heading_head_assist_dev_deg=float(sdev_raw.get("heading_head_assist_dev_deg", 0.0)),
         heading_mode=str(sdev_raw.get("heading_mode", "move_aligned")),
         auto_calibrate_on_lock=bool(sdev_raw.get("auto_calibrate_on_lock", True)),
         down_gaze_enabled=bool(sdev_raw.get("down_gaze_enabled", False)),
