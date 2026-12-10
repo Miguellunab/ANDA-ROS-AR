@@ -1,0 +1,33 @@
+Thu Dec 10 21:06:31 2026    /home/arduino/anda-audit/core.prof
+
+         2562932 function calls (2558803 primitive calls) in 37.663 seconds
+
+   Ordered by: cumulative time
+   List reduced from 1890 to 99 due to restriction <'spatial_core|pose_buffer|motion_filter|direct_runtime|json'>
+   List reduced from 99 to 22 due to restriction <22>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.001    0.001   37.774   37.774 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:1(<module>)
+        1    0.000    0.000   36.720   36.720 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:1004(main)
+        1    0.104    0.104   36.632   36.632 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:938(run)
+     1102    0.220    0.000   22.782    0.021 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:619(step_once)
+     1102    1.003    0.001   20.859    0.019 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:1220(step)
+    14299    2.970    0.000    7.525    0.001 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/pose_buffer.py:150(quad_visible_in_display)
+    14299    0.831    0.000    2.677    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:144(to_gl_quad)
+    14299    0.241    0.000    2.239    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:139(corners_world)
+    28598    1.721    0.000    2.140    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:122(corners_xy)
+     1089    0.402    0.000    1.960    0.002 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/motion_filter.py:227(update)
+     1089    0.396    0.000    1.683    0.002 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:1011(_update_track_rows)
+     2095    0.110    0.000    1.206    0.001 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:555(poll_udp)
+     1089    0.120    0.000    1.162    0.001 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:275(update)
+    14299    0.532    0.000    0.899    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/pose_buffer.py:104(clip_poly_near_z_gl)
+     1102    0.012    0.000    0.784    0.001 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:694(_maybe_write_core_metrics)
+     7624    0.257    0.000    0.780    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/pose_buffer.py:15(normalize_quat_xyzw)
+     1087    0.054    0.000    0.744    0.001 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/direct_runtime.py:504(ingest_pose_packet)
+     1089    0.398    0.000    0.666    0.001 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/pose_buffer.py:262(project_world_points_to_display)
+     3165    0.099    0.000    0.659    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:38(_signed_angle_deg)
+    16535    0.539    0.000    0.656    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/spatial_core.py:184(world_to_local)
+     2241    0.040    0.000    0.585    0.000 /usr/lib/python3.13/json/__init__.py:183(dumps)
+     2179    0.021    0.000    0.578    0.000 /home/arduino/ANDA-ROS-AR/src/anda_ar_v03/anda_ar_v03/pose_buffer.py:84(head_forward_xy_from_quat)
+
+
