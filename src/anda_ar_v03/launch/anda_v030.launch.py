@@ -3,6 +3,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -37,6 +38,7 @@ def generate_launch_description():
             DeclareLaunchArgument("audio_bpm", default_value="-1.0"),
             DeclareLaunchArgument("audio_volume", default_value="-1.0"),
             DeclareLaunchArgument("audio_device", default_value=""),
+            DeclareLaunchArgument("heading_estimator", default_value=""),
             DeclareLaunchArgument("audio_cue_mode", default_value=""),
             DeclareLaunchArgument("audio_nudge_pct", default_value="-1.0"),
             DeclareLaunchArgument("audio_max_gain_pct", default_value="-1.0"),
@@ -63,17 +65,18 @@ def generate_launch_description():
                         "glasses_clean_mode": LaunchConfiguration("glasses_clean_mode"),
                         "preview_ui": LaunchConfiguration("preview_ui"),
                         "ui_mode": LaunchConfiguration("ui_mode"),
-                        "down_gaze_enabled": LaunchConfiguration("down_gaze_enabled"),
-                        "near_proximity_enabled": LaunchConfiguration("near_proximity_enabled"),
+                        "down_gaze_enabled": ParameterValue(LaunchConfiguration("down_gaze_enabled"), value_type=str),
+                        "near_proximity_enabled": ParameterValue(LaunchConfiguration("near_proximity_enabled"), value_type=str),
                         "motion_filter_rate_mode": LaunchConfiguration("motion_filter_rate_mode"),
                         "record_dir": LaunchConfiguration("record_dir"),
                         "save_debug_path": LaunchConfiguration("save_debug_path"),
                         "enable_audio_engine": LaunchConfiguration("enable_audio_engine"),
-                        "audio_enabled": LaunchConfiguration("audio_enabled"),
-                        "visual_enabled": LaunchConfiguration("visual_enabled"),
+                        "audio_enabled": ParameterValue(LaunchConfiguration("audio_enabled"), value_type=str),
+                        "visual_enabled": ParameterValue(LaunchConfiguration("visual_enabled"), value_type=str),
                         "audio_bpm": LaunchConfiguration("audio_bpm"),
                         "audio_volume": LaunchConfiguration("audio_volume"),
                         "audio_device": LaunchConfiguration("audio_device"),
+                        "heading_estimator": LaunchConfiguration("heading_estimator"),
                         "audio_cue_mode": LaunchConfiguration("audio_cue_mode"),
                         "audio_nudge_pct": LaunchConfiguration("audio_nudge_pct"),
                         "audio_max_gain_pct": LaunchConfiguration("audio_max_gain_pct"),

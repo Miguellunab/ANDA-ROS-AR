@@ -9,6 +9,7 @@ from typing import Deque, Optional, Sequence, Tuple
 
 import numpy as np
 
+from anda_ar_v03.heading_estimator import GaitCycleHeadingEstimator
 from anda_ar_v03.pose_buffer import quat_xyzw_to_rotmat
 
 # Calibración física verificada (B01-B04): rotación fija +90° en Z de ejes IMU -> cuerpo ROS gafas
@@ -92,6 +93,12 @@ class MotionEstimate:
     biquad_fs_hz: float = 60.0
     rate_mode: str = "legacy_60hz"
     estimated_cadence_spm: Optional[float] = None
+    # Estimador de rumbo por ciclo de marcha (None con el estimador "legacy")
+    heading_sigma_deg: Optional[float] = None
+    heading_confidence: Optional[float] = None
+    heading_window_s: Optional[float] = None
+    heading_fast_dir_xy: Optional[np.ndarray] = None
+    heading_fast_sigma_deg: Optional[float] = None
 
 
 def _normalize_rate_mode(mode: str) -> str:
@@ -112,7 +119,14 @@ class RealtimeMotionFilter:
         gravity_mps2: float = 9.72,
         biquad_fs_hz: float = 60.0,
         rate_mode: str = "legacy_60hz",
+        heading_estimator: str = "legacy",
+        heading_sway_amp_m: float = 0.05,
+        heading_default_stride_s: float = 1.9,
     ) -> None:
+        self.heading_estimator_mode = "gait_cycle" if str(heading_estimator).strip().lower() == "gait_cycle" else "legacy"
+        self._cycle_est = GaitCycleHeadingEstimator(
+            default_stride_s=heading_default_stride_s, sway_amp_m=heading_sway_amp_m
+        )
         self.move_window_s = float(move_window_s)
         self.move_min_disp_m = float(move_min_disp_m)
         self.move_min_speed_mps = float(move_min_speed_mps)
@@ -148,6 +162,14 @@ class RealtimeMotionFilter:
         self._pause_since_s: Optional[float] = None
         self._last_move_dir_xy: Optional[np.ndarray] = None
 
+    def set_heading_estimator(self, mode: str) -> None:
+        """Conmuta legacy <-> gait_cycle en caliente; el estimador entrante parte sin historial."""
+        new = "gait_cycle" if str(mode).strip().lower() == "gait_cycle" else "legacy"
+        if new != self.heading_estimator_mode:
+            self._cycle_est.reset()
+            self._last_move_dir_xy = None
+        self.heading_estimator_mode = new
+
     def reset(self) -> None:
         self._biquad.reset()
         self._dt_ema = None
@@ -169,6 +191,7 @@ class RealtimeMotionFilter:
         self._hang_handle_until = -1.0
         self._pause_since_s = None
         self._last_move_dir_xy = None
+        self._cycle_est.reset()
 
     def set_rate_mode(self, rate_mode: str, fs_hz: Optional[float] = None) -> str:
         """Alterna en vivo entre 'adaptive', 'fixed' y 'legacy_60hz'."""
@@ -381,7 +404,12 @@ class RealtimeMotionFilter:
         if is_walk_now:
             self._hang_walk_until = t_now + 0.35
 
-        if is_walk_now and best_dir is not None and not is_handling_now:
+        if (
+            self.heading_estimator_mode == "legacy"
+            and is_walk_now
+            and best_dir is not None
+            and not is_handling_now
+        ):
             self._last_move_dir_xy = best_dir.copy()
 
         if t_now <= self._hang_handle_until:
@@ -437,6 +465,24 @@ class RealtimeMotionFilter:
             self._cadence_az_buf.clear()
             self._step_peak_times.clear()
 
+        heading_sigma: Optional[float] = None
+        heading_conf: Optional[float] = None
+        heading_win: Optional[float] = None
+        fast_dir: Optional[np.ndarray] = None
+        fast_sigma: Optional[float] = None
+        if self.heading_estimator_mode == "gait_cycle":
+            self._cycle_est.note_cadence(t_now, estimated_cadence_spm)
+            obs = self._cycle_est.update(t_now, xy, is_walking and not is_handling)
+            if obs.dir_xy is not None:
+                self._last_move_dir_xy = obs.dir_xy.copy()
+                heading_sigma = float(obs.sigma_deg)
+                heading_conf = float(obs.confidence)
+                heading_win = float(obs.window_s)
+            fobs = self._cycle_est.fast_observation
+            if fobs.dir_xy is not None:
+                fast_dir = fobs.dir_xy.copy()
+                fast_sigma = float(fobs.sigma_deg)
+
         return MotionEstimate(
             state=state,
             is_walking=is_walking,
@@ -455,4 +501,9 @@ class RealtimeMotionFilter:
             biquad_fs_hz=float(self._biquad.fs),
             rate_mode=self.rate_mode,
             estimated_cadence_spm=estimated_cadence_spm,
+            heading_sigma_deg=heading_sigma,
+            heading_confidence=heading_conf,
+            heading_window_s=heading_win,
+            heading_fast_dir_xy=fast_dir,
+            heading_fast_sigma_deg=fast_sigma,
         )
