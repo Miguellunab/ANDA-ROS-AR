@@ -21,10 +21,11 @@ from sensor_msgs.msg import CompressedImage, Imu
 from std_msgs.msg import Int32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
-from anda_ar_v03.calibration import load_calibration_config
-from anda_ar_v03.dev_dashboard import compose_dev_dashboard
+from anda_ar_v03.calibration import load_calibration_config, save_calibration_config
+from anda_ar_v03.dev_dashboard import compose_dev_dashboard, compose_spatial_dashboard
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
 from anda_ar_v03.session_io import SessionRecorder
+from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
 
 RGB_MAGIC_V1 = 0x41524742  # 'ARGB'
 RGB_HDR_V1_FMT = "<IIIIQI"
@@ -62,6 +63,12 @@ class AndaV03Node(Node):
         self.declare_parameter("model_id", "auto")
         self.declare_parameter("eye_height_m", -1.0)
         self.declare_parameter("perception_target_fps", -1.0)
+        self.declare_parameter("engine_mode", "ai_v030")
+        self.declare_parameter("auto_calibrate", True)
+        self.declare_parameter("heading_mode", "")
+        self.declare_parameter("show_tile_grid", False)
+        self.declare_parameter("step_spacing_m", -1.0)
+        self.declare_parameter("tile_grid_spacing_m", -1.0)
         self.declare_parameter("udp_rx_port", 50051)
         self.declare_parameter("udp_tx_port", 50052)
         self.declare_parameter("rgb_tcp_port", 50053)
@@ -80,17 +87,37 @@ class AndaV03Node(Node):
         fps_override = float(self.get_parameter("perception_target_fps").value)
         if fps_override > 0.0:
             self.calib.gait.perception_target_fps = fps_override
+        spacing_override = float(self.get_parameter("step_spacing_m").value)
+        if spacing_override > 0.15:
+            self.calib.spatial_dev.step_spacing_m = spacing_override
+        grid_override = float(self.get_parameter("tile_grid_spacing_m").value)
+        if grid_override > 0.20:
+            self.calib.spatial_dev.tile_grid_spacing_m = grid_override
 
+        self.engine_mode = str(self.get_parameter("engine_mode").value or "ai_v030").strip().lower()
         models_dir = str(self.get_parameter("models_dir").value)
         model_id = str(self.get_parameter("model_id").value)
-        enable_perc = bool(self.get_parameter("enable_perception").value)
+        enable_perc = bool(self.get_parameter("enable_perception").value) and (self.engine_mode != "spatial_dev")
 
-        self.engine = GaitEngine(
-            self.calib,
-            models_dir=models_dir,
-            model_id=model_id,
-            enable_perception=enable_perc,
-        )
+        self.engine: Optional[GaitEngine] = None
+        self.spatial_core: Optional[SpatialFloorCore] = None
+        if self.engine_mode == "spatial_dev":
+            auto_cal = bool(self.get_parameter("auto_calibrate").value)
+            hdg_mode = str(self.get_parameter("heading_mode").value or "").strip() or None
+            show_grid = bool(self.get_parameter("show_tile_grid").value)
+            self.spatial_core = SpatialFloorCore(
+                self.calib,
+                auto_calibrate_on_lock=auto_cal,
+                heading_mode=hdg_mode,
+                show_tile_grid=show_grid,
+            )
+        else:
+            self.engine = GaitEngine(
+                self.calib,
+                models_dir=models_dir,
+                model_id=model_id,
+                enable_perception=enable_perc,
+            )
         self._lock = threading.Lock()
 
         rx_port = int(self.get_parameter("udp_rx_port").value)
@@ -142,24 +169,38 @@ class AndaV03Node(Node):
             self._rgb_thread.start()
 
         self._perc_thread: Optional[threading.Thread] = None
-        if enable_perc and self.engine.segmenter is not None:
+        if enable_perc and self.engine is not None and self.engine.segmenter is not None:
             self._perc_thread = threading.Thread(target=self._perception_loop, daemon=True)
             self._perc_thread.start()
 
+        self._banner_sent = False
         self.poll_timer = self.create_timer(0.015, self._poll_udp)
-        self.plan_timer = self.create_timer(0.040, self._tick_plan)  # 25 Hz
+        plan_period = 0.033 if self.engine_mode == "spatial_dev" else 0.040
+        self.plan_timer = self.create_timer(plan_period, self._tick_plan)
 
-        self.get_logger().info(
-            f"ANDA V0.3.0 ready | UDP :{rx_port} -> ROS2 -> UDP :{tx_port}, RGB TCP :{self.rgb_tcp_port} | "
-            f"model={self.engine.active_model_id}, proc={self.calib.gait.process_width}x{self.calib.gait.process_height}@{self.calib.gait.perception_target_fps:.1f}Hz"
-        )
+        if self.engine_mode == "spatial_dev":
+            assert self.spatial_core is not None
+            self.get_logger().info(
+                f"ANDA V0.3.1 ready [spatial_dev, NO AI] | UDP :{rx_port} -> ROS2 -> UDP :{tx_port}, RGB TCP :{self.rgb_tcp_port} | "
+                f"heading={self.spatial_core.cfg.heading_mode} auto_calib={self.spatial_core.auto_calibrate_on_lock}"
+            )
+        else:
+            assert self.engine is not None
+            self.get_logger().info(
+                f"ANDA V0.3.0 ready | UDP :{rx_port} -> ROS2 -> UDP :{tx_port}, RGB TCP :{self.rgb_tcp_port} | "
+                f"model={self.engine.active_model_id}, proc={self.calib.gait.process_width}x{self.calib.gait.process_height}@{self.calib.gait.perception_target_fps:.1f}Hz"
+            )
 
     def _start_recording(self, target_dir: Optional[Path] = None) -> None:
         with self._recorder_lock:
             if self._recorder is not None:
                 return
             out = target_dir or (self.recordings_root / f"session_{time.strftime('%Y%m%d_%H%M%S')}")
-            self._recorder = SessionRecorder(out, meta={"version": "0.3.0", "calibration": self.calib.to_dict()})
+            ver = "0.3.1" if self.engine_mode == "spatial_dev" else "0.3.0"
+            self._recorder = SessionRecorder(
+                out,
+                meta={"version": ver, "engine_mode": self.engine_mode, "calibration": self.calib.to_dict()},
+            )
             self.get_logger().info(f"Recording session -> {out}")
 
     def _stop_recording(self) -> None:
@@ -176,14 +217,21 @@ class AndaV03Node(Node):
         except OSError:
             pass
 
+    def _record_event(self, event_type: str, payload: Optional[dict] = None) -> None:
+        with self._recorder_lock:
+            if self._recorder is not None:
+                self._recorder.write_event(time.monotonic_ns(), event_type, payload)
+
     def _on_control(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
         except Exception:
             return
         cmd = str(data.get("cmd", "")).lower()
+        now_s = time.monotonic()
         if cmd == "recenter":
             self._send_native_cmd({"cmd": "recenter"})
+            self._record_event("RECENTER_CMD")
         elif cmd == "toggle_seg":
             self._show_seg = not self._show_seg
         elif cmd == "toggle_hud":
@@ -199,7 +247,34 @@ class AndaV03Node(Node):
         elif cmd == "eye_height_delta":
             delta = float(data.get("delta", 0.0))
             with self._lock:
-                self.engine.set_eye_height(self.engine.eye_height_m + delta)
+                if self.spatial_core is not None:
+                    self.spatial_core.adjust_floor_height(delta, now_s)
+                elif self.engine is not None:
+                    self.engine.set_eye_height(self.engine.eye_height_m + delta)
+            self._record_event("HEIGHT_ADJUST", {"delta": delta})
+        elif cmd == "calibrate_floor" and self.spatial_core is not None:
+            with self._lock:
+                ok = self.spatial_core.calibrate_standing(now_s)
+            if ok:
+                self._record_event("FLOOR_CALIBRATED", {"eye_height_m": self.spatial_core.eye_height_m})
+        elif cmd == "calibrate_touch" and self.spatial_core is not None:
+            with self._lock:
+                ok = self.spatial_core.calibrate_floor_touch(now_s)
+            if ok:
+                self._record_event("FLOOR_CALIBRATED_TOUCH", {"touch_offset_m": self.spatial_core.cfg.touch_offset_m})
+        elif cmd == "toggle_grid" and self.spatial_core is not None:
+            with self._lock:
+                self.spatial_core.toggle_tile_grid(now_s)
+        elif cmd == "toggle_heading_lock" and self.spatial_core is not None:
+            with self._lock:
+                mode_val = self.spatial_core.toggle_heading_mode(now_s)
+            self._record_event("HEADING_MODE", {"mode": mode_val})
+        elif cmd == "save_calibration":
+            try:
+                saved = save_calibration_config(self.calib)
+                self.get_logger().info(f"Saved calibration to {saved}")
+            except Exception as exc:
+                self.get_logger().warn(f"Failed saving calibration: {exc}")
 
     def _rgb_tcp_loop(self) -> None:
         while not self._stop_evt.is_set():
@@ -256,12 +331,16 @@ class AndaV03Node(Node):
                     proc_bgr = cv2.resize(bgr, (pw, ph), interpolation=cv2.INTER_AREA) if (bgr.shape[1] != pw or bgr.shape[0] != ph) else bgr
 
                     with self._lock:
-                        self.engine.latest_rgb_bgr = proc_bgr
-                        self.engine.latest_rgb_mono_ns = int(cap_mono_ns)
-                        self._pending_bgr = proc_bgr
-                        self._pending_cap_ns = int(cap_mono_ns)
-                        self._pending_seq = int(seq)
-                    self._frame_evt.set()
+                        if self.spatial_core is not None:
+                            self.spatial_core.ingest_rgb_frame(proc_bgr, int(cap_mono_ns))
+                        elif self.engine is not None:
+                            self.engine.latest_rgb_bgr = proc_bgr
+                            self.engine.latest_rgb_mono_ns = int(cap_mono_ns)
+                            self._pending_bgr = proc_bgr
+                            self._pending_cap_ns = int(cap_mono_ns)
+                            self._pending_seq = int(seq)
+                    if self.engine is not None:
+                        self._frame_evt.set()
             except OSError:
                 if not self._stop_evt.is_set():
                     time.sleep(0.4)
@@ -331,7 +410,11 @@ class AndaV03Node(Node):
                 gen = int(pkt.get("gen", 1))
                 status = int(pkt.get("status", 1))
                 with self._lock:
-                    sample = self.engine.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
+                    if self.spatial_core is not None:
+                        sample = self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
+                    else:
+                        assert self.engine is not None
+                        sample = self.engine.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
 
                 stamp = self.get_clock().now().to_msg()
                 ps = PoseStamped()
@@ -366,6 +449,61 @@ class AndaV03Node(Node):
 
     def _tick_plan(self) -> None:
         now_s = time.monotonic()
+        if self.spatial_core is not None:
+            if not self._banner_sent:
+                self._banner_sent = True
+                self._send_native_cmd({"cmd": "banner", "text": "ANDA V0.3.1 [SPATIAL DEV - KNOWN FLAT FLOOR]"})
+            with self._lock:
+                st_sp: SpatialStatus = self.spatial_core.step(now_s)
+            try:
+                payload_dict = {"gen": st_sp.recenter_gen, "quads": st_sp.quads_gl}
+                if st_sp.grid_lines_gl:
+                    payload_dict["lines"] = st_sp.grid_lines_gl
+                payload = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
+                self.tx_sock.sendto(payload, self.tx_addr)
+            except OSError:
+                pass
+            self._publish_spatial_markers_and_status(st_sp)
+
+            need_debug = self.debug_pub.get_subscription_count() > 0
+            need_save = bool(self.save_debug_path) and (now_s - self._last_save_tp) >= 0.8
+            if (need_debug and (now_s - self._last_debug_tp) >= 0.06) or need_save:
+                with self._recorder_lock:
+                    is_rec = self._recorder is not None
+                with self._lock:
+                    dash = compose_spatial_dashboard(self.spatial_core, st_sp, recording=is_rec)
+                ok, enc = cv2.imencode(".jpg", dash, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                if ok:
+                    jpg_bytes = enc.tobytes()
+                    if need_debug:
+                        msg = CompressedImage()
+                        msg.header.stamp = self.get_clock().now().to_msg()
+                        msg.header.frame_id = "anda_dev_dashboard"
+                        msg.format = "jpeg"
+                        msg.data = jpg_bytes
+                        self.debug_pub.publish(msg)
+                        self._last_debug_tp = now_s
+                    if need_save:
+                        try:
+                            p = Path(self.save_debug_path)
+                            p.parent.mkdir(parents=True, exist_ok=True)
+                            tmp = p.with_name(p.name + ".tmp")
+                            tmp.write_bytes(jpg_bytes)
+                            tmp.replace(p)
+                            self._last_save_tp = now_s
+                        except OSError:
+                            pass
+
+            if (now_s - self._last_log_tp) >= 4.0:
+                self._last_log_tp = now_s
+                self.get_logger().info(
+                    f"[V0.3.1] state={st_sp.state_code} vis={st_sp.glasses_visible_lines}/{st_sp.world_lines} "
+                    f"calib={st_sp.floor_calib_state} H={st_sp.eye_height_m:.2f}m dist={st_sp.total_distance_m:.2f}m "
+                    f"reason={st_sp.visibility_reason}"
+                )
+            return
+
+        assert self.engine is not None
         with self._lock:
             st: EngineStatus = self.engine.step_plan(now_s)
 
@@ -416,6 +554,65 @@ class AndaV03Node(Node):
                 f"model={st.model_id} inf={st.inference_ms:.1f}ms perc={st.perception_hz:.1f}Hz "
                 f"sync={f'{st.sync_error_ms:.1f}ms' if st.sync_error_ms is not None else 'N/A'}"
             )
+
+    def _publish_spatial_markers_and_status(self, st: SpatialStatus) -> None:
+        stamp = self.get_clock().now().to_msg()
+        ma = MarkerArray()
+        clear_m = Marker()
+        clear_m.header.stamp = stamp
+        clear_m.header.frame_id = "anda_world"
+        clear_m.ns = "gait_bars"
+        clear_m.id = 0
+        clear_m.action = Marker.DELETEALL
+        ma.markers.append(clear_m)
+
+        if st.lines_snapshot and st.z_floor_m is not None:
+            m = Marker()
+            m.header.stamp = stamp
+            m.header.frame_id = "anda_world"
+            m.ns = "gait_bars"
+            m.id = 1
+            m.type = Marker.LINE_LIST
+            m.action = Marker.ADD
+            m.scale.x = 0.035
+            m.color.r = 0.0
+            m.color.g = 0.9
+            m.color.b = 0.25
+            m.color.a = 1.0
+            z_fl = float(st.z_floor_m)
+            for ln in st.lines_snapshot:
+                half_l = 0.5 * ln.length_m
+                p0 = ln.center_xy - half_l * ln.tangent_xy
+                p1 = ln.center_xy + half_l * ln.tangent_xy
+                m.points.append(Point(x=float(p0[0]), y=float(p0[1]), z=z_fl))
+                m.points.append(Point(x=float(p1[0]), y=float(p1[1]), z=z_fl))
+            if m.points:
+                ma.markers.append(m)
+        self.lines_pub.publish(ma)
+
+        status_msg = String()
+        status_msg.data = json.dumps(
+            {
+                "version": "0.3.1",
+                "mode": "spatial_dev",
+                "state": st.state_code,
+                "reason": st.visibility_reason,
+                "floor_calib_state": st.floor_calib_state,
+                "heading_mode": st.heading_mode,
+                "gen": st.recenter_gen,
+                "pose_status": st.pose_status,
+                "world_lines": st.world_lines,
+                "glasses_visible": st.glasses_visible_lines,
+                "rgb_visible": st.rgb_visible_lines,
+                "eye_height_m": round(st.eye_height_m, 3),
+                "z_floor_m": round(st.z_floor_m, 3) if st.z_floor_m is not None else None,
+                "total_distance_m": round(st.total_distance_m, 3),
+                "head_yaw_deg": round(st.head_yaw_deg, 1),
+                "move_heading_deg": round(st.move_heading_deg, 1) if st.move_heading_deg is not None else None,
+                "head_vs_move_deg": round(st.head_vs_move_deg, 1) if st.head_vs_move_deg is not None else None,
+            }
+        )
+        self.status_pub.publish(status_msg)
 
     def _publish_markers_and_status(self, st: EngineStatus) -> None:
         stamp = self.get_clock().now().to_msg()

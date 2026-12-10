@@ -6,8 +6,9 @@ using namespace std::chrono;
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     const std::string mode(argv[2]);
-    const bool load = mode == "load";
-    Store store(argv[1], true, load ? 32 << 20 : 64);
+    const bool live = mode == "live";
+    const bool load = mode == "load" || live;
+    Store store(argv[1], true, load ? 32 << 20 : 64, live);
     const uint64_t start = 10'000'000'000;
     const uint64_t framePeriod = 40'000'000;
     const int frames = load ? 75 : 2;

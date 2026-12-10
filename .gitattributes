@@ -54,3 +54,5 @@ id_ed25519 export-ignore
 /calibration/webcam.yaml export-ignore
 
 /scripts/anda_recorder.py export-subst
+
+/research/stereo_calibration_lab/app.py export-subst
