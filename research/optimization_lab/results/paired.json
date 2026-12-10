@@ -1,0 +1,490 @@
+[
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "variant": "confidence-065",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 18.75,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 16.67,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 48,
+      "semantic_pairs": 0,
+      "augmented_pairs": 19,
+      "depth_pairs": 0
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "variant": "tracker-strict",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 24.0,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 24.0,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 50,
+      "semantic_pairs": 0,
+      "augmented_pairs": 25,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "variant": "mask-fast-expiry",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 20.0,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 27.5,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 40,
+      "semantic_pairs": 0,
+      "augmented_pairs": 19,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct",
+      "augmented_missing_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "variant": "short-lines",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 22.0,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 34.0,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 50,
+      "semantic_pairs": 0,
+      "augmented_pairs": 19,
+      "depth_pairs": 0
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "variant": "fixed-lines",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": 16.16,
+      "baseline_visible_pct": 24.0,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": 16.16,
+      "candidate_visible_pct": 20.0,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 50,
+      "semantic_pairs": 1,
+      "augmented_pairs": 26,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "citec-lobby",
+    "variant": "low-update",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": 16.16,
+      "baseline_visible_pct": 14.93,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": 16.16,
+      "candidate_visible_pct": 16.42,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 67,
+      "semantic_pairs": 1,
+      "augmented_pairs": 39,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "riverside-path",
+    "variant": "confidence-065",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 93.1,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 65.52,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 29,
+      "semantic_pairs": 0,
+      "augmented_pairs": 17,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct",
+      "tracking_lost_pct",
+      "augmented_missing_pct",
+      "visible_lines_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "riverside-path",
+    "variant": "tracker-strict",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 91.18,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 85.29,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 34,
+      "semantic_pairs": 0,
+      "augmented_pairs": 18,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct",
+      "augmented_missing_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "riverside-path",
+    "variant": "mask-fast-expiry",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 91.67,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 95.83,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 48,
+      "semantic_pairs": 0,
+      "augmented_pairs": 30,
+      "depth_pairs": 0
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "riverside-path",
+    "variant": "short-lines",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 89.36,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 61.7,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 47,
+      "semantic_pairs": 0,
+      "augmented_pairs": 30,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct",
+      "visible_lines_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "riverside-path",
+    "variant": "fixed-lines",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": 96.36,
+      "baseline_visible_pct": 97.06,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": 96.36,
+      "candidate_visible_pct": 94.12,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 34,
+      "semantic_pairs": 1,
+      "augmented_pairs": 14,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_toggle_pct",
+      "augmented_missing_pct"
+    ]
+  },
+  {
+    "campaign": "v022-tune",
+    "case": "riverside-path",
+    "variant": "low-update",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 94.59,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 78.38,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 37,
+      "semantic_pairs": 0,
+      "augmented_pairs": 21,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "visible_lines_pct"
+    ]
+  },
+  {
+    "campaign": "v022-cpu-tune",
+    "case": "citec-lobby",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 22.39,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 20.9,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 67,
+      "semantic_pairs": 0,
+      "augmented_pairs": 38,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "tracking_lost_pct"
+    ]
+  },
+  {
+    "campaign": "v022-cpu-tune",
+    "case": "riverside-path",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": 96.36,
+      "baseline_visible_pct": 67.06,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": 96.36,
+      "candidate_visible_pct": 74.12,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 85,
+      "semantic_pairs": 1,
+      "augmented_pairs": 77,
+      "depth_pairs": 0
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-holdout",
+    "case": "metro-light",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": 99.29,
+      "baseline_visible_pct": 15.49,
+      "candidate_floor_iou_pct": 99.29,
+      "candidate_visible_pct": 15.49,
+      "visibility_pairs": 71,
+      "semantic_pairs": 2
+    },
+    "quality_flags": [
+      "augmented_missing_pct"
+    ]
+  },
+  {
+    "campaign": "v022-holdout",
+    "case": "zurich-alley",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 34.38,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 32.81,
+      "visibility_pairs": 64,
+      "semantic_pairs": 0
+    },
+    "quality_flags": [
+      "tracking_lost_pct",
+      "augmented_missing_pct"
+    ]
+  },
+  {
+    "campaign": "v022-negative",
+    "case": "rock-face",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 0.0,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 0.0,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 66,
+      "semantic_pairs": 0,
+      "augmented_pairs": 47,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "augmented_missing_pct"
+    ]
+  },
+  {
+    "campaign": "v022-negative",
+    "case": "water-only",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": null,
+      "baseline_visible_pct": 11.63,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": null,
+      "candidate_visible_pct": 11.63,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 43,
+      "semantic_pairs": 0,
+      "augmented_pairs": 34,
+      "depth_pairs": 0
+    },
+    "quality_flags": [
+      "tracking_lost_pct",
+      "augmented_missing_pct",
+      "negative_line_pct"
+    ]
+  },
+  {
+    "campaign": "v022-diagnostic",
+    "case": "tum-moving-floor",
+    "variant": "baseline",
+    "control": "mask",
+    "paired": {
+      "baseline_floor_iou_pct": 92.73,
+      "baseline_visible_pct": 77.78,
+      "baseline_depth_checked_pixels": 11407,
+      "baseline_occluded_pct": 2.85,
+      "candidate_floor_iou_pct": 100.0,
+      "candidate_visible_pct": 77.78,
+      "candidate_depth_checked_pixels": 9123,
+      "candidate_occluded_pct": 0.0,
+      "visibility_pairs": 54,
+      "semantic_pairs": 58,
+      "augmented_pairs": 16,
+      "depth_pairs": 36
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-diagnostic",
+    "case": "tum-moving-floor",
+    "variant": "baseline",
+    "control": "pose",
+    "paired": {
+      "baseline_floor_iou_pct": 92.7,
+      "baseline_visible_pct": 68.18,
+      "baseline_depth_checked_pixels": 8976,
+      "baseline_occluded_pct": 2.68,
+      "candidate_floor_iou_pct": 92.7,
+      "candidate_visible_pct": 90.91,
+      "candidate_depth_checked_pixels": 8588,
+      "candidate_occluded_pct": 1.84,
+      "visibility_pairs": 44,
+      "semantic_pairs": 32,
+      "augmented_pairs": 17,
+      "depth_pairs": 28
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-diagnostic",
+    "case": "tum-moving-floor",
+    "variant": "baseline",
+    "control": "mask-pose",
+    "paired": {
+      "baseline_floor_iou_pct": 92.73,
+      "baseline_visible_pct": 76.19,
+      "baseline_depth_checked_pixels": 10913,
+      "baseline_occluded_pct": 1.17,
+      "candidate_floor_iou_pct": 100.0,
+      "candidate_visible_pct": 74.6,
+      "candidate_depth_checked_pixels": 13048,
+      "candidate_occluded_pct": 0.0,
+      "visibility_pairs": 63,
+      "semantic_pairs": 58,
+      "augmented_pairs": 30,
+      "depth_pairs": 37
+    },
+    "quality_flags": []
+  },
+  {
+    "campaign": "v022-affinity-repeat",
+    "case": "riverside-path",
+    "variant": "opencv-2",
+    "control": "normal",
+    "paired": {
+      "baseline_floor_iou_pct": 51.77,
+      "baseline_visible_pct": 85.58,
+      "baseline_depth_checked_pixels": 0,
+      "baseline_occluded_pct": null,
+      "candidate_floor_iou_pct": 51.77,
+      "candidate_visible_pct": 95.19,
+      "candidate_depth_checked_pixels": 0,
+      "candidate_occluded_pct": null,
+      "visibility_pairs": 104,
+      "semantic_pairs": 1,
+      "augmented_pairs": 56,
+      "depth_pairs": 0
+    },
+    "quality_flags": []
+  }
+]
