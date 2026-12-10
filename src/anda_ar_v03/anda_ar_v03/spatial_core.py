@@ -625,6 +625,7 @@ class SpatialStatus:
     tracker_health_reason: str = ""
     tracker_risk: float = 0.0
     floor_h_target_m: Optional[float] = None
+    tracker_guard_on: bool = True
 
 
 class SpatialFloorCore:
@@ -899,6 +900,19 @@ class SpatialFloorCore:
         self.heading_tracker._reset_anticipation()
         self._log_event(now_s, "HEADING_MODE", nxt)
         return nxt
+
+    def toggle_tracker_health(self, now_s: float = 0.0) -> bool:
+        """Activa/desactiva la guarda de salud del tracker (para comparar en campo)."""
+        on = not bool(self.cfg.tracker_health_enabled)
+        self.cfg.tracker_health_enabled = on
+        self.health.cfg.enabled = on
+        self.health.reset()
+        self._health_rep = None
+        self._pending_recovery = None
+        self._episode_lost = False
+        self._episode_logged = False
+        self._log_event(now_s, "TRACKER_HEALTH_GUARD", "ON" if on else "OFF")
+        return on
 
     def set_heading_estimator(self, name: str, now_s: float = 0.0) -> str:
         """Cambia en caliente el estimador de rumbo (legacy | gait_cycle), independiente del modo de rumbo.
@@ -1444,6 +1458,7 @@ class SpatialFloorCore:
             tracker_health_reason="" if rep is None else rep.reason,
             tracker_risk=0.0 if rep is None else float(rep.risk),
             floor_h_target_m=self._h_target_m,
+            tracker_guard_on=bool(self.cfg.tracker_health_enabled),
         )
 
     def _step_inner(self, now_s: float, pose_stale_timeout_s: float = 0.45) -> SpatialStatus:

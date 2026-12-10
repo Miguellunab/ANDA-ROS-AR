@@ -1151,6 +1151,19 @@ def compose_v033_dashboard(
     cv2.rectangle(canvas, (panel_w - 220, 5), (panel_w - 12, 29), mode_col, 1)
     cv2.putText(canvas, mode_txt, (panel_w - 210, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, mode_col, 1, cv2.LINE_AA)
 
+    hs = str(getattr(status, "tracker_health", "HEALTHY"))
+    guard_on = bool(getattr(status, "tracker_guard_on", True))
+    if not guard_on:
+        h_txt, h_col = "SALUD: OFF [J]", (150, 150, 160)
+    elif hs == "HEALTHY":
+        h_txt, h_col = "SALUD: OK [J]", (95, 215, 120)
+    else:
+        h_txt, h_col = "SALUD: " + ("PERDIDO" if hs == "LOST" else "DEGRADADO"), (70, 90, 245)
+    hx1, hx0 = panel_w - 214 - 212 - 14, panel_w - 214 - 212 - 14 - 170
+    cv2.rectangle(canvas, (hx0, 5), (hx1, 29), (16, 20, 26), -1)
+    cv2.rectangle(canvas, (hx0, 5), (hx1, 29), h_col, 1)
+    cv2.putText(canvas, h_txt, (hx0 + 8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.44, h_col, 1, cv2.LINE_AA)
+
     if save_toast:
         is_inc = "INCIDENCIA" in save_toast.upper()
         t_bg = (30, 56, 86) if is_inc else (26, 75, 42)
