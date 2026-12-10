@@ -111,3 +111,10 @@ audio_cueing:
   prefer_device_keywords:
   - viture
   - luma
+  cue_mode: adaptive
+  nudge_pct: 5.0
+  max_gain_pct: 10.0
+  min_bpm: 40.0
+  max_bpm: 140.0
+  max_step_bpm: 0.8
+  adjust_interval_s: 2.5

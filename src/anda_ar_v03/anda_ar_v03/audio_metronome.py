@@ -170,6 +170,19 @@ class AudioCueStatus:
     backend_ready: bool
     backend_error: str = ""
     estimated_cadence_spm: Optional[float] = None
+    cue_mode: str = "fixed"
+    adaptive_state: str = "MANUAL"
+    baseline_cadence_spm: Optional[float] = None
+    cap_bpm: Optional[float] = None
+    target_bpm: Optional[float] = None
+    nudge_pct: float = 5.0
+    max_gain_pct: float = 10.0
+    step_count: int = 0
+    cadence_confidence: float = 0.0
+    step_length_m: Optional[float] = None
+    step_cv_pct: Optional[float] = None
+    last_step_beat_async_ms: Optional[float] = None
+    calibration_progress: float = 0.0
 
 
 class MetronomeController:
@@ -462,7 +475,9 @@ class MetronomeController:
         self,
         visual_enabled: bool = True,
         estimated_cadence_spm: Optional[float] = None,
+        extra_fields: Optional[Dict[str, Any]] = None,
     ) -> AudioCueStatus:
+        extra = dict(extra_fields) if extra_fields else {}
         with self._lock:
             v_en = bool(visual_enabled)
             a_en = bool(self._enabled)
@@ -487,6 +502,19 @@ class MetronomeController:
                 backend_ready=self._backend_ready,
                 backend_error=self._backend_error,
                 estimated_cadence_spm=estimated_cadence_spm,
+                cue_mode=str(extra.get("cue_mode", self.cfg.cue_mode)),
+                adaptive_state=str(extra.get("adaptive_state", "MANUAL")),
+                baseline_cadence_spm=extra.get("baseline_cadence_spm"),
+                cap_bpm=extra.get("cap_bpm"),
+                target_bpm=extra.get("target_bpm"),
+                nudge_pct=float(extra.get("nudge_pct", self.cfg.nudge_pct)),
+                max_gain_pct=float(extra.get("max_gain_pct", self.cfg.max_gain_pct)),
+                step_count=int(extra.get("step_count", 0)),
+                cadence_confidence=float(extra.get("cadence_confidence", 0.0)),
+                step_length_m=extra.get("step_length_m"),
+                step_cv_pct=extra.get("step_cv_pct"),
+                last_step_beat_async_ms=extra.get("last_step_beat_async_ms"),
+                calibration_progress=float(extra.get("calibration_progress", 0.0)),
             )
 
     def close(self) -> None:

@@ -23,6 +23,12 @@ from sensor_msgs.msg import CompressedImage, Imu
 from std_msgs.msg import Int32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
+from anda_ar_v03.adaptive_metronome import (
+    CUE_MODE_FIXED,
+    AdaptiveCueConfig,
+    AdaptiveMetronomeController,
+    normalize_cue_mode,
+)
 from anda_ar_v03.audio_metronome import (
     AudioCueStatus,
     MetronomeController,
@@ -37,6 +43,7 @@ from anda_ar_v03.dev_dashboard import (
     compose_v033_dashboard,
     compose_v034_dashboard,
 )
+from anda_ar_v03.gait_cadence import GaitCadenceSnapshot, GaitCadenceTracker
 from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
 from anda_ar_v03.live_video import AsyncVideoRecorder, RenderSnapshot, mux_audio_into_mp4
 from anda_ar_v03.session_io import SessionRecorder
@@ -104,6 +111,9 @@ class AndaV03Node(Node):
         self.declare_parameter("audio_bpm", -1.0)
         self.declare_parameter("audio_volume", -1.0)
         self.declare_parameter("audio_device", "")
+        self.declare_parameter("audio_cue_mode", "")
+        self.declare_parameter("audio_nudge_pct", -1.0)
+        self.declare_parameter("audio_max_gain_pct", -1.0)
 
         calib_file = str(self.get_parameter("calibration_file").value or "")
         self.calib = load_calibration_config(calib_file if calib_file else None)
@@ -248,6 +258,42 @@ class AndaV03Node(Node):
             self.calib.audio_cueing.volume = float(vol_ovr)
         dev_ovr = str(self.get_parameter("audio_device").value or "").strip()
 
+        raw_cue_mode = str(self.get_parameter("audio_cue_mode").value or "").strip()
+        if raw_cue_mode:
+            self.calib.audio_cueing.cue_mode = normalize_cue_mode(raw_cue_mode)
+        max_gain_ovr = float(self.get_parameter("audio_max_gain_pct").value)
+        if max_gain_ovr >= 0.0:
+            self.calib.audio_cueing.max_gain_pct = float(np.clip(max_gain_ovr, 0.0, 10.0))
+        else:
+            self.calib.audio_cueing.max_gain_pct = float(np.clip(self.calib.audio_cueing.max_gain_pct, 0.0, 10.0))
+        nudge_ovr = float(self.get_parameter("audio_nudge_pct").value)
+        if nudge_ovr >= 0.0:
+            self.calib.audio_cueing.nudge_pct = float(np.clip(nudge_ovr, 0.0, self.calib.audio_cueing.max_gain_pct))
+        else:
+            self.calib.audio_cueing.nudge_pct = float(
+                np.clip(self.calib.audio_cueing.nudge_pct, 0.0, self.calib.audio_cueing.max_gain_pct)
+            )
+
+        self._gait_tracker = GaitCadenceTracker(fs_hz=60.0)
+        self._last_pose_gen = 0
+        self._pose_t0_ns: Optional[int] = None
+        self._last_beat_ns_cache = 0
+        self._cur_bpm_cache = float(self.calib.audio_cueing.bpm)
+        self._pending_adaptive_bpm: Optional[tuple] = None
+        ac_cfg = self.calib.audio_cueing
+        self._adaptive_ctrl = AdaptiveMetronomeController(
+            config=AdaptiveCueConfig(
+                cue_mode=ac_cfg.cue_mode,
+                nudge_pct=ac_cfg.nudge_pct,
+                max_gain_pct=ac_cfg.max_gain_pct,
+                min_bpm=ac_cfg.min_bpm,
+                max_bpm=ac_cfg.max_bpm,
+                max_step_bpm=ac_cfg.max_step_bpm,
+                adjust_interval_s=ac_cfg.adjust_interval_s,
+            ),
+            initial_bpm=ac_cfg.bpm,
+        )
+
         enable_audio_eng = bool(self.get_parameter("enable_audio_engine").value) or (self.ui_mode == "v034")
         self._metronome: Optional[MetronomeController] = None
         self._audio_recording_active = False
@@ -316,9 +362,30 @@ class AndaV03Node(Node):
         with self._lock:
             st_cur = self._last_status_sp
             vis_en = self._visual_enabled
-        cad = st_cur.estimated_cadence_spm if st_cur is not None else None
+            gsnap: GaitCadenceSnapshot = self._gait_tracker.snapshot()
+            actrl = self._adaptive_ctrl
+            extra = {
+                "cue_mode": actrl.mode,
+                "adaptive_state": actrl.state,
+                "baseline_cadence_spm": actrl.baseline_spm,
+                "cap_bpm": actrl.cap_bpm,
+                "target_bpm": actrl.desired_bpm,
+                "nudge_pct": actrl.cfg.nudge_pct,
+                "max_gain_pct": actrl.cfg.max_gain_pct,
+                "step_count": gsnap.step_count,
+                "cadence_confidence": gsnap.confidence,
+                "step_length_m": gsnap.step_length_m,
+                "step_cv_pct": gsnap.step_cv_pct,
+                "last_step_beat_async_ms": gsnap.last_step_beat_async_ms,
+                "calibration_progress": actrl.calibration_progress,
+            }
+        cad = gsnap.cadence_spm
         if self._metronome is not None:
-            return self._metronome.get_status(visual_enabled=vis_en, estimated_cadence_spm=cad)
+            return self._metronome.get_status(
+                visual_enabled=vis_en,
+                estimated_cadence_spm=cad,
+                extra_fields=extra,
+            )
         ac = self.calib.audio_cueing
         return AudioCueStatus(
             visual_enabled=vis_en,
@@ -340,17 +407,82 @@ class AndaV03Node(Node):
             last_beat_error_ms=0.0,
             backend_ready=False,
             estimated_cadence_spm=cad,
+            cue_mode=str(extra["cue_mode"]),
+            adaptive_state=str(extra["adaptive_state"]),
+            baseline_cadence_spm=extra["baseline_cadence_spm"],
+            cap_bpm=extra["cap_bpm"],
+            target_bpm=extra["target_bpm"],
+            nudge_pct=float(extra["nudge_pct"]),
+            max_gain_pct=float(extra["max_gain_pct"]),
+            step_count=int(extra["step_count"]),
+            cadence_confidence=float(extra["cadence_confidence"]),
+            step_length_m=extra["step_length_m"],
+            step_cv_pct=extra["step_cv_pct"],
+            last_step_beat_async_ms=extra["last_step_beat_async_ms"],
+            calibration_progress=float(extra["calibration_progress"]),
         )
 
+    def _apply_adaptive_bpm(self, new_bpm: float, reason: str, is_initial_lock: bool, trigger: str) -> None:
+        if self._metronome is None:
+            return
+        applied_bpm = self._metronome.set_bpm(float(new_bpm))
+        self.calib.audio_cueing.bpm = applied_bpm
+        with self._lock:
+            self._cur_bpm_cache = applied_bpm
+            actrl = self._adaptive_ctrl
+            base_spm = actrl.baseline_spm
+            cap_bpm = actrl.cap_bpm
+            cue_mode = actrl.mode
+            ad_state = actrl.state
+            gsnap = self._gait_tracker.snapshot()
+        ast = self._current_audio_status()
+        if is_initial_lock:
+            self._save_toast = f"BASE {base_spm:.1f} -> {applied_bpm:.1f} BPM" if base_spm is not None else f"LOCK {applied_bpm:.1f} BPM"
+            self._save_toast_until = time.monotonic() + 3.0
+        now_ns = time.monotonic_ns()
+        with self._recorder_lock:
+            if self._recorder is not None:
+                self._recorder.write_audio_event(
+                    {
+                        "type": "ADAPTIVE_BPM_UPDATE",
+                        "mono_ns": now_ns,
+                        "t_rel_s": round(max(0.0, (now_ns - self._rec_start_ns) * 1e-9), 6) if self._rec_start_ns else 0.0,
+                        "trigger": trigger,
+                        "reason": reason,
+                        "is_initial_lock": bool(is_initial_lock),
+                        "bpm": applied_bpm,
+                        "cue_mode": cue_mode,
+                        "adaptive_state": ad_state,
+                        "baseline_cadence_spm": base_spm,
+                        "cap_bpm": cap_bpm,
+                        "estimated_cadence_spm": gsnap.cadence_spm,
+                        "cadence_confidence": gsnap.confidence,
+                        "step_count": gsnap.step_count,
+                        "audio_enabled": ast.audio_enabled,
+                        "assistance_modality": ast.modality,
+                    }
+                )
+
     def _on_metronome_beat(self, beat_ev: Dict[str, Any]) -> None:
+        act_ns = int(beat_ev.get("actual_output_mono_ns", 0))
+        sched_ns = int(beat_ev.get("scheduled_mono_ns", 0))
+        beat_bpm = float(beat_ev.get("bpm", self._cur_bpm_cache))
+        pending_apply: Optional[tuple] = None
         with self._lock:
             st_cur = self._last_status_sp
             vis_en = self._visual_enabled
+            if act_ns > 0:
+                self._last_beat_ns_cache = act_ns
+            self._cur_bpm_cache = beat_bpm
+            self._gait_tracker.record_beat_for_async(act_ns, beat_bpm)
+            if self._pending_adaptive_bpm is not None:
+                pending_apply = self._pending_adaptive_bpm
+                self._pending_adaptive_bpm = None
+        if pending_apply is not None:
+            pend_bpm, _, pend_reason, pend_lock = pending_apply
+            self._apply_adaptive_bpm(pend_bpm, pend_reason, pend_lock, trigger="on_beat")
         motion_state = st_cur.motion_state if st_cur is not None else None
-        cadence_spm = st_cur.estimated_cadence_spm if st_cur is not None else None
         ast = self._current_audio_status()
-        sched_ns = int(beat_ev.get("scheduled_mono_ns", 0))
-        act_ns = int(beat_ev.get("actual_output_mono_ns", 0))
         rec_payload = {
             "type": "METRONOME_BEAT",
             "mono_ns": act_ns or int(beat_ev.get("render_callback_mono_ns", time.monotonic_ns())),
@@ -363,14 +495,23 @@ class AndaV03Node(Node):
             "timing_error_ms": round(float(beat_ev.get("timing_error_ms", 0.0)), 4),
             "t_rel_scheduled_s": round(max(0.0, (sched_ns - self._rec_start_ns) * 1e-9), 6) if (self._rec_start_ns and sched_ns) else None,
             "t_rel_actual_s": round(max(0.0, (act_ns - self._rec_start_ns) * 1e-9), 6) if (self._rec_start_ns and act_ns) else None,
-            "bpm": float(beat_ev.get("bpm", ast.bpm)),
-            "bpm_level": classify_bpm_level(float(beat_ev.get("bpm", ast.bpm)), ast.bpm_presets),
+            "bpm": beat_bpm,
+            "bpm_level": classify_bpm_level(beat_bpm, ast.bpm_presets),
             "volume": round(float(beat_ev.get("volume", ast.volume)), 3),
             "visual_enabled": vis_en,
             "audio_enabled": ast.audio_enabled,
             "assistance_modality": ast.modality,
             "motion_state": motion_state,
-            "estimated_cadence_spm": cadence_spm,
+            "estimated_cadence_spm": ast.estimated_cadence_spm,
+            "cue_mode": ast.cue_mode,
+            "adaptive_state": ast.adaptive_state,
+            "baseline_cadence_spm": ast.baseline_cadence_spm,
+            "cap_bpm": ast.cap_bpm,
+            "step_count": ast.step_count,
+            "cadence_confidence": ast.cadence_confidence,
+            "step_length_m": ast.step_length_m,
+            "step_cv_pct": ast.step_cv_pct,
+            "last_step_beat_async_ms": ast.last_step_beat_async_ms,
             "audio_device_name": ast.device_name,
             "audio_device_matched_viture": ast.device_matched_viture,
         }
@@ -400,6 +541,8 @@ class AndaV03Node(Node):
 
     def _start_recording(self, target_dir: Optional[Path] = None) -> Path:
         start_wav_path: Optional[Path] = None
+        with self._lock:
+            self._gait_tracker.reset(clear_total_steps=True)
         ast = self._current_audio_status()
         with self._recorder_lock:
             if self._recorder is not None:
@@ -818,7 +961,7 @@ class AndaV03Node(Node):
             self._record_event("VISUAL_TOGGLED", {"visual_enabled": vis_now, "modality": ast.modality})
             self._record_event("ASSISTANCE_MODALITY_CHANGED", {"visual_enabled": ast.visual_enabled, "audio_enabled": ast.audio_enabled, "modality": ast.modality})
             self._record_params_snapshot(cmd)
-        elif cmd in ("cycle_bpm_preset", "set_bpm", "set_bpm_preset"):
+        elif cmd in ("cycle_bpm_preset", "set_bpm_preset", "set_bpm"):
             if self._metronome is not None:
                 if cmd == "cycle_bpm_preset":
                     new_bpm = self._metronome.cycle_bpm_preset()
@@ -827,11 +970,40 @@ class AndaV03Node(Node):
                 else:
                     new_bpm = self._metronome.set_bpm(float(data.get("bpm", 100.0)))
                 self.calib.audio_cueing.bpm = new_bpm
+                self.calib.audio_cueing.cue_mode = CUE_MODE_FIXED
+                with self._lock:
+                    self._adaptive_ctrl.notify_manual_bpm(new_bpm)
+                    self._pending_adaptive_bpm = None
+                    self._cur_bpm_cache = new_bpm
                 ast = self._current_audio_status()
-                self._save_toast = f"METRONOMO {new_bpm:.0f} BPM ({ast.bpm_level})"
+                self._save_toast = f"METRONOMO {new_bpm:.0f} BPM (manual)"
                 self._save_toast_until = now_s + 2.5
-                self._record_event("AUDIO_BPM_CHANGED", {"bpm": new_bpm, "bpm_level": ast.bpm_level, "audio_enabled": ast.audio_enabled, "modality": ast.modality})
+                self._record_event("AUDIO_BPM_CHANGED", {"bpm": new_bpm, "bpm_level": ast.bpm_level, "cue_mode": ast.cue_mode, "audio_enabled": ast.audio_enabled, "modality": ast.modality})
                 self._record_params_snapshot(cmd)
+        elif cmd in ("cycle_cue_mode", "set_cue_mode"):
+            cur_bpm = self._current_audio_status().bpm
+            with self._lock:
+                if cmd == "cycle_cue_mode":
+                    new_mode = self._adaptive_ctrl.cycle_mode(current_bpm=cur_bpm)
+                else:
+                    new_mode = self._adaptive_ctrl.set_mode(str(data.get("mode", "adaptive")), current_bpm=cur_bpm)
+                self._pending_adaptive_bpm = None
+                ad_state = self._adaptive_ctrl.state
+            self.calib.audio_cueing.cue_mode = new_mode
+            self._save_toast = f"MODO METRONOMO: {new_mode.upper()}"
+            self._save_toast_until = now_s + 2.5
+            self._record_event("AUDIO_CUE_MODE_CHANGED", {"cue_mode": new_mode, "adaptive_state": ad_state})
+            self._record_params_snapshot(cmd)
+        elif cmd == "recalibrate_baseline":
+            cur_bpm = self._current_audio_status().bpm
+            with self._lock:
+                self._adaptive_ctrl.recalibrate_baseline(current_bpm=cur_bpm)
+                self._pending_adaptive_bpm = None
+                ad_mode = self._adaptive_ctrl.mode
+                ad_state = self._adaptive_ctrl.state
+            self._save_toast = "BASE CADENCIA REINICIADA"
+            self._save_toast_until = now_s + 2.5
+            self._record_event("AUDIO_BASELINE_RESET", {"cue_mode": ad_mode, "adaptive_state": ad_state})
         elif cmd in ("adjust_volume", "set_volume"):
             if self._metronome is not None:
                 if cmd == "adjust_volume":
@@ -1111,15 +1283,73 @@ class AndaV03Node(Node):
 
             pose = pkt.get("pose")
             if pose and len(pose) == 7:
-                mono_ns = int(pkt.get("mono_ns", time.monotonic_ns()))
+                raw_mono = pkt.get("mono_ns")
+                if raw_mono is not None and int(raw_mono) > 0:
+                    mono_ns = int(raw_mono)
+                    if self._pose_t0_ns is None or mono_ns < self._pose_t0_ns:
+                        self._pose_t0_ns = mono_ns
+                    pose_t_s = (mono_ns - self._pose_t0_ns) * 1e-9
+                else:
+                    mono_ns = time.monotonic_ns()
+                    pose_t_s = time.monotonic()
                 gen = int(pkt.get("gen", 1))
                 status = int(pkt.get("status", 1))
+                step_ev = None
+                step_ctx = None
                 with self._lock:
                     if self.spatial_core is not None:
                         sample = self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
+                        if status == 0 and self._last_pose_gen != 0 and gen != self._last_pose_gen:
+                            self._gait_tracker.reset(clear_total_steps=False)
+                        if status == 0:
+                            self._last_pose_gen = gen
+                        st_cur = self._last_status_sp
+                        is_walk = bool(st_cur is not None and st_cur.motion_state == "WALKING")
+                        v_comp = float(st_cur.v_comp_mps) if st_cur is not None else 0.0
+                        step_ev = self._gait_tracker.push_pose(
+                            t_s=pose_t_s,
+                            mono_ns=mono_ns,
+                            z_m=float(sample.pos_ros[2]),
+                            is_walking=is_walk,
+                            status_ok=(status == 0),
+                            v_comp_mps=v_comp,
+                            last_beat_mono_ns=self._last_beat_ns_cache,
+                            bpm_hint=self._cur_bpm_cache,
+                        )
+                        if step_ev is not None:
+                            step_ctx = (
+                                self._cur_bpm_cache,
+                                self._adaptive_ctrl.mode,
+                                self._adaptive_ctrl.state,
+                                self._gait_tracker.snapshot().cadence_spm,
+                            )
                     else:
                         assert self.engine is not None
                         sample = self.engine.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
+
+                if step_ev is not None and step_ctx is not None:
+                    ev_py_ns = time.monotonic_ns()
+                    with self._recorder_lock:
+                        if self._recorder is not None:
+                            self._recorder.write_audio_event(
+                                {
+                                    "type": "STEP_DETECTED",
+                                    "mono_ns": ev_py_ns,
+                                    "pose_mono_ns": step_ev.mono_ns,
+                                    "t_rel_s": round(max(0.0, (ev_py_ns - self._rec_start_ns) * 1e-9), 6)
+                                    if self._rec_start_ns
+                                    else None,
+                                    "step_index": step_ev.step_index,
+                                    "interval_s": step_ev.interval_s,
+                                    "cadence_inst_spm": step_ev.cadence_inst_spm,
+                                    "prominence_m": step_ev.prominence_m,
+                                    "beat_async_ms": step_ev.beat_async_ms,
+                                    "bpm": step_ctx[0],
+                                    "cue_mode": step_ctx[1],
+                                    "adaptive_state": step_ctx[2],
+                                    "estimated_cadence_spm": step_ctx[3],
+                                }
+                            )
 
                 stamp = self.get_clock().now().to_msg()
                 ps = PoseStamped()
@@ -1171,12 +1401,33 @@ class AndaV03Node(Node):
                     self._send_native_cmd({"cmd": "hud", "show": False})
                 else:
                     self._send_native_cmd({"cmd": "banner", "text": "ANDA V0.3.1 [SPATIAL DEV - KNOWN FLAT FLOOR]"})
+            ast_pre = self._current_audio_status() if self._metronome is not None else None
+            aud_en_now = bool(ast_pre is not None and ast_pre.audio_enabled)
+            fallback_apply: Optional[tuple] = None
             with self._lock:
                 st_sp: SpatialStatus = self.spatial_core.step(now_s)
                 self._last_status_sp = st_sp
                 drained_events = self.spatial_core.drain_logged_events()
                 latest_p = self.spatial_core.pose_buffer.latest
                 latest_pose_ns = int(latest_p.mono_ns) if latest_p is not None else None
+                gsnap = self._gait_tracker.snapshot()
+                if self._metronome is not None:
+                    decision = self._adaptive_ctrl.update(now_s, gsnap, audio_enabled=aud_en_now)
+                    if decision.recommended_bpm is not None:
+                        self._pending_adaptive_bpm = (
+                            decision.recommended_bpm,
+                            now_s,
+                            decision.reason,
+                            decision.is_initial_lock,
+                        )
+                    if self._pending_adaptive_bpm is not None:
+                        pend_bpm, pend_t, pend_reason, pend_lock = self._pending_adaptive_bpm
+                        if (now_s - pend_t) >= 0.85 or (not aud_en_now):
+                            fallback_apply = self._pending_adaptive_bpm
+                            self._pending_adaptive_bpm = None
+            if fallback_apply is not None:
+                fb_bpm, _, fb_reason, fb_lock = fallback_apply
+                self._apply_adaptive_bpm(fb_bpm, fb_reason, fb_lock, trigger="tick_fallback")
             try:
                 if not self._visual_enabled:
                     payload_dict = {"gen": st_sp.recenter_gen, "quads": []}
@@ -1215,7 +1466,17 @@ class AndaV03Node(Node):
                             "effective_motion_hz": round(float(st_sp.effective_motion_hz), 2),
                             "motion_biquad_fs_hz": round(float(st_sp.motion_biquad_fs_hz), 2),
                             "motion_filter_rate_mode": st_sp.motion_filter_rate_mode,
-                            "estimated_cadence_spm": st_sp.estimated_cadence_spm,
+                            "estimated_cadence_spm": ast_rec.estimated_cadence_spm,
+                            "cue_mode": ast_rec.cue_mode,
+                            "adaptive_state": ast_rec.adaptive_state,
+                            "baseline_cadence_spm": ast_rec.baseline_cadence_spm,
+                            "cap_bpm": ast_rec.cap_bpm,
+                            "target_bpm": ast_rec.target_bpm,
+                            "step_count": ast_rec.step_count,
+                            "cadence_confidence": ast_rec.cadence_confidence,
+                            "step_length_m": ast_rec.step_length_m,
+                            "step_cv_pct": ast_rec.step_cv_pct,
+                            "last_step_beat_async_ms": ast_rec.last_step_beat_async_ms,
                             "visual_enabled": ast_rec.visual_enabled,
                             "audio_enabled": ast_rec.audio_enabled,
                             "assistance_modality": ast_rec.modality,

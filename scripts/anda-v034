@@ -74,7 +74,10 @@ Opciones de run / record:
   --audio                  Inicia con metronomo auditivo encendido
   --no-audio               Inicia con metronomo auditivo apagado (activar luego con [A])
   --no-visual              Inicia sin referencias visuales en gafas (activar luego con [I])
-  --bpm N                  BPM inicial (ej. 80, 100, 120; por defecto perfil YAML=100)
+  --bpm N                  BPM inicial (ej. 80, 100, 120; por defecto perfil YAML=80)
+  --cue-mode MODO          Modo de metronomo: fixed | auto_fixed | adaptive (defecto YAML)
+  --nudge-pct PCT          Adelanto sobre cadencia en % (0..10, defecto YAML=5.0)
+  --max-gain-pct PCT       Tope maximo sobre cadencia basal en % (0..10, defecto YAML=10.0)
   --volume V               Volumen inicial 0.0..1.0 (por defecto perfil YAML=0.70)
   --audio-device DEV       Politica o dispositivo CoreAudio (auto|default|null|nombre_o_uid)
   --hybrid                 Inicia en modo Hibrido progresivo (por defecto en YAML)
@@ -241,6 +244,9 @@ cmd_run_or_record() {
   local audio_bpm_arg="-1.0"
   local audio_volume_arg="-1.0"
   local audio_device_arg=""
+  local audio_cue_mode_arg=""
+  local audio_nudge_pct_arg="-1.0"
+  local audio_max_gain_pct_arg="-1.0"
   local ar_extra=()
 
   if [[ "$mode" == "record" ]]; then
@@ -279,6 +285,18 @@ cmd_run_or_record() {
         ;;
       --bpm)
         audio_bpm_arg="${2:?--bpm requiere BPM}"
+        shift 2
+        ;;
+      --cue-mode)
+        audio_cue_mode_arg="${2:?--cue-mode requiere fixed|auto_fixed|adaptive}"
+        shift 2
+        ;;
+      --nudge-pct)
+        audio_nudge_pct_arg="${2:?--nudge-pct requiere porcentaje 0..10}"
+        shift 2
+        ;;
+      --max-gain-pct)
+        audio_max_gain_pct_arg="${2:?--max-gain-pct requiere porcentaje 0..10}"
         shift 2
         ;;
       --volume)
@@ -418,6 +436,15 @@ cmd_run_or_record() {
   fi
   if [[ -n "$audio_device_arg" ]]; then
     launch_args="${launch_args} audio_device:='${audio_device_arg}'"
+  fi
+  if [[ -n "$audio_cue_mode_arg" ]]; then
+    launch_args="${launch_args} audio_cue_mode:='${audio_cue_mode_arg}'"
+  fi
+  if [[ "$audio_nudge_pct_arg" != "-1.0" ]]; then
+    launch_args="${launch_args} audio_nudge_pct:=${audio_nudge_pct_arg}"
+  fi
+  if [[ "$audio_max_gain_pct_arg" != "-1.0" ]]; then
+    launch_args="${launch_args} audio_max_gain_pct:=${audio_max_gain_pct_arg}"
   fi
   if [[ -n "$heading_mode" ]]; then
     launch_args="${launch_args} heading_mode:='${heading_mode}'"
@@ -601,6 +628,7 @@ case "$SUBCMD" in
     PYTHONPATH="$V034_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m pytest -v \
       -o "cache_dir=$ANDA_V034_RUNTIME/pytest_cache" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v034_auditory.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v034_adaptive_metronome.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_live_video.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_export_video.py" \
