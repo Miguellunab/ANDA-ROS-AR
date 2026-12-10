@@ -19,6 +19,12 @@ clang++ -std=c++17 -O2 -Wall -Wextra \
   -framework CoreGraphics -framework CoreFoundation \
   -o "$OUT_DIR/anda_display_ctrl"
 
+echo "Building anda_audio_metronome -> $OUT_DIR..."
+clang++ -std=c++17 -O2 -Wall -Wextra \
+  "$SRC_DIR/anda_audio_metronome.cpp" \
+  -framework CoreAudio -framework AudioToolbox -framework CoreFoundation \
+  -o "$OUT_DIR/anda_audio_metronome"
+
 echo "Building anda_ar_v030 -> $OUT_DIR..."
 clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc \
   -I"$SDK_DIR/include" \
@@ -64,4 +70,4 @@ xattr -cr "$APP_DIR"
 codesign --force --sign - --identifier com.humanbionics.anda-ar "$APP_DIR"
 
 echo "Native V0.3.0 build complete:"
-ls -lh "$OUT_DIR/anda_display_ctrl" "$OUT_DIR/anda_ar_v030"
+ls -lh "$OUT_DIR/anda_display_ctrl" "$OUT_DIR/anda_audio_metronome" "$OUT_DIR/anda_ar_v030"

@@ -1,4 +1,4 @@
-"""Runtime espacial directo (sin ROS 2) para ANDA V0.3.3 Preview en Arduino UNO Q."""
+"""Runtime espacial directo (sin ROS 2) para ANDA UNO Q (base macOS v0.3.6)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from typing import Any, Deque, Dict, Optional
 import cv2
 import numpy as np
 
-from anda_ar_v03.calibration import load_calibration_config, save_calibration_config
+from anda_ar_v03.calibration import load_calibration_config, resolve_heights, save_calibration_config
 from anda_ar_v03.dev_dashboard import compose_v033_dashboard
 from anda_ar_v03.live_video import AsyncVideoRecorder, RenderSnapshot
 from anda_ar_v03.session_io import SessionRecorder
@@ -36,7 +36,7 @@ RGB_HDR_V2_FMT = "<IIIIQQI"
 RGB_HDR_V2_SIZE = struct.calcsize(RGB_HDR_V2_FMT)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PROFILE = REPO_ROOT / "config" / "v033" / "viture_v033_profile.yaml"
+DEFAULT_PROFILE = REPO_ROOT / "config" / "v036" / "viture_v036_profile.yaml"
 
 
 def _recv_exact(sock: socket.socket, nbytes: int, stop_evt: threading.Event) -> Optional[bytes]:
@@ -69,6 +69,9 @@ class DirectSpatialRuntime:
         glasses_clean_mode: bool = True,
         step_spacing_m: float = -1.0,
         eye_height_m: float = -1.0,
+        user_stature_m: float = -1.0,
+        heading_estimator: Optional[str] = None,
+        tracker_health_enabled: Optional[bool] = None,
         udp_rx_port: int = 50051,
         udp_tx_port: int = 50052,
         rgb_tcp_port: int = 50053,
@@ -91,6 +94,23 @@ class DirectSpatialRuntime:
         self.calib = load_calibration_config(prof if prof.is_file() else None)
         if eye_height_m > 0.2:
             self.calib.gait.eye_height_m = float(eye_height_m)
+        # Alturas separadas (igual que v03_node v0.3.6): la fisica (estatura) no cambia la de render si esta se fija.
+        if user_stature_m > 0.5:
+            self.calib.gait.user_stature_m = float(user_stature_m)
+        phys_h, render_h = resolve_heights(
+            self.calib.gait.user_stature_m,
+            self.calib.gait.physical_eye_height_m,
+            float(eye_height_m) if eye_height_m > 0.2 else 0.0,
+            self.calib.gait.render_height_gain,
+        )
+        if phys_h > 0.0:
+            self.calib.gait.physical_eye_height_m = phys_h
+        if eye_height_m <= 0.2 and user_stature_m > 0.5 and render_h > 0.0:
+            self.calib.gait.eye_height_m = render_h
+        if heading_estimator in ("legacy", "gait_cycle"):
+            self.calib.spatial_dev.heading_estimator = str(heading_estimator)
+        if tracker_health_enabled is not None:
+            self.calib.spatial_dev.tracker_health_enabled = bool(tracker_health_enabled)
         if step_spacing_m > 0.15:
             self.calib.spatial_dev.step_spacing_m = float(step_spacing_m)
         if heading_mode and heading_mode != "auto":
@@ -249,7 +269,7 @@ class DirectSpatialRuntime:
             self._rec_start_ns = time.monotonic_ns()
             self._recorder = SessionRecorder(
                 out,
-                meta={"version": "0.3.3-unoq-direct", "engine_mode": "spatial_dev", "calibration": self.calib.to_dict()},
+                meta={"version": "0.3.6-unoq-direct", "engine_mode": "spatial_dev", "calibration": self.calib.to_dict()},
             )
             self._recorder.write_event(
                 self._rec_start_ns,
@@ -335,6 +355,20 @@ class DirectSpatialRuntime:
                 mode_val = self.spatial_core.cycle_heading_mode(now_s)
             self._record_event("HEADING_MODE", {"mode": mode_val})
             self._record_params_snapshot("cycle_heading_mode")
+        elif cmd in ("toggle_heading_estimator", "set_heading_estimator"):
+            with self._lock:
+                if cmd == "set_heading_estimator":
+                    est_val = self.spatial_core.set_heading_estimator(str(data.get("estimator", "")), now_s)
+                else:
+                    est_val = self.spatial_core.toggle_heading_estimator(now_s)
+                hdg = self.spatial_core.cfg.heading_mode
+            self._record_event("HEADING_ESTIMATOR", {"estimator": est_val, "heading_mode": hdg})
+            self._record_params_snapshot("toggle_heading_estimator")
+        elif cmd == "toggle_tracker_health":
+            with self._lock:
+                on = self.spatial_core.toggle_tracker_health(now_s)
+            self._record_event("TRACKER_HEALTH_GUARD", {"enabled": on})
+            self._record_params_snapshot("toggle_tracker_health")
         elif cmd == "toggle_stable_hybrid":
             with self._lock:
                 mode_val = self.spatial_core.toggle_stable_hybrid(now_s)
@@ -505,7 +539,7 @@ class DirectSpatialRuntime:
                     ):
                         self.spatial_core.reset_motion_after_pose_gap()
                     t_s = min(t_s, captured_s)
-                self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, t_s)
+                self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, t_s, imu_6=imu if (imu and len(imu) == 6) else None)
 
             if imu_agg and len(imu_agg) == 6:
                 self.spatial_core.ingest_imu_agg(
@@ -570,6 +604,8 @@ class DirectSpatialRuntime:
                     "state": st.state_code,
                     "motion_state": st.motion_state,
                     "heading_mode": st.heading_mode,
+                    "heading_estimator": st.heading_estimator,
+                    "tracker_health": st.tracker_health,
                     "is_moving": bool(st.is_moving),
                     "speed_mps": round(float(st.speed_mps), 3),
                     "visible_lines": int(st.glasses_visible_lines),
@@ -593,6 +629,9 @@ class DirectSpatialRuntime:
                         "state_code": st.state_code,
                         "motion_state": st.motion_state,
                         "heading_mode": st.heading_mode,
+                        "heading_estimator": st.heading_estimator,
+                        "tracker_health": st.tracker_health,
+                        "tracker_health_reason": st.tracker_health_reason,
                         "world_lines": st.world_lines,
                         "glasses_visible_lines": st.glasses_visible_lines,
                     }
@@ -634,6 +673,9 @@ class DirectSpatialRuntime:
             "state_code": st.state_code,
             "motion_state": st.motion_state,
             "heading_mode": st.heading_mode,
+            "heading_estimator": st.heading_estimator,
+            "tracker_health": st.tracker_health,
+            "tracker_health_reason": st.tracker_health_reason,
             "near_proximity": bool(st.near_proximity_enabled),
             "down_gaze_enabled": bool(st.gaze_gate_enabled),
             "motion_filter_mode": st.motion_filter_rate_mode,
@@ -856,7 +898,7 @@ class DirectSpatialRuntime:
             self._render_thread.start()
 
         print(
-            f"ANDA V0.3.3 ready [direct, NO ROS2] | rx=:{self.bound_rx_port} tx=:{self.tx_addr[1]} "
+            f"ANDA UNO Q v0.3.6 ready [direct, NO ROS2] | rx=:{self.bound_rx_port} tx=:{self.tx_addr[1]} "
             f"ctrl=:{self.bound_ctrl_port} | heading={self.spatial_core.cfg.heading_mode} "
             f"prox={self.spatial_core.cfg.near_proximity_enabled} "
             f"motion_filter={self.spatial_core.cfg.motion_filter_rate_mode}",
@@ -905,7 +947,7 @@ def _parse_tri_bool(val: str) -> Optional[bool]:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="ANDA V0.3.3 Direct Spatial Runtime (sin ROS 2)")
+    parser = argparse.ArgumentParser(description="ANDA UNO Q Direct Spatial Runtime v0.3.6 (sin ROS 2)")
     parser.add_argument("--profile", default=str(DEFAULT_PROFILE))
     parser.add_argument("--heading-mode", default="auto")
     parser.add_argument("--near-proximity", default="auto")
@@ -915,6 +957,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--grid", action="store_true")
     parser.add_argument("--spacing", type=float, default=-1.0)
     parser.add_argument("--eye-height", type=float, default=-1.0)
+    parser.add_argument("--estatura", type=float, default=-1.0, help="Estatura del usuario en metros (deriva alturas)")
+    parser.add_argument("--heading-estimator", default="auto", choices=("auto", "legacy", "gait_cycle"))
+    parser.add_argument("--tracker-health", default="auto", help="auto|on|off")
     parser.add_argument("--udp-rx-port", type=int, default=50051)
     parser.add_argument("--udp-tx-port", type=int, default=50052)
     parser.add_argument("--rgb-tcp-port", type=int, default=50053)
@@ -946,6 +991,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         show_tile_grid=args.grid,
         step_spacing_m=args.spacing,
         eye_height_m=args.eye_height,
+        user_stature_m=args.estatura,
+        heading_estimator=None if args.heading_estimator == "auto" else args.heading_estimator,
+        tracker_health_enabled=_parse_tri_bool(args.tracker_health.replace("on", "true").replace("off", "false")),
         udp_rx_port=args.udp_rx_port,
         udp_tx_port=args.udp_tx_port,
         rgb_tcp_port=args.rgb_tcp_port,

@@ -119,7 +119,8 @@ def test_head_vs_movement_heading_separation_and_turn():
     core = SpatialFloorCore(calib, auto_calibrate_on_lock=True, heading_mode="move_aligned")
 
     # Camina recto hacia +X mientras la cabeza mira a +40 deg izquierda
-    for i in range(25):
+    # (2.5 s: el estimador de ciclo completo necesita ~1 zancada antes de confirmar un rumbo)
+    for i in range(50):
         t = 1.0 + i * 0.05
         pos = np.array([i * 0.03, 0.0, 1.55])
         core.ingest_gl_pose(_ros_ypr_to_gl_pose(pos, 40.0, 35.0), int(t * 1e9), 1, 0, t)
@@ -129,11 +130,11 @@ def test_head_vs_movement_heading_separation_and_turn():
     assert st.head_vs_move_deg is not None and abs(st.head_vs_move_deg - 40.0) < 5.0
     assert abs(st.track_heading_deg) < 5.0  # pista sigue alineada al movimiento, NO a la cabeza
 
-    # Ahora gira la trayectoria real caminando hacia +Y (90 deg) durante >0.5m
+    # Ahora gira la trayectoria real caminando hacia +Y (90 deg) durante >1.5 m
     prev_track = core.track.track_id
-    for j in range(1, 30):
-        t = 2.25 + j * 0.05
-        pos = np.array([0.72, j * 0.03, 1.55])
+    for j in range(1, 80):
+        t = 3.5 + j * 0.05
+        pos = np.array([1.47, j * 0.03, 1.55])
         core.ingest_gl_pose(_ros_ypr_to_gl_pose(pos, 90.0, 35.0), int(t * 1e9), 1, 0, t)
         st = core.step(t)
     assert core.track.track_id > prev_track
@@ -186,10 +187,18 @@ def test_tracking_loss_and_recenter_gen_safety():
     assert st_lost.state_code == "TRACKING_LOST"
     assert st_lost.quads_gl == []
 
-    # Recupera con nueva gen=2 -> reinicia ancla manteniendo IDs monótonos
+    # Recupera con nueva gen=2: el tracker vuelve pero las lineas siguen ocultas hasta estabilizarse
+    # (salud del tracker, ~1.2 s) y entonces se re-ancla manteniendo IDs monótonos.
     core.ingest_gl_pose(_ros_ypr_to_gl_pose(np.array([0.0, 0.0, 1.55]), 0.0, 45.0), 1_200_000_000, 2, 0, 1.2)
-    st_rec = core.step(1.2)
-    assert st_rec.state_code == "ACTIVE_VISIBLE"
+    assert core.step(1.2).state_code == "TRACKING_LOST"
+    st_rec = None
+    for k in range(1, 40):
+        t = 1.2 + 0.05 * k
+        core.ingest_gl_pose(_ros_ypr_to_gl_pose(np.array([0.0, 0.0, 1.55]), 0.0, 45.0), int(t * 1e9), 2, 0, t)
+        st_rec = core.step(t)
+        if st_rec.state_code == "ACTIVE_VISIBLE":
+            break
+    assert st_rec is not None and st_rec.state_code == "ACTIVE_VISIBLE"
     assert min(ln.line_id for ln in st_rec.lines_snapshot) > max_id_before
 
 

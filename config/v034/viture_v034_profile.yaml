@@ -1,0 +1,120 @@
+schema_version: 1
+rgb_camera:
+  calibrated: false
+  calibration_note: Nominal 16:9 FOV estimate for VITURE Luma Ultra 1920x1080 front camera
+  image_width: 1920
+  image_height: 1080
+  nominal_hfov_deg: 72.0
+  camera_matrix: []
+  distortion_coefficients: []
+rgb_extrinsic:
+  calibrated: false
+  parent_frame: anda_glasses_link
+  child_frame: anda_rgb_optical
+  translation_m:
+  - 0.0
+  - 0.0
+  - 0.0
+  rpy_deg:
+  - 0.0
+  - 0.0
+  - 0.0
+display_optics:
+  calibrated: false
+  hfov_deg: 44.5
+  cx_offset_px: 0.0
+  cy_offset_px: 0.0
+  pitch_offset_deg: 0.0
+  yaw_offset_deg: 0.0
+  roll_offset_deg: 0.0
+  predict_ms: 12.0
+gait:
+  # Compensacion perceptual validada en pruebas reales (no representa altura ocular fisica)
+  eye_height_m: 2.15
+  eye_height_calibrated: true
+  step_spacing_m: 0.42
+  target_length_m: 0.45
+  min_length_m: 0.2
+  max_length_m: 1.0
+  thickness_cm: 1.5
+  start_dist_m: 0.25
+  max_range_m: 5.2
+  max_lines: 14
+  perception_target_fps: 7.0
+  process_width: 640
+  process_height: 360
+  model_id: auto
+  intra_op_threads: 2
+spatial_dev:
+  step_spacing_m: 0.42
+  line_length_m: 0.45
+  thickness_cm: 1.5
+  start_dist_m: 0.25
+  max_range_m: 5.2
+  behind_retire_m: -0.35
+  lateral_retire_m: 1.6
+  max_lines: 14
+  touch_offset_m: 0.03
+  tile_grid_spacing_m: 0.6
+  move_window_s: 0.45
+  move_min_disp_m: 0.12
+  move_min_speed_mps: 0.15
+  turn_realign_deg: 25.0
+  turn_realign_disp_m: 0.18
+  heading_mode: hybrid_preview
+  auto_calibrate_on_lock: true
+  down_gaze_enabled: true
+  down_gaze_enter_deg: 42.0
+  down_gaze_exit_deg: 36.0
+  down_gaze_fade_s: 0.16
+  neck_lever_arm_m: 0.13
+  handling_jerk_thresh: 850.0
+  gaze_anticipate_deg: 30.0
+  gaze_anticipate_hold_s: 0.55
+  gaze_anticipate_max_omega_rads: 0.45
+  gaze_anticipate_cooldown_s: 0.85
+  gaze_anticipate_pause_min_s: 0.35
+  gaze_anticipate_cone_deg: 14.0
+  gaze_anticipate_max_gyr_rms: 0.85
+  gaze_anticipate_use_short_omega: true
+  gaze_anticipate_require_down_gaze: true
+  gaze_anticipate_soft_decay_rate: 1.5
+  progressive_transition: true
+  line_fade_in_s: 0.35
+  line_spawn_stagger_s: 0.05
+  retire_fade_near_s: 0.95
+  retire_fade_far_s: 0.55
+  retire_fade_overlap_s: 0.42
+  retire_overlap_dist_m: 0.22
+  retire_max_lines: 16
+  glasses_clean_mode: true
+  near_proximity_enabled: true
+  near_min_dist_m: 0.12
+  near_display_margin_frac: 0.05
+  motion_filter_rate_mode: adaptive
+  motion_filter_fs_hz: 30.303
+audio_cueing:
+  # Valores experimentales configurables para pruebas de ingenieria (no prescripcion terapeutica)
+  enabled_on_start: true
+  visual_enabled_on_start: true
+  bpm_presets:
+  - 80.0
+  - 100.0
+  - 120.0
+  default_bpm_index: 0
+  bpm: 80.0
+  volume: 0.7
+  volume_step: 0.1
+  click_freq_hz: 1046.5
+  click_duration_ms: 35.0
+  device_policy: auto
+  prefer_device_keywords:
+  - viture
+  - luma
+  cue_mode: adaptive
+  nudge_pct: 5.0
+  max_gain_pct: 10.0
+  min_bpm: 40.0
+  max_bpm: 140.0
+  max_step_bpm: 0.8
+  adjust_interval_s: 2.5

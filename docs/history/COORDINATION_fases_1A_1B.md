@@ -8,7 +8,7 @@
 
 La captura entrega `Image` y `CameraInfo` con sello común en `camera_optical_frame`. Las interfaces de pose, seguimiento y proyección de [Arquitectura](ARCHITECTURE.md) son propuestas pendientes de revisión.
 
-Las fases 1A y 1B están cerradas. El punto de partida para el relevo es la captura física validada en Fedora con Jazzy y el dominio 43. Los comandos de compilación, inicio, visualización, medición y cierre están en el [README](../README.md). Las comprobaciones y sus resultados están en el [registro de progreso](PROGRESS.md).
+Las fases 1A y 1B están cerradas. El punto de partida para el relevo es la captura física validada en Fedora con Jazzy y el dominio 43. Los comandos de compilación, inicio, visualización, medición y cierre están en el [README histórico](README_por_version_hasta_v0.3.1.md). Las comprobaciones y sus resultados están en el [registro de progreso](PROGRESS.md).
 
 Antes de adoptar recomendaciones de Antigravity, registrar su referencia, la convención de transformación empleada, cómo se verificó y la decisión del equipo.
 

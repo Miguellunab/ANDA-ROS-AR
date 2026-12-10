@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ import numpy as np
 
 from anda_ar_v03.calibration import AndaCalibrationConfig, calibration_from_dict
 from anda_ar_v03.dev_dashboard import compose_preview_dashboard
+from anda_ar_v03.live_video import mux_audio_into_mp4
 from anda_ar_v03.pose_buffer import PoseBuffer, PoseSample, gl_pose_to_ros, ros_quat_to_ypr_deg
 from anda_ar_v03.session_io import SessionPlayer
 from anda_ar_v03.spatial_core import SpatialEvent, SpatialLine, SpatialStatus
@@ -573,6 +575,27 @@ def export_session_to_mp4(
     if not tmp_mp4.is_file() or tmp_mp4.stat().st_size == 0:
         raise RuntimeError(f"Error generando MP4 para {sdir}")
     tmp_mp4.replace(target_mp4)
+
+    wav_path = sdir / "metronome_audio.wav"
+    audio_meta_path = sdir / "audio_meta.json"
+    audio_start_ns = 0
+    if audio_meta_path.is_file():
+        try:
+            am = json.loads(audio_meta_path.read_text(encoding="utf-8"))
+            audio_start_ns = int(am.get("audio_start_mono_ns", 0))
+        except Exception:
+            audio_start_ns = 0
+    if audio_start_ns <= 0:
+        audio_start_ns = int((player.meta.get("audio_recording") or {}).get("audio_start_mono_ns", 0))
+    if wav_path.is_file() and audio_start_ns > 0:
+        mux_audio_into_mp4(
+            target_mp4,
+            wav_path,
+            target_mp4,
+            video_start_mono_ns=t0_ns,
+            audio_start_mono_ns=audio_start_ns,
+            video_duration_s=duration_s,
+        )
 
     return ExportSummary(
         session_dir=sdir,

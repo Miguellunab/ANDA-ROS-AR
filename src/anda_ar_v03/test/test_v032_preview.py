@@ -224,7 +224,7 @@ def test_heading_modes_stable_vs_hybrid_anticipation_vs_locked():
     calib_hyb.spatial_dev.heading_mode = "hybrid_preview"
     core_hb = SpatialFloorCore(calib_hyb, auto_calibrate_on_lock=True)
     # Caminar hacia +X mirando a +45 deg -> pista sigue en 0 deg (movimiento domina)
-    for i in range(25):
+    for i in range(50):
         t = 1.0 + i * 0.05
         pos = np.array([i * 0.03, 0.0, 2.15])
         core_hb.ingest_gl_pose(_ros_ypr_to_gl_pose(pos, 45.0, 50.0), int(t * 1e9), 1, 0, t)
@@ -233,9 +233,9 @@ def test_heading_modes_stable_vs_hybrid_anticipation_vs_locked():
     assert abs(st_w.track_heading_deg) < 5.0
 
     # Detenerse y mirar brevemente (0.25 s) -> NO debe anticipar todavía
-    pos_stop = np.array([24 * 0.03, 0.0, 2.15])
+    pos_stop = np.array([49 * 0.03, 0.0, 2.15])
     for i in range(15):
-        t = 2.25 + i * 0.05
+        t = 3.5 + i * 0.05
         yaw = 55.0 if i >= 10 else 0.0
         core_hb.ingest_gl_pose(_ros_ypr_to_gl_pose(pos_stop, yaw, 50.0), int(t * 1e9), 1, 0, t)
         st_brief = core_hb.step(t)
@@ -243,7 +243,7 @@ def test_heading_modes_stable_vs_hybrid_anticipation_vs_locked():
 
     # Sostener mirada quieta a +55 deg durante >0.65 s en pausa -> anticipa giro!
     for i in range(25):
-        t = 3.0 + i * 0.05
+        t = 4.3 + i * 0.05
         core_hb.ingest_gl_pose(_ros_ypr_to_gl_pose(pos_stop, 55.0, 50.0), int(t * 1e9), 1, 0, t)
         st_ant = core_hb.step(t)
     assert abs(st_ant.track_heading_deg - 55.0) < 5.0

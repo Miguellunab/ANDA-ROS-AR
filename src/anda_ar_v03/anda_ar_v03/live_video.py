@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import queue
@@ -11,6 +12,7 @@ import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional
+import wave
 
 import numpy as np
 
@@ -23,6 +25,17 @@ def find_ffmpeg() -> Optional[str]:
     if found:
         return found
     cand = Path(sys.executable).resolve().parent / "ffmpeg"
+    return str(cand) if cand.is_file() else None
+
+
+def find_ffprobe() -> Optional[str]:
+    env = os.environ.get("ANDA_FFPROBE", "").strip()
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    cand = Path(sys.executable).resolve().parent / "ffprobe"
     return str(cand) if cand.is_file() else None
 
 
@@ -80,6 +93,8 @@ class AsyncVideoRecorder:
         self.dropped = 0
         self._t_first: Optional[float] = None
         self._t_last: Optional[float] = None
+        self._first_write_mono_ns: int = 0
+        self._last_write_mono_ns: int = 0
         self._lock = threading.Lock()
 
     def start(self) -> bool:
@@ -146,8 +161,12 @@ class AsyncVideoRecorder:
             if item is None:
                 break
             try:
+                t_w = time.monotonic_ns()
                 stdin.write(memoryview(item))
                 self.written += 1
+                if self._first_write_mono_ns == 0:
+                    self._first_write_mono_ns = t_w
+                self._last_write_mono_ns = t_w
             except (BrokenPipeError, OSError, ValueError):
                 self.failed = True
                 break
@@ -185,5 +204,179 @@ class AsyncVideoRecorder:
             "frames_dropped": self.dropped,
             "duration_s": round(dur, 3),
             "effective_fps": round(fps, 2),
+            "first_write_mono_ns": int(self._first_write_mono_ns),
+            "last_write_mono_ns": int(self._last_write_mono_ns),
             "failed": bool(self.failed),
         }
+
+
+def _probe_video_duration_s(video_mp4: Path) -> Optional[float]:
+    fp = find_ffprobe()
+    if fp is None or not video_mp4.is_file():
+        return None
+    try:
+        res = subprocess.run(
+            [
+                fp,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "json",
+                str(video_mp4),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout)
+            dur = float((data.get("format") or {}).get("duration", 0.0))
+            if dur > 0.0:
+                return dur
+    except Exception:
+        return None
+    return None
+
+
+def align_wav_to_video_clock(
+    src_wav: str | Path,
+    dst_wav: str | Path,
+    video_start_mono_ns: int,
+    audio_start_mono_ns: int,
+    target_duration_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Alinea una pista WAV PCM16 mono al reloj exacto del primer fotograma de vídeo."""
+    src_p = Path(src_wav)
+    dst_p = Path(dst_wav)
+    with wave.open(str(src_p), "rb") as wf:
+        nch = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sr = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    if sampwidth != 2:
+        raise ValueError(f"Se esperaba WAV PCM 16-bit, recibido sampwidth={sampwidth}")
+
+    samples = np.frombuffer(raw, dtype=np.int16)
+    if nch > 1:
+        samples = samples.reshape(-1, nch)[:, 0]
+
+    offset_s = 0.0
+    if int(video_start_mono_ns) > 0 and int(audio_start_mono_ns) > 0:
+        offset_s = float(int(audio_start_mono_ns) - int(video_start_mono_ns)) * 1e-9
+
+    offset_samples = int(round(offset_s * sr))
+    if offset_samples < 0:
+        trim = -offset_samples
+        aligned = samples[trim:] if trim < len(samples) else np.zeros(0, dtype=np.int16)
+    elif offset_samples > 0:
+        pad = np.zeros(offset_samples, dtype=np.int16)
+        aligned = np.concatenate([pad, samples])
+    else:
+        aligned = samples
+
+    if target_duration_s is not None and target_duration_s > 0.0:
+        target_n = max(1, int(round(float(target_duration_s) * sr)))
+        if len(aligned) > target_n:
+            aligned = aligned[:target_n]
+        elif len(aligned) < target_n:
+            aligned = np.concatenate([aligned, np.zeros(target_n - len(aligned), dtype=np.int16)])
+
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(dst_p), "wb") as out_wf:
+        out_wf.setnchannels(1)
+        out_wf.setsampwidth(2)
+        out_wf.setframerate(sr)
+        out_wf.writeframes(np.ascontiguousarray(aligned, dtype=np.int16).tobytes())
+
+    return {
+        "sample_rate": int(sr),
+        "audio_offset_ms": round(offset_s * 1000.0, 3),
+        "aligned_samples": int(len(aligned)),
+        "audio_duration_s": round(float(len(aligned)) / float(max(1, sr)), 3),
+    }
+
+
+def mux_audio_into_mp4(
+    video_mp4: str | Path,
+    audio_wav: str | Path,
+    out_mp4: str | Path,
+    video_start_mono_ns: int,
+    audio_start_mono_ns: int,
+    video_duration_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Multiplexa el WAV del metrónomo alineado al MP4 existente sin recodificar el vídeo."""
+    t_start = time.monotonic()
+    v_path = Path(video_mp4)
+    a_path = Path(audio_wav)
+    o_path = Path(out_mp4)
+    ff = find_ffmpeg()
+    if ff is None or not v_path.is_file() or not a_path.is_file():
+        return {
+            "mux_ok": False,
+            "audio_included": False,
+            "reason": "missing_ffmpeg_or_inputs",
+        }
+
+    probed_dur = _probe_video_duration_s(v_path)
+    eff_dur = probed_dur if (probed_dur is not None and probed_dur > 0.0) else video_duration_s
+
+    aligned_wav = o_path.with_name(f".{o_path.stem}.aligned.wav")
+    tmp_mp4 = o_path.with_name(f".{o_path.stem}.mux.mp4")
+    try:
+        align_info = align_wav_to_video_clock(
+            a_path,
+            aligned_wav,
+            video_start_mono_ns=video_start_mono_ns,
+            audio_start_mono_ns=audio_start_mono_ns,
+            target_duration_s=eff_dur,
+        )
+        cmd = [
+            ff,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(v_path),
+            "-i",
+            str(aligned_wav),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            str(tmp_mp4),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0, check=False)
+        if res.returncode != 0 or not tmp_mp4.is_file() or tmp_mp4.stat().st_size == 0:
+            return {
+                "mux_ok": False,
+                "audio_included": False,
+                "reason": res.stderr.strip() or f"ffmpeg_exit_{res.returncode}",
+                **align_info,
+            }
+        tmp_mp4.replace(o_path)
+        return {
+            "mux_ok": True,
+            "audio_included": True,
+            "video_duration_s": round(float(eff_dur), 3) if eff_dur is not None else None,
+            "mux_elapsed_ms": round((time.monotonic() - t_start) * 1000.0, 1),
+            **align_info,
+        }
+    finally:
+        for p in (aligned_wav, tmp_mp4):
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass

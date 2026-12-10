@@ -112,6 +112,35 @@ class GaitCalibration:
     process_height: int = 360
     model_id: str = "auto"
     intra_op_threads: int = 2
+    # Alturas separadas: `eye_height_m` es la altura de RENDER (virtual, comoda visualmente).
+    # La altura FISICA del usuario (estatura / gafas al suelo) es independiente; 0 = desconocida.
+    user_stature_m: float = 0.0
+    physical_eye_height_m: float = 0.0
+    render_height_gain: float = 0.0  # 0 = usar DEFAULT_RENDER_HEIGHT_GAIN
+
+
+# Gafas ~0.97 de la estatura (usuario de 1.70 m -> ~1.65 m) y ganancia de render 2.15/1.65 elegida en pruebas.
+GLASSES_HEIGHT_RATIO = 0.97
+DEFAULT_RENDER_HEIGHT_GAIN = 2.15 / 1.65
+
+
+def physical_eye_height_from_stature(stature_m: float) -> float:
+    return float(GLASSES_HEIGHT_RATIO * stature_m)
+
+
+def resolve_heights(
+    stature_m: float = 0.0,
+    physical_eye_m: float = 0.0,
+    render_height_m: float = 0.0,
+    gain: float = 0.0,
+) -> Tuple[float, float]:
+    """(altura fisica de gafas, altura de render). La de render manda si se da; si no, gain * fisica."""
+    phys = float(physical_eye_m) if physical_eye_m > 0.2 else (physical_eye_height_from_stature(stature_m) if stature_m > 0.5 else 0.0)
+    g = float(gain) if gain > 0.0 else DEFAULT_RENDER_HEIGHT_GAIN
+    render = float(render_height_m) if render_height_m > 0.2 else (g * phys if phys > 0.0 else 0.0)
+    if phys <= 0.0 and render > 0.0:
+        phys = render / g
+    return phys, render
 
 
 @dataclass
@@ -131,6 +160,19 @@ class SpatialDevConfig:
     move_min_speed_mps: float = 0.15
     turn_realign_deg: float = 25.0
     turn_realign_disp_m: float = 0.18
+    # Rumbo de marcha: "gait_cycle" (ventana de ciclo completo + incertidumbre) o "legacy" (ventana fija 0.45 s)
+    heading_estimator: str = "gait_cycle"
+    heading_sway_amp_m: float = 0.05
+    heading_default_stride_s: float = 1.9
+    heading_confirm_s: float = 0.25
+    heading_sigma_k: float = 2.5
+    heading_fine_min_dev_deg: float = 25.0
+    heading_fast_sigma_k: float = 2.5
+    heading_head_agree_deg: float = 25.0
+    heading_head_assist_dev_deg: float = 0.0
+    # Guardas de la via rapida / evidencia minima (evita realinear con ruido al arrancar/parar)
+    heading_fast_max_sigma_deg: float = 20.0
+    heading_min_speed_mps: float = 0.10
     heading_mode: str = "move_aligned"
     auto_calibrate_on_lock: bool = True
     down_gaze_enabled: bool = False
@@ -163,6 +205,34 @@ class SpatialDevConfig:
     near_display_margin_frac: float = 0.05
     motion_filter_rate_mode: str = "legacy_60hz"
     motion_filter_fs_hz: float = 30.303
+    # Salud del tracker y recuperacion (ver tracker_health.py)
+    tracker_health_enabled: bool = True
+    health_keep_heading_max_s: float = 2.0
+    health_keep_heading_agree_deg: float = 30.0
+    health_post_recover_hold_s: float = 1.5
+    floor_follow_enabled: bool = True
+
+
+@dataclass
+class AudioCueingConfig:
+    enabled_on_start: bool = False
+    visual_enabled_on_start: bool = True
+    bpm_presets: Tuple[float, ...] = (80.0, 100.0, 120.0)
+    default_bpm_index: int = 1
+    bpm: float = 100.0
+    volume: float = 0.70
+    volume_step: float = 0.10
+    click_freq_hz: float = 1046.5
+    click_duration_ms: float = 35.0
+    device_policy: str = "auto"
+    prefer_device_keywords: Tuple[str, ...] = ("viture", "luma")
+    cue_mode: str = "fixed"
+    nudge_pct: float = 5.0
+    max_gain_pct: float = 10.0
+    min_bpm: float = 40.0
+    max_bpm: float = 140.0
+    max_step_bpm: float = 0.8
+    adjust_interval_s: float = 2.5
 
 
 @dataclass
@@ -172,6 +242,7 @@ class AndaCalibrationConfig:
     display_optics: DisplayOpticsCalibration = field(default_factory=DisplayOpticsCalibration)
     gait: GaitCalibration = field(default_factory=GaitCalibration)
     spatial_dev: SpatialDevConfig = field(default_factory=SpatialDevConfig)
+    audio_cueing: AudioCueingConfig = field(default_factory=AudioCueingConfig)
     source_path: Optional[str] = None
 
     def uncalibrated_warnings(self) -> Tuple[str, ...]:
@@ -231,6 +302,9 @@ class AndaCalibrationConfig:
                 "process_height": self.gait.process_height,
                 "model_id": self.gait.model_id,
                 "intra_op_threads": self.gait.intra_op_threads,
+                "user_stature_m": self.gait.user_stature_m,
+                "physical_eye_height_m": self.gait.physical_eye_height_m,
+                "render_height_gain": self.gait.render_height_gain,
             },
             "spatial_dev": {
                 "step_spacing_m": self.spatial_dev.step_spacing_m,
@@ -248,6 +322,17 @@ class AndaCalibrationConfig:
                 "move_min_speed_mps": self.spatial_dev.move_min_speed_mps,
                 "turn_realign_deg": self.spatial_dev.turn_realign_deg,
                 "turn_realign_disp_m": self.spatial_dev.turn_realign_disp_m,
+                "heading_estimator": self.spatial_dev.heading_estimator,
+                "heading_sway_amp_m": self.spatial_dev.heading_sway_amp_m,
+                "heading_default_stride_s": self.spatial_dev.heading_default_stride_s,
+                "heading_confirm_s": self.spatial_dev.heading_confirm_s,
+                "heading_sigma_k": self.spatial_dev.heading_sigma_k,
+                "heading_fine_min_dev_deg": self.spatial_dev.heading_fine_min_dev_deg,
+                "heading_fast_sigma_k": self.spatial_dev.heading_fast_sigma_k,
+                "heading_head_agree_deg": self.spatial_dev.heading_head_agree_deg,
+                "heading_head_assist_dev_deg": self.spatial_dev.heading_head_assist_dev_deg,
+                "heading_fast_max_sigma_deg": self.spatial_dev.heading_fast_max_sigma_deg,
+                "heading_min_speed_mps": self.spatial_dev.heading_min_speed_mps,
                 "heading_mode": self.spatial_dev.heading_mode,
                 "auto_calibrate_on_lock": self.spatial_dev.auto_calibrate_on_lock,
                 "down_gaze_enabled": self.spatial_dev.down_gaze_enabled,
@@ -280,6 +365,31 @@ class AndaCalibrationConfig:
                 "near_display_margin_frac": self.spatial_dev.near_display_margin_frac,
                 "motion_filter_rate_mode": self.spatial_dev.motion_filter_rate_mode,
                 "motion_filter_fs_hz": self.spatial_dev.motion_filter_fs_hz,
+                "tracker_health_enabled": self.spatial_dev.tracker_health_enabled,
+                "health_keep_heading_max_s": self.spatial_dev.health_keep_heading_max_s,
+                "health_keep_heading_agree_deg": self.spatial_dev.health_keep_heading_agree_deg,
+                "health_post_recover_hold_s": self.spatial_dev.health_post_recover_hold_s,
+                "floor_follow_enabled": self.spatial_dev.floor_follow_enabled,
+            },
+            "audio_cueing": {
+                "enabled_on_start": bool(self.audio_cueing.enabled_on_start),
+                "visual_enabled_on_start": bool(self.audio_cueing.visual_enabled_on_start),
+                "bpm_presets": [float(v) for v in self.audio_cueing.bpm_presets],
+                "default_bpm_index": int(self.audio_cueing.default_bpm_index),
+                "bpm": float(self.audio_cueing.bpm),
+                "volume": float(self.audio_cueing.volume),
+                "volume_step": float(self.audio_cueing.volume_step),
+                "click_freq_hz": float(self.audio_cueing.click_freq_hz),
+                "click_duration_ms": float(self.audio_cueing.click_duration_ms),
+                "device_policy": str(self.audio_cueing.device_policy),
+                "prefer_device_keywords": [str(k) for k in self.audio_cueing.prefer_device_keywords],
+                "cue_mode": str(self.audio_cueing.cue_mode),
+                "nudge_pct": float(self.audio_cueing.nudge_pct),
+                "max_gain_pct": float(self.audio_cueing.max_gain_pct),
+                "min_bpm": float(self.audio_cueing.min_bpm),
+                "max_bpm": float(self.audio_cueing.max_bpm),
+                "max_step_bpm": float(self.audio_cueing.max_step_bpm),
+                "adjust_interval_s": float(self.audio_cueing.adjust_interval_s),
             },
         }
 
@@ -357,6 +467,9 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         process_height=int(gait_raw.get("process_height", 360)),
         model_id=str(gait_raw.get("model_id", "auto")),
         intra_op_threads=int(gait_raw.get("intra_op_threads", 2)),
+        user_stature_m=float(gait_raw.get("user_stature_m", 0.0)),
+        physical_eye_height_m=float(gait_raw.get("physical_eye_height_m", 0.0)),
+        render_height_gain=float(gait_raw.get("render_height_gain", 0.0)),
     )
 
     sdev_raw = raw.get("spatial_dev") or {}
@@ -376,6 +489,17 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         move_min_speed_mps=float(sdev_raw.get("move_min_speed_mps", 0.15)),
         turn_realign_deg=float(sdev_raw.get("turn_realign_deg", 25.0)),
         turn_realign_disp_m=float(sdev_raw.get("turn_realign_disp_m", 0.18)),
+        heading_estimator=str(sdev_raw.get("heading_estimator", "gait_cycle")),
+        heading_sway_amp_m=float(sdev_raw.get("heading_sway_amp_m", 0.05)),
+        heading_default_stride_s=float(sdev_raw.get("heading_default_stride_s", 1.9)),
+        heading_confirm_s=float(sdev_raw.get("heading_confirm_s", 0.25)),
+        heading_sigma_k=float(sdev_raw.get("heading_sigma_k", 2.5)),
+        heading_fine_min_dev_deg=float(sdev_raw.get("heading_fine_min_dev_deg", 25.0)),
+        heading_fast_sigma_k=float(sdev_raw.get("heading_fast_sigma_k", 2.5)),
+        heading_head_agree_deg=float(sdev_raw.get("heading_head_agree_deg", 25.0)),
+        heading_head_assist_dev_deg=float(sdev_raw.get("heading_head_assist_dev_deg", 0.0)),
+        heading_fast_max_sigma_deg=float(sdev_raw.get("heading_fast_max_sigma_deg", 20.0)),
+        heading_min_speed_mps=float(sdev_raw.get("heading_min_speed_mps", 0.10)),
         heading_mode=str(sdev_raw.get("heading_mode", "move_aligned")),
         auto_calibrate_on_lock=bool(sdev_raw.get("auto_calibrate_on_lock", True)),
         down_gaze_enabled=bool(sdev_raw.get("down_gaze_enabled", False)),
@@ -408,6 +532,48 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         near_display_margin_frac=float(sdev_raw.get("near_display_margin_frac", 0.05)),
         motion_filter_rate_mode=str(sdev_raw.get("motion_filter_rate_mode", "legacy_60hz")),
         motion_filter_fs_hz=float(sdev_raw.get("motion_filter_fs_hz", 30.303)),
+        tracker_health_enabled=bool(sdev_raw.get("tracker_health_enabled", True)),
+        health_keep_heading_max_s=float(sdev_raw.get("health_keep_heading_max_s", 2.0)),
+        health_keep_heading_agree_deg=float(sdev_raw.get("health_keep_heading_agree_deg", 30.0)),
+        health_post_recover_hold_s=float(sdev_raw.get("health_post_recover_hold_s", 1.5)),
+        floor_follow_enabled=bool(sdev_raw.get("floor_follow_enabled", True)),
+    )
+
+    ac_raw = raw.get("audio_cueing") or {}
+    presets_raw = ac_raw.get("bpm_presets") or [80.0, 100.0, 120.0]
+    bpm_presets = tuple(float(v) for v in presets_raw) if presets_raw else (80.0, 100.0, 120.0)
+    def_idx = int(ac_raw.get("default_bpm_index", 1))
+    if def_idx < 0 or def_idx >= len(bpm_presets):
+        def_idx = min(1, max(0, len(bpm_presets) - 1))
+    kw_raw = ac_raw.get("prefer_device_keywords") or ["viture", "luma"]
+    prefer_kw = tuple(str(k).strip().lower() for k in kw_raw if str(k).strip()) or ("viture", "luma")
+    raw_cue_mode = str(ac_raw.get("cue_mode", "fixed")).strip().lower()
+    cue_mode = raw_cue_mode if raw_cue_mode in ("fixed", "auto_fixed", "adaptive") else "fixed"
+    max_gain_pct = float(np.clip(float(ac_raw.get("max_gain_pct", 10.0)), 0.0, 10.0))
+    nudge_pct = float(np.clip(float(ac_raw.get("nudge_pct", 5.0)), 0.0, max_gain_pct))
+    min_bpm = float(np.clip(float(ac_raw.get("min_bpm", 40.0)), 30.0, 200.0))
+    max_bpm = float(np.clip(float(ac_raw.get("max_bpm", 140.0)), min_bpm + 5.0, 240.0))
+    max_step_bpm = float(np.clip(float(ac_raw.get("max_step_bpm", 0.8)), 0.1, 5.0))
+    adjust_interval_s = float(np.clip(float(ac_raw.get("adjust_interval_s", 2.5)), 0.5, 30.0))
+    audio_cue = AudioCueingConfig(
+        enabled_on_start=bool(ac_raw.get("enabled_on_start", False)),
+        visual_enabled_on_start=bool(ac_raw.get("visual_enabled_on_start", True)),
+        bpm_presets=bpm_presets,
+        default_bpm_index=def_idx,
+        bpm=float(ac_raw.get("bpm", bpm_presets[def_idx])),
+        volume=float(np.clip(float(ac_raw.get("volume", 0.70)), 0.0, 1.0)),
+        volume_step=float(np.clip(float(ac_raw.get("volume_step", 0.10)), 0.01, 0.50)),
+        click_freq_hz=float(ac_raw.get("click_freq_hz", 1046.5)),
+        click_duration_ms=float(ac_raw.get("click_duration_ms", 35.0)),
+        device_policy=str(ac_raw.get("device_policy", "auto")),
+        prefer_device_keywords=prefer_kw,
+        cue_mode=cue_mode,
+        nudge_pct=nudge_pct,
+        max_gain_pct=max_gain_pct,
+        min_bpm=min_bpm,
+        max_bpm=max_bpm,
+        max_step_bpm=max_step_bpm,
+        adjust_interval_s=adjust_interval_s,
     )
 
     return AndaCalibrationConfig(
@@ -416,6 +582,7 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         display_optics=disp,
         gait=gait,
         spatial_dev=sdev,
+        audio_cueing=audio_cue,
         source_path=source_path,
     )
 
@@ -442,7 +609,7 @@ def save_calibration_config(calib: AndaCalibrationConfig, path: Optional[str | P
 
     data.setdefault("schema_version", 1)
     d_new = _clean_yaml_values(calib.to_dict())
-    for sec in ("display_optics", "gait", "spatial_dev"):
+    for sec in ("display_optics", "gait", "spatial_dev", "audio_cueing"):
         merged = dict(data.get(sec) or {})
         merged.update(d_new[sec])
         data[sec] = merged
