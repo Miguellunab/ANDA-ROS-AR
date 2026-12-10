@@ -26,7 +26,8 @@
         "segformer_b0_fp32",
         "topformer_small_int8_qdq",
         "topformer_small_fp32",
-        "seaformer_tiny_fp32"
+        "seaformer_tiny_fp32",
+        "segnext_tiny_fp32"
       ],
       "description": "Identificador canónico del modelo en BUILTIN_MODEL_SPECS."
     },

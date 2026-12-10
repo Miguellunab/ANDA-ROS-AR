@@ -134,6 +134,7 @@ class AdaptiveLinePlanner:
         self._retiring_lines: List[AnchoredLine] = []
         self._next_id = 1
         self._next_traj_id = 1
+        self.reset_count = 0
         self._heading_xy: Optional[np.ndarray] = None
         self._pending_heading_xy: Optional[np.ndarray] = None
         self._pending_since_s: Optional[float] = None
@@ -169,8 +170,7 @@ class AdaptiveLinePlanner:
     def reset(self) -> None:
         self._active_traj = None
         self._retiring_lines.clear()
-        self._next_id = 1
-        self._next_traj_id = 1
+        self.reset_count += 1
         self._heading_xy = None
         self._pending_heading_xy = None
         self._pending_since_s = None
@@ -201,7 +201,7 @@ class AdaptiveLinePlanner:
         dist = float(np.linalg.norm(disp))
         if (now - t0) >= 0.30 and dist >= 0.22:
             disp_dir = disp / dist
-            if abs(_signed_angle_deg(raw, disp_dir)) <= 50.0:
+            if abs(_signed_angle_deg(raw, disp_dir)) <= 60.0:
                 self._walk_dir_xy = (
                     disp_dir
                     if self._walk_dir_xy is None
@@ -210,9 +210,11 @@ class AdaptiveLinePlanner:
                 self._walk_dir_s = now
 
         if self._walk_dir_xy is not None and self._walk_dir_s is not None and (now - self._walk_dir_s) <= 1.20:
-            if abs(_signed_angle_deg(raw, self._walk_dir_xy)) <= 35.0:
+            diff_deg = abs(_signed_angle_deg(raw, self._walk_dir_xy))
+            if diff_deg <= 48.0:
                 return self._walk_dir_xy
-            return _normalize_2d(0.45 * self._walk_dir_xy + 0.55 * raw)
+            if diff_deg <= 75.0:
+                return _normalize_2d(0.75 * self._walk_dir_xy + 0.25 * raw)
         return raw
 
     def _update_heading(self, cam_fwd_xy: np.ndarray, now_s: float) -> Tuple[np.ndarray, bool]:
@@ -655,35 +657,31 @@ class AdaptiveLinePlanner:
 
             if existing is not None:
                 _, prev_u = traj.world_to_local(existing.center_xy)
-                ex_l = prev_u - existing.half_left_m
-                ex_r = prev_u + existing.half_right_m
-                overlapping = [
-                    (min(sr, ex_r) - max(sl, ex_l), (sl, sr))
-                    for sl, sr in segments
-                    if (min(sr, ex_r) - max(sl, ex_l)) >= 0.08
-                ]
-                if overlapping:
-                    chosen = max(overlapping, key=lambda item: item[0])[1]
+                # Nunca deslizar el centro anclado: si la cámara se alejó lateralmente o el centro salió del segmento, retirar y crear línea nueva
+                if abs(prev_u - u_cam) > 0.55:
+                    existing = None
                 else:
-                    near_reach = [
-                        (sl, sr)
-                        for sl, sr in segments
-                        if abs(float(np.clip(prev_u, sl, sr)) - prev_u) <= 0.55
-                        and not self._has_lateral_barrier(traj, memory, s_k, prev_u, float(np.clip(prev_u, sl, sr)))
-                    ]
-                    if near_reach:
-                        chosen = min(near_reach, key=lambda iv: abs(float(np.clip(prev_u, iv[0], iv[1])) - prev_u))
-            else:
+                    containing = [(sl, sr) for sl, sr in segments if sl <= prev_u <= sr]
+                    if containing:
+                        chosen = max(containing, key=lambda iv: min(prev_u - iv[0], iv[1] - prev_u))
+                    else:
+                        existing = None
+
+            if existing is None:
                 reachable: List[Tuple[float, float]] = []
                 for sl, sr in segments:
                     near_u = float(np.clip(ref_u, sl, sr))
                     ok_ref = not self._has_lateral_barrier(traj, memory, s_k, ref_u, near_u)
                     ok_prev = False
                     if prev_span is not None:
-                        ov = min(sr, prev_span[1]) - max(sl, prev_span[0])
+                        ov_l = max(sl, prev_span[0])
+                        ov_r = min(sr, prev_span[1])
+                        ov = ov_r - ov_l
                         prev_c = 0.5 * (prev_span[0] + prev_span[1])
-                        ok_prev = ov >= 0.14 and not self._has_lateral_barrier(
-                            traj, memory, s_k, prev_c, float(np.clip(prev_c, sl, sr)),
+                        ov_c = float(np.clip(u_cam, ov_l, ov_r)) if ov >= 0.14 else prev_c
+                        ok_prev = ov >= 0.14 and (
+                            not self._has_lateral_barrier(traj, memory, s_k, prev_c, float(np.clip(prev_c, sl, sr)))
+                            or not self._has_lateral_barrier(traj, memory, s_k, u_cam, ov_c)
                         )
                     if ok_ref or ok_prev:
                         reachable.append((sl, sr))
@@ -740,53 +738,73 @@ class AdaptiveLinePlanner:
 
             if existing is not None:
                 _, prev_u = traj.world_to_local(existing.center_xy)
-                fits_inside = (seg_l <= prev_u - existing.half_left_m + 1e-4) and (
-                    prev_u + existing.half_right_m <= seg_r + 1e-4
-                )
-                if fits_inside:
-                    if abs(c_off - prev_u) <= 0.15:
-                        cand_u = prev_u
-                    else:
-                        cand_u = 0.45 * prev_u + 0.55 * c_off
+                max_l = max(0.0, prev_u - seg_l)
+                max_r = max(0.0, seg_r - prev_u)
+                desired_len = self._desired_length_for_width(seg_r - seg_l)
+                if desired_len is not None and (max_l + max_r) >= cfg.min_length_m:
+                    half_d = 0.5 * desired_len
+                    tgt_l = min(max_l, half_d)
+                    tgt_r = min(max_r, half_d)
+                    rem = desired_len - (tgt_l + tgt_r)
+                    if rem > 1e-4:
+                        if max_l > tgt_l:
+                            add_l = min(rem, max_l - tgt_l)
+                            tgt_l += add_l
+                            rem -= add_l
+                        if rem > 1e-4 and max_r > tgt_r:
+                            tgt_r += min(rem, max_r - tgt_r)
                     cand_hl = (
-                        min(new_hl, existing.half_left_m + min(0.04, 0.20 * (new_hl - existing.half_left_m)))
-                        if new_hl > existing.half_left_m
-                        else max(new_hl, existing.half_left_m - 0.04)
+                        min(tgt_l, existing.half_left_m + min(0.04, 0.20 * (tgt_l - existing.half_left_m)))
+                        if tgt_l > existing.half_left_m
+                        else tgt_l
                     )
                     cand_hr = (
-                        min(new_hr, existing.half_right_m + min(0.04, 0.20 * (new_hr - existing.half_right_m)))
-                        if new_hr > existing.half_right_m
-                        else max(new_hr, existing.half_right_m - 0.04)
+                        min(tgt_r, existing.half_right_m + min(0.04, 0.20 * (tgt_r - existing.half_right_m)))
+                        if tgt_r > existing.half_right_m
+                        else tgt_r
                     )
-                    cand_hl = min(cand_hl, max(0.0, cand_u - seg_l))
-                    cand_hr = min(cand_hr, max(0.0, seg_r - cand_u))
+                    cand_hl = min(cand_hl, max_l)
+                    cand_hr = min(cand_hr, max_r)
                 else:
-                    # Recorte inmediato ante obstáculo lateral
-                    if (seg_r - seg_l) >= cfg.min_length_m:
-                        target_u = float(np.clip(prev_u, seg_l + half_min, seg_r - half_min))
-                        cand_u = target_u if abs(target_u - prev_u) <= 0.08 else (0.65 * prev_u + 0.35 * target_u)
-                    else:
-                        cand_u = prev_u
-                    cand_hl = min(existing.half_left_m, max(0.0, cand_u - seg_l))
-                    cand_hr = min(existing.half_right_m, max(0.0, seg_r - cand_u))
-                    if cand_hl + cand_hr < cfg.min_length_m:
-                        cand_u, cand_hl, cand_hr = c_off, new_hl, new_hr
+                    cand_hl, cand_hr = 0.0, 0.0
 
-                if row_visible_fn is not None:
-                    cand_center_w = traj.local_to_world(s_k, cand_u)
-                    if not row_visible_fn(cand_center_w, traj.tangent_xy, cand_hl, cand_hr):
-                        continue
-
-                existing.center_xy = traj.local_to_world(s_k, cand_u)
-                existing.tangent_xy = traj.tangent_xy.copy()
-                existing.normal_xy = traj.heading_xy.copy()
-                existing.half_left_m = cand_hl
-                existing.half_right_m = cand_hr
-                existing.thickness_m = 0.70 * existing.thickness_m + 0.30 * new_thick
-                existing.state = "active"
-                existing.last_valid_s = float(now_s)
-                planned[row_idx] = existing
-                line_u = cand_u
+                if (cand_hl + cand_hr) >= cfg.min_length_m:
+                    if row_visible_fn is not None:
+                        if not row_visible_fn(existing.center_xy, traj.tangent_xy, cand_hl, cand_hr):
+                            continue
+                    # Preservar existing.center_xy inmutable para impedir deslizamiento lateral bajo el mismo ID
+                    existing.tangent_xy = traj.tangent_xy.copy()
+                    existing.normal_xy = traj.heading_xy.copy()
+                    existing.half_left_m = cand_hl
+                    existing.half_right_m = cand_hr
+                    existing.thickness_m = 0.70 * existing.thickness_m + 0.30 * self._compute_thickness_m(cand_hl + cand_hr)
+                    existing.state = "active"
+                    existing.last_valid_s = float(now_s)
+                    planned[row_idx] = existing
+                    line_u = prev_u
+                else:
+                    if row_visible_fn is not None:
+                        cand_center_w = traj.local_to_world(s_k, c_off)
+                        if not row_visible_fn(cand_center_w, traj.tangent_xy, new_hl, new_hr):
+                            continue
+                    init_prog = 1.0 if cfg.fade_in_ms <= 0.0 else (0.30 if crossfade_init else 0.08)
+                    planned[row_idx] = AnchoredLine(
+                        line_id=self._next_id,
+                        center_xy=traj.local_to_world(s_k, c_off),
+                        tangent_xy=traj.tangent_xy.copy(),
+                        normal_xy=traj.heading_xy.copy(),
+                        half_left_m=new_hl,
+                        half_right_m=new_hr,
+                        thickness_m=new_thick,
+                        opacity=_smoothstep(init_prog),
+                        state="active",
+                        created_s=float(now_s),
+                        last_valid_s=float(now_s),
+                        row_index=row_idx,
+                        progress=init_prog,
+                    )
+                    self._next_id += 1
+                    line_u = c_off
             else:
                 if row_visible_fn is not None:
                     cand_center_w = traj.local_to_world(s_k, c_off)

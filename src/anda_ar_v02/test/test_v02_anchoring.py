@@ -785,3 +785,127 @@ def test_v026_walking_heading_ignores_head_sway_and_roll_regularization():
     assert abs(h_reg - 1.25) < 1e-3
     assert np.allclose(cam_t, cam_r, atol=1e-3)
     assert np.allclose(fwd_t, fwd_r, atol=1e-3)
+
+
+def test_v027_center_xy_immutable_on_asymmetric_crop_and_center_block():
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    mem.floor_score[(gx >= -1.0) & (gx <= 1.0) & (gy >= 0.0) & (gy <= 3.5)] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, spacing_m=0.44, max_lines=6))
+    l0 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.0, structure_update=True)
+    assert len(l0) >= 4
+    ref_row = l0[1].row_index
+    orig_id = l0[1].line_id
+    orig_center = l0[1].center_xy.copy()
+    y_row = float(orig_center[1])
+
+    # Bloqueo asimétrico a la derecha del centro (deja el centro libre, pero el centro óptimo del segmento cambiaría)
+    mem.blocked_score[(gx >= 0.14) & (np.abs(gy - y_row) <= 0.12)] = 0.95
+    mem.floor_score[(gx >= 0.14) & (np.abs(gy - y_row) <= 0.12)] = 0.0
+    l1 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.1, structure_update=True)
+    row_lines = [ln for ln in l1 if ln.row_index == ref_row and ln.state == "active"]
+    assert len(row_lines) == 1
+    assert row_lines[0].line_id == orig_id
+    assert np.linalg.norm(row_lines[0].center_xy - orig_center) < 1e-6
+
+    # Ahora bloquear exactamente sobre orig_center -> debe crear un nuevo line_id si queda suelo libre accesible a la izquierda
+    mem.blocked_score[(gx >= -0.08) & (gx <= 0.14) & (np.abs(gy - y_row) <= 0.12)] = 0.95
+    mem.floor_score[(gx >= -0.08) & (gx <= 0.14) & (np.abs(gy - y_row) <= 0.12)] = 0.0
+    l2 = planner.update(np.array([-0.20, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.2, structure_update=True)
+    active_row_2 = [ln for ln in l2 if ln.row_index == ref_row and ln.state == "active"]
+    assert len(active_row_2) == 1
+    assert active_row_2[0].line_id != orig_id
+
+
+def test_v027_walking_heading_resists_large_head_turns():
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    mem.floor_score[(gx >= -1.5) & (gx <= 1.5) & (gy >= -0.5) & (gy <= 6.5)] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    for step in range(4):
+        planner.update(np.array([0.0, 0.14 * step]), np.array([0.0, 1.0]), mem, now_s=1.0 + 0.15 * step, structure_update=True)
+    traj_id = planner.active_trajectory_id
+
+    # Giro de cabeza de 45° mientras el usuario sigue avanzando en +Y
+    for idx, sway_deg in enumerate((44.0, -44.0, 40.0)):
+        sway_fwd = np.array([math.sin(math.radians(sway_deg)), math.cos(math.radians(sway_deg))])
+        lines = planner.update(
+            np.array([0.0, 0.42 + 0.14 * (idx + 1)]), sway_fwd, mem, now_s=1.60 + 0.15 * idx, structure_update=True,
+        )
+        assert planner.active_trajectory_id == traj_id
+        assert abs(float(np.dot(lines[0].normal_xy, np.array([0.0, 1.0])))) > 0.99
+
+
+def test_v027_memory_wall_consensus_3_hits_and_immediate_obstacle():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, _ = build_initial_homography(1.20, 30.0)
+    mem = FloorMemoryGrid()
+    mask_floor = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    mem.update_from_semantic_mask(mask_floor, H_g2n, K, D, now_s=1.0, floor_erode_px=2, obstacle_dilate_px=2)
+    mem.update_from_semantic_mask(mask_floor, H_g2n, K, D, now_s=1.1, floor_erode_px=2, obstacle_dilate_px=2)
+
+    probe = np.array([[0.0, 1.8]], dtype=np.float64)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+
+    mask_wall = np.full((h, w), CLASS_WALL, dtype=np.uint8)
+    # 2 frames de CLASS_WALL sobre suelo recientemente confirmado no deben borrarlo
+    mem.update_from_semantic_mask(mask_wall, H_g2n, K, D, now_s=1.2, floor_erode_px=2, obstacle_dilate_px=2)
+    mem.update_from_semantic_mask(mask_wall, H_g2n, K, D, now_s=1.3, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+
+    # Al 3er impacto sostenido de pared sí debe bloquearse
+    mem.update_from_semantic_mask(mask_wall, H_g2n, K, D, now_s=1.4, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_BLOCKED
+
+    # Si regresa suelo, recupera rápido; un obstáculo duro bloquea al 1er frame
+    mem.update_from_semantic_mask(mask_floor, H_g2n, K, D, now_s=1.5, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_SAFE_FLOOR
+    mask_obs = mask_floor.copy()
+    mask_obs[220:320, 260:380] = CLASS_OBSTACLE
+    mem.update_from_semantic_mask(mask_obs, H_g2n, K, D, now_s=1.6, floor_erode_px=2, obstacle_dilate_px=2)
+    assert int(mem.classify_cells_xy(probe)[0]) == CELL_BLOCKED
+
+
+def test_v027_tracker_ignores_empty_precomputed_seed_mask():
+    K, D, w, h = _load_real_calibration()
+    tex = _make_floor_texture(1400)
+    _, H_n2g = _pose_homography(np.array([0.0, 0.0, 1.20]), yaw_deg=0.0, pitch_deg=30.0)
+    frame = _render_synthetic_floor_frame(tex, H_n2g, K, D, w, h)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    full_floor_mask = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    empty_seed = np.zeros((h, w), dtype=np.uint8)
+
+    tracker = FloorTracker(calibration=InitialCalibration(1.20, 30.0, 0.0), min_init_features=12)
+    snap = tracker.process_frame(
+        gray,
+        K,
+        D,
+        now_s=1.0,
+        semantic_mask_for_seed=full_floor_mask,
+        precomputed_seed_mask=empty_seed,
+    )
+    assert snap.valid
+    assert snap.state == "TRACKING"
+
+
+def test_v027_planner_monotonic_ids_across_reset():
+    mem = FloorMemoryGrid(resolution_m=0.05, size_cells=160, origin_x=-4.0, origin_y=-1.0)
+    gx = mem._grid_xy[..., 0]
+    gy = mem._grid_xy[..., 1]
+    mem.floor_score[(gx >= -1.0) & (gx <= 1.0) & (gy >= 0.0) & (gy <= 3.5)] = 0.95
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0))
+    l0 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=1.0, structure_update=True)
+    max_id_0 = max(ln.line_id for ln in l0)
+    traj_0 = planner.active_trajectory_id
+
+    planner.reset()
+    assert planner.reset_count == 1
+    l1 = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem, now_s=2.0, structure_update=True)
+    min_id_1 = min(ln.line_id for ln in l1)
+    assert min_id_1 > max_id_0
+    assert planner.active_trajectory_id > traj_0

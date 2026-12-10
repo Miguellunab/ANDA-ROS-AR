@@ -57,6 +57,7 @@ class FloorMemoryGrid:
         self._ys = ys
         gx, gy = np.meshgrid(xs, ys)
         self._grid_xy = np.stack([gx, gy], axis=2)
+        self._grid_snapshot = (self.origin_x, self.origin_y, self._grid_xy)
 
     def reset(self, origin_x: Optional[float] = None, origin_y: Optional[float] = None) -> None:
         span = self.size_cells * self.resolution_m
@@ -130,13 +131,12 @@ class FloorMemoryGrid:
         self._update_grid_coords()
         return True
 
-    def update_from_semantic_mask(
+    def compute_mask_projection(
         self,
         mask: np.ndarray,
         H_g2n_seg: np.ndarray,
         K: np.ndarray,
         D: Optional[np.ndarray],
-        now_s: float,
         floor_erode_px: int = 5,
         obstacle_dilate_px: int = 4,
         max_range_m: float = 4.8,
@@ -144,12 +144,12 @@ class FloorMemoryGrid:
         safe_floor_img: Optional[np.ndarray] = None,
         blocked_img: Optional[np.ndarray] = None,
         frustum_bounds: Optional[Tuple[float, float, float, float]] = None,
-    ) -> int:
-        """Actualiza la memoria espacial proyectando la rejilla activa sobre la máscara semántica."""
+    ) -> Optional[Tuple[float, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        """Calcula proyección rejilla->imagen fuera de lock; devuelve (origin_x, origin_y, rows, cols, is_blk, is_flr, cls_vals)."""
         h_img, w_img = mask.shape[:2]
         cam_xy, cam_h, _, _ = estimate_camera_ground_pose(H_g2n_seg)
         if cam_h < 0.12:
-            return 0
+            return None
 
         if safe_floor_img is None:
             raw_floor = (mask == CLASS_FLOOR).astype(np.uint8)
@@ -171,17 +171,17 @@ class FloorMemoryGrid:
             else:
                 blocked_img = raw_blocked > 0
 
-        # Recorte rápido a la subrejilla dentro de cam_xy +/- max_range_m
+        ox, oy, grid_xy = self._grid_snapshot
         r_max = float(max_range_m)
-        c0 = max(0, int(math.floor((cam_xy[0] - r_max - self.origin_x) / self.resolution_m)))
-        c1 = min(self.size_cells, int(math.ceil((cam_xy[0] + r_max - self.origin_x) / self.resolution_m)) + 1)
-        r0 = max(0, int(math.floor((cam_xy[1] - r_max - self.origin_y) / self.resolution_m)))
-        r1 = min(self.size_cells, int(math.ceil((cam_xy[1] + r_max - self.origin_y) / self.resolution_m)) + 1)
+        c0 = max(0, int(math.floor((cam_xy[0] - r_max - ox) / self.resolution_m)))
+        c1 = min(self.size_cells, int(math.ceil((cam_xy[0] + r_max - ox) / self.resolution_m)) + 1)
+        r0 = max(0, int(math.floor((cam_xy[1] - r_max - oy) / self.resolution_m)))
+        r1 = min(self.size_cells, int(math.ceil((cam_xy[1] + r_max - oy) / self.resolution_m)) + 1)
         if c1 <= c0 or r1 <= r0:
-            return 0
+            return None
 
-        sub_xy = self._grid_xy[r0:r1, c0:c1].reshape(-1, 2)
-        sub_h, sub_w = r1 - r0, c1 - c0
+        sub_xy = grid_xy[r0:r1, c0:c1].reshape(-1, 2)
+        sub_w = c1 - c0
         dx = sub_xy[:, 0] - cam_xy[0]
         dy = sub_xy[:, 1] - cam_xy[1]
         range_3d = np.sqrt(dx * dx + dy * dy + cam_h * cam_h)
@@ -208,7 +208,7 @@ class FloorMemoryGrid:
 
         cand_idx = np.flatnonzero(cand)
         if len(cand_idx) == 0:
-            return 0
+            return None
 
         cand_cam = pts_cam[cand_idx]
         if _has_distortion(D):
@@ -231,17 +231,40 @@ class FloorMemoryGrid:
         )
         obs_local = cand_idx[in_img]
         if len(obs_local) == 0:
-            return 0
+            return None
 
         us = np.clip(np.round(uv[in_img, 0]).astype(np.int32), 0, w_img - 1)
         vs = np.clip(np.round(uv[in_img, 1]).astype(np.int32), 0, h_img - 1)
 
         rows = r0 + (obs_local // sub_w)
         cols = c0 + (obs_local % sub_w)
-
         is_blk = blocked_img[vs, us]
         is_flr = safe_floor_img[vs, us] & (~is_blk)
         cls_vals = mask[vs, us]
+        return ox, oy, rows, cols, is_blk, is_flr, cls_vals
+
+    def apply_mask_projection(
+        self,
+        projection: Optional[Tuple[float, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+        now_s: float,
+    ) -> int:
+        """Aplica sobre la rejilla una proyección previamente calculada (reajustando si hubo recenter)."""
+        if projection is None:
+            return 0
+        ox, oy, rows, cols, is_blk, is_flr, cls_vals = projection
+        if ox != self.origin_x or oy != self.origin_y:
+            dx = int(round((ox - self.origin_x) / self.resolution_m))
+            dy = int(round((oy - self.origin_y) / self.resolution_m))
+            rows = rows + dy
+            cols = cols + dx
+            valid = (rows >= 0) & (rows < self.size_cells) & (cols >= 0) & (cols < self.size_cells)
+            if not np.any(valid):
+                return 0
+            rows = rows[valid]
+            cols = cols[valid]
+            is_blk = is_blk[valid]
+            is_flr = is_flr[valid]
+            cls_vals = cls_vals[valid]
 
         if np.any(is_blk):
             rb, cb = rows[is_blk], cols[is_blk]
@@ -267,11 +290,11 @@ class FloorMemoryGrid:
                     r_rec, c_rec = rs[recently_confirmed], cs[recently_confirmed]
                     hits = np.minimum(10, self.wall_hits[r_rec, c_rec].astype(np.int32) + 1).astype(np.uint8)
                     self.wall_hits[r_rec, c_rec] = hits
-                    first_hit = hits == 1
+                    sustained_wall = hits >= 3
                     self.blocked_score[r_rec, c_rec] = np.minimum(
-                        1.0, self.blocked_score[r_rec, c_rec] + np.where(first_hit, 0.18, 0.55)
+                        1.0, self.blocked_score[r_rec, c_rec] + np.where(sustained_wall, 0.50, 0.12)
                     )
-                    self.floor_score[r_rec, c_rec] *= np.where(first_hit, 0.82, 0.35)
+                    self.floor_score[r_rec, c_rec] *= np.where(sustained_wall, 0.35, 0.88)
                 if np.any(~recently_confirmed):
                     r_new, c_new = rs[~recently_confirmed], cs[~recently_confirmed]
                     self.blocked_score[r_new, c_new] = np.minimum(1.0, self.blocked_score[r_new, c_new] + 0.80)
@@ -285,8 +308,9 @@ class FloorMemoryGrid:
 
         if np.any(is_flr):
             rf, cf = rows[is_flr], cols[is_flr]
+            was_wall = self.last_class[rf, cf] == CLASS_WALL
             self.floor_score[rf, cf] = np.minimum(1.0, self.floor_score[rf, cf] + 0.65)
-            self.blocked_score[rf, cf] *= 0.35
+            self.blocked_score[rf, cf] *= np.where(was_wall, 0.18, 0.35)
             self.wall_hits[rf, cf] = 0
             self.last_class[rf, cf] = CLASS_FLOOR
             self.floor_confirmed_s[rf, cf] = float(now_s)
@@ -303,7 +327,38 @@ class FloorMemoryGrid:
 
         self.last_seen_s[rows, cols] = float(now_s)
         self._summary_dirty = True
-        return int(len(obs_local))
+        return int(len(rows))
+
+    def update_from_semantic_mask(
+        self,
+        mask: np.ndarray,
+        H_g2n_seg: np.ndarray,
+        K: np.ndarray,
+        D: Optional[np.ndarray],
+        now_s: float,
+        floor_erode_px: int = 5,
+        obstacle_dilate_px: int = 4,
+        max_range_m: float = 4.8,
+        min_grazing_deg: float = 5.0,
+        safe_floor_img: Optional[np.ndarray] = None,
+        blocked_img: Optional[np.ndarray] = None,
+        frustum_bounds: Optional[Tuple[float, float, float, float]] = None,
+    ) -> int:
+        """Actualiza la memoria espacial proyectando la rejilla activa sobre la máscara semántica."""
+        proj = self.compute_mask_projection(
+            mask=mask,
+            H_g2n_seg=H_g2n_seg,
+            K=K,
+            D=D,
+            floor_erode_px=floor_erode_px,
+            obstacle_dilate_px=obstacle_dilate_px,
+            max_range_m=max_range_m,
+            min_grazing_deg=min_grazing_deg,
+            safe_floor_img=safe_floor_img,
+            blocked_img=blocked_img,
+            frustum_bounds=frustum_bounds,
+        )
+        return self.apply_mask_projection(proj, now_s)
 
     def decay(self, now_s: float, cell_ttl_s: float = 8.0) -> None:
         """Atenúa progresivamente celdas no observadas durante más de `cell_ttl_s`."""
@@ -385,21 +440,18 @@ class FloorMemoryGrid:
         if not np.all(np.isfinite(H_mem2px)) or abs(float(np.linalg.det(H_mem2px))) < 1e-12:
             return empty, empty
 
-        if np.any(confirmed_floor):
-            flr_u8 = np.where(confirmed_floor, np.uint8(255), np.uint8(0))
-            proj_floor = cv2.warpPerspective(
-                flr_u8, H_mem2px, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+        if np.any(confirmed_floor) or np.any(blocked_mask):
+            state_u8 = np.zeros((self.size_cells, self.size_cells), dtype=np.uint8)
+            state_u8[confirmed_floor] = 1
+            state_u8[blocked_mask] = 2
+            proj_state = cv2.warpPerspective(
+                state_u8, H_mem2px, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
             )
+            proj_floor = np.where(proj_state == 1, np.uint8(255), np.uint8(0))
+            proj_blocked = np.where(proj_state == 2, np.uint8(255), np.uint8(0))
         else:
             proj_floor = empty
-
-        if np.any(blocked_mask):
-            blk_u8 = np.where(blocked_mask, np.uint8(255), np.uint8(0))
-            proj_blocked = cv2.warpPerspective(
-                blk_u8, H_mem2px, (w, h), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
-            )
-        else:
-            proj_blocked = empty.copy() if proj_floor is empty else np.zeros((h, w), dtype=np.uint8)
+            proj_blocked = empty.copy()
 
         return proj_floor, proj_blocked
 
