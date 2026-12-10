@@ -18,6 +18,7 @@ from geometry_msgs.msg import Point, PoseStamped
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage, Imu
 from std_msgs.msg import Int32, String
@@ -73,6 +74,11 @@ def _recv_exact(sock: socket.socket, nbytes: int, stop_evt: threading.Event) -> 
     return bytes(buf) if len(buf) == nbytes else None
 
 
+# Parametros tipo 'auto'|true|false: el YAML de lanzamiento convierte `true` en bool y el tipo fijo str
+# abortaba el nodo (exit 1) al usar --audio. Con tipado dinamico se aceptan ambos.
+_FLEX_PARAM = ParameterDescriptor(dynamic_typing=True)
+
+
 class AndaV03Node(Node):
     """Coordina telemetría nativa VITURE, segmentación ECO, memoria espacial y visor Dev."""
 
@@ -95,8 +101,8 @@ class AndaV03Node(Node):
         self.declare_parameter("glasses_clean_mode", False)
         self.declare_parameter("preview_ui", False)
         self.declare_parameter("ui_mode", "")
-        self.declare_parameter("down_gaze_enabled", "auto")
-        self.declare_parameter("near_proximity_enabled", "auto")
+        self.declare_parameter("down_gaze_enabled", "auto", _FLEX_PARAM)
+        self.declare_parameter("near_proximity_enabled", "auto", _FLEX_PARAM)
         self.declare_parameter("motion_filter_rate_mode", "auto")
         self.declare_parameter("udp_rx_port", 50051)
         self.declare_parameter("udp_tx_port", 50052)
@@ -107,8 +113,8 @@ class AndaV03Node(Node):
         self.declare_parameter("recordings_root", os.environ.get("ANDA_RECORDINGS_DIR", "/Volumes/HumanDev/ANDA-V030-Recordings"))
         self.declare_parameter("save_debug_path", "")
         self.declare_parameter("enable_audio_engine", False)
-        self.declare_parameter("audio_enabled", "auto")
-        self.declare_parameter("visual_enabled", "auto")
+        self.declare_parameter("audio_enabled", "auto", _FLEX_PARAM)
+        self.declare_parameter("visual_enabled", "auto", _FLEX_PARAM)
         self.declare_parameter("audio_bpm", -1.0)
         self.declare_parameter("audio_volume", -1.0)
         self.declare_parameter("audio_device", "")
