@@ -26,7 +26,8 @@ INFO = Stream("info", "/camera/camera_info", "sensor_msgs/msg/CameraInfo", Camer
 POSE = Stream("pose", "/anda/replay/pose", "geometry_msgs/msg/PoseStamped", PoseStamped, False)
 IMU = Stream("imu", "/anda/replay/imu", "sensor_msgs/msg/Imu", Imu, False)
 DEPTH = Stream("depth", "/anda/replay/depth", "sensor_msgs/msg/Image", Image, False)
-STREAMS = (IMAGE, INFO, POSE, IMU, DEPTH)
+MASK = Stream("semantic-mask", "/anda/semantic_mask", "sensor_msgs/msg/Image", Image, False)
+STREAMS = (IMAGE, INFO, POSE, IMU, DEPTH, MASK)
 
 
 def add_topics(parser):
@@ -35,14 +36,11 @@ def add_topics(parser):
 
 
 def selected_topics(args):
-    topics = {
-        getattr(args, f"{stream.option}_topic"): stream
-        for stream in STREAMS
-        if getattr(args, f"{stream.option}_topic")
-    }
+    topic_names = {stream: getattr(args, stream.option.replace("-", "_") + "_topic") for stream in STREAMS}
+    topics = {topic: stream for stream, topic in topic_names.items() if topic}
     if not all(stream in topics.values() for stream in (IMAGE, INFO)):
         raise ValueError("Imagen y calibración requieren tópicos distintos y no vacíos.")
-    if len(topics) != sum(bool(getattr(args, f"{s.option}_topic")) for s in STREAMS):
+    if len(topics) != sum(bool(topic) for topic in topic_names.values()):
         raise ValueError("Cada flujo debe usar un tópico diferente.")
     return topics
 

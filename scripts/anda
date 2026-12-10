@@ -64,7 +64,7 @@ calibration_options() {
             exit 2
         fi
     done
-    dir="$root/calibration/local/$name"
+    dir="${ANDA_CALIBRATION_ROOT:-$root/calibration/local}/$name"
     if [[ "$access" == rw ]]; then
         mkdir -p -- "$dir"
         options+=(-e ANDA_CALIBRATION_WRITABLE=1)
@@ -72,6 +72,7 @@ calibration_options() {
         echo "Falta $dir/camera.yaml. Ejecuta ./scripts/anda camera --gui y ./scripts/anda calibrate." >&2
         exit 1
     fi
+    dir=$(realpath -- "$dir")
     options+=(-v "$dir:/anda-calibration:$access")
     launch_args+=(camera_info_url:=file:///anda-calibration/camera.yaml)
 }
