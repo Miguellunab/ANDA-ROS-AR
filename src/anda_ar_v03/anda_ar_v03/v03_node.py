@@ -927,6 +927,10 @@ class AndaV03Node(Node):
                 else:
                     est_val = self.spatial_core.toggle_heading_estimator(now_s)
             self._record_event("HEADING_ESTIMATOR", {"estimator": est_val, "heading_mode": self.spatial_core.cfg.heading_mode})
+            self.get_logger().info(
+                f"Estimador de rumbo -> {'NUEVO (ciclo de marcha)' if est_val == 'gait_cycle' else 'ORIGINAL (ventana 0.45 s)'} "
+                f"| modo={self.spatial_core.cfg.heading_mode}"
+            )
             self._record_params_snapshot("toggle_heading_estimator")
         elif cmd == "toggle_stable_hybrid" and self.spatial_core is not None:
             with self._lock:
