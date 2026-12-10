@@ -1,0 +1,1192 @@
+{
+  "efficientvit_b1_256x192_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_256x192_int8_dyn.onnx": {
+    "total_nodes": 767,
+    "ops": {
+      "Mul": 208,
+      "Add": 95,
+      "ConvInteger": 86,
+      "Cast": 86,
+      "DynamicQuantizeLinear": 84,
+      "Reshape": 79,
+      "HardSigmoid": 36,
+      "Slice": 35,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_256x192_int8_qdq.onnx": {
+    "total_nodes": 984,
+    "ops": {
+      "DequantizeLinear": 428,
+      "QuantizeLinear": 275,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7,
+      "Transpose": 7
+    }
+  },
+  "efficientvit_b1_256x192_int8_qdq_conv.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_256x192_k3_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_256x192_k3_int8_qdq.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_256x192_k5_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_256x192_k5_int8_qdq.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_320x256_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_320x256_int8_dyn.onnx": {
+    "total_nodes": 767,
+    "ops": {
+      "Mul": 208,
+      "Add": 95,
+      "ConvInteger": 86,
+      "Cast": 86,
+      "DynamicQuantizeLinear": 84,
+      "Reshape": 79,
+      "HardSigmoid": 36,
+      "Slice": 35,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_320x256_int8_qdq.onnx": {
+    "total_nodes": 984,
+    "ops": {
+      "DequantizeLinear": 428,
+      "QuantizeLinear": 275,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7,
+      "Transpose": 7
+    }
+  },
+  "efficientvit_b1_320x256_int8_qdq_conv.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_320x256_k3_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_320x256_k3_int8_qdq.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_320x256_k5_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_320x256_k5_int8_qdq.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_384x288_fp32.onnx": {
+    "total_nodes": 672,
+    "ops": {
+      "Constant": 280,
+      "Conv": 86,
+      "Slice": 42,
+      "HardSwish": 36,
+      "Add": 30,
+      "Unsqueeze": 30,
+      "Reshape": 28,
+      "Concat": 26,
+      "Shape": 18,
+      "Gather": 18,
+      "Relu": 14,
+      "Transpose": 14
+    }
+  },
+  "efficientvit_b1_384x288_int8_dyn.onnx": {
+    "total_nodes": 767,
+    "ops": {
+      "Mul": 208,
+      "Add": 95,
+      "ConvInteger": 86,
+      "Cast": 86,
+      "DynamicQuantizeLinear": 84,
+      "Reshape": 79,
+      "HardSigmoid": 36,
+      "Slice": 35,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "efficientvit_b1_384x288_int8_qdq.onnx": {
+    "total_nodes": 984,
+    "ops": {
+      "DequantizeLinear": 428,
+      "QuantizeLinear": 275,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7,
+      "Transpose": 7
+    }
+  },
+  "efficientvit_b1_384x288_int8_qdq_conv.onnx": {
+    "total_nodes": 750,
+    "ops": {
+      "DequantizeLinear": 303,
+      "QuantizeLinear": 152,
+      "Conv": 86,
+      "HardSigmoid": 36,
+      "Mul": 36,
+      "Slice": 35,
+      "Add": 30,
+      "Reshape": 14,
+      "Relu": 14,
+      "MatMul": 14,
+      "Concat": 7,
+      "Pad": 7
+    }
+  },
+  "seaformer_tiny_256x192_fp32.onnx": {
+    "total_nodes": 415,
+    "ops": {
+      "Constant": 91,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "Resize": 18,
+      "MatMul": 16,
+      "Mul": 14,
+      "Identity": 12
+    }
+  },
+  "seaformer_tiny_256x192_int8_dyn.onnx": {
+    "total_nodes": 734,
+    "ops": {
+      "Mul": 168,
+      "Add": 113,
+      "Reshape": 109,
+      "ConvInteger": 77,
+      "Cast": 77,
+      "DynamicQuantizeLinear": 67,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "MatMul": 16,
+      "Softmax": 8
+    }
+  },
+  "seaformer_tiny_256x192_int8_qdq.onnx": {
+    "total_nodes": 867,
+    "ops": {
+      "DequantizeLinear": 398,
+      "QuantizeLinear": 226,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "MatMul": 16,
+      "Mul": 14,
+      "Softmax": 8,
+      "HardSigmoid": 6,
+      "Concat": 4
+    }
+  },
+  "seaformer_tiny_256x192_int8_qdq_conv.onnx": {
+    "total_nodes": 706,
+    "ops": {
+      "DequantizeLinear": 289,
+      "QuantizeLinear": 135,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "MatMul": 16,
+      "Mul": 14,
+      "Softmax": 8
+    }
+  },
+  "seaformer_tiny_320x256_fp32.onnx": {
+    "total_nodes": 415,
+    "ops": {
+      "Constant": 91,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "Resize": 18,
+      "MatMul": 16,
+      "Mul": 14,
+      "Identity": 12
+    }
+  },
+  "seaformer_tiny_320x256_int8_dyn.onnx": {
+    "total_nodes": 734,
+    "ops": {
+      "Mul": 168,
+      "Add": 113,
+      "Reshape": 109,
+      "ConvInteger": 77,
+      "Cast": 77,
+      "DynamicQuantizeLinear": 67,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "MatMul": 16,
+      "Softmax": 8
+    }
+  },
+  "seaformer_tiny_320x256_int8_qdq.onnx": {
+    "total_nodes": 867,
+    "ops": {
+      "DequantizeLinear": 398,
+      "QuantizeLinear": 226,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "MatMul": 16,
+      "Mul": 14,
+      "Softmax": 8,
+      "HardSigmoid": 6,
+      "Concat": 4
+    }
+  },
+  "seaformer_tiny_320x256_int8_qdq_conv.onnx": {
+    "total_nodes": 706,
+    "ops": {
+      "DequantizeLinear": 289,
+      "QuantizeLinear": 135,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "MatMul": 16,
+      "Mul": 14,
+      "Softmax": 8
+    }
+  },
+  "seaformer_tiny_384x288_fp32.onnx": {
+    "total_nodes": 415,
+    "ops": {
+      "Constant": 91,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "Resize": 18,
+      "MatMul": 16,
+      "Mul": 14,
+      "Identity": 12
+    }
+  },
+  "seaformer_tiny_384x288_int8_dyn.onnx": {
+    "total_nodes": 734,
+    "ops": {
+      "Mul": 168,
+      "Add": 113,
+      "Reshape": 109,
+      "ConvInteger": 77,
+      "Cast": 77,
+      "DynamicQuantizeLinear": 67,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "MatMul": 16,
+      "Softmax": 8
+    }
+  },
+  "seaformer_tiny_384x288_int8_qdq.onnx": {
+    "total_nodes": 867,
+    "ops": {
+      "DequantizeLinear": 398,
+      "QuantizeLinear": 226,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "MatMul": 16,
+      "Mul": 14,
+      "Softmax": 8,
+      "HardSigmoid": 6,
+      "Concat": 4
+    }
+  },
+  "seaformer_tiny_384x288_int8_qdq_conv.onnx": {
+    "total_nodes": 706,
+    "ops": {
+      "DequantizeLinear": 289,
+      "QuantizeLinear": 135,
+      "Conv": 77,
+      "Add": 36,
+      "Reshape": 32,
+      "ReduceMean": 24,
+      "Transpose": 24,
+      "Clip": 20,
+      "Relu": 19,
+      "MatMul": 16,
+      "Mul": 14,
+      "Softmax": 8
+    }
+  },
+  "segformer-b0-ade20k-fp32.onnx": {
+    "total_nodes": 1508,
+    "ops": {
+      "Constant": 356,
+      "Unsqueeze": 164,
+      "Add": 136,
+      "Shape": 130,
+      "Gather": 110,
+      "Concat": 85,
+      "Reshape": 76,
+      "Transpose": 76,
+      "MatMul": 68,
+      "ReduceMean": 60,
+      "Div": 46,
+      "Mul": 46
+    }
+  },
+  "segformer-b0-ade20k-int8.onnx": {
+    "total_nodes": 1832,
+    "ops": {
+      "Constant": 356,
+      "Mul": 190,
+      "Unsqueeze": 164,
+      "Add": 156,
+      "Shape": 130,
+      "Gather": 110,
+      "Reshape": 96,
+      "Concat": 85,
+      "Cast": 76,
+      "Transpose": 76,
+      "DynamicQuantizeLinear": 62,
+      "ReduceMean": 60
+    }
+  },
+  "segformer-b1-ade20k-int8.onnx": {
+    "total_nodes": 1832,
+    "ops": {
+      "Constant": 356,
+      "Mul": 190,
+      "Unsqueeze": 164,
+      "Add": 156,
+      "Shape": 130,
+      "Gather": 110,
+      "Reshape": 96,
+      "Concat": 85,
+      "Cast": 76,
+      "Transpose": 76,
+      "DynamicQuantizeLinear": 62,
+      "ReduceMean": 60
+    }
+  },
+  "segformer_b0_256x192_int8_qdq.onnx": {
+    "total_nodes": 2070,
+    "ops": {
+      "DequantizeLinear": 719,
+      "QuantizeLinear": 512,
+      "Add": 136,
+      "Transpose": 79,
+      "Reshape": 76,
+      "MatMul": 68,
+      "ReduceMean": 60,
+      "Concat": 50,
+      "Gather": 47,
+      "Unsqueeze": 46,
+      "Div": 46,
+      "Mul": 46
+    }
+  },
+  "segformer_b0_k3_fp32.onnx": {
+    "total_nodes": 1508,
+    "ops": {
+      "Constant": 356,
+      "Unsqueeze": 164,
+      "Add": 136,
+      "Shape": 130,
+      "Gather": 110,
+      "Concat": 85,
+      "Reshape": 76,
+      "Transpose": 76,
+      "MatMul": 68,
+      "ReduceMean": 60,
+      "Div": 46,
+      "Mul": 46
+    }
+  },
+  "segformer_b0_k3_int8_dyn.onnx": {
+    "total_nodes": 1832,
+    "ops": {
+      "Constant": 356,
+      "Mul": 190,
+      "Unsqueeze": 164,
+      "Add": 156,
+      "Shape": 130,
+      "Gather": 110,
+      "Reshape": 96,
+      "Concat": 85,
+      "Cast": 76,
+      "Transpose": 76,
+      "DynamicQuantizeLinear": 62,
+      "ReduceMean": 60
+    }
+  },
+  "segformer_b0_k5_fp32.onnx": {
+    "total_nodes": 1508,
+    "ops": {
+      "Constant": 356,
+      "Unsqueeze": 164,
+      "Add": 136,
+      "Shape": 130,
+      "Gather": 110,
+      "Concat": 85,
+      "Reshape": 76,
+      "Transpose": 76,
+      "MatMul": 68,
+      "ReduceMean": 60,
+      "Div": 46,
+      "Mul": 46
+    }
+  },
+  "segformer_b0_k5_int8_dyn.onnx": {
+    "total_nodes": 1832,
+    "ops": {
+      "Constant": 356,
+      "Mul": 190,
+      "Unsqueeze": 164,
+      "Add": 156,
+      "Shape": 130,
+      "Gather": 110,
+      "Reshape": 96,
+      "Concat": 85,
+      "Cast": 76,
+      "Transpose": 76,
+      "DynamicQuantizeLinear": 62,
+      "ReduceMean": 60
+    }
+  },
+  "segnext_tiny_256x192_fp32.onnx": {
+    "total_nodes": 859,
+    "ops": {
+      "Conv": 179,
+      "Constant": 163,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 47,
+      "Div": 42,
+      "Reshape": 42,
+      "Transpose": 33,
+      "Erf": 27,
+      "Identity": 26,
+      "BatchNormalization": 26,
+      "Shape": 9
+    }
+  },
+  "segnext_tiny_256x192_int8_dyn.onnx": {
+    "total_nodes": 1673,
+    "ops": {
+      "Mul": 473,
+      "Add": 300,
+      "Reshape": 205,
+      "Cast": 181,
+      "ConvInteger": 179,
+      "DynamicQuantizeLinear": 155,
+      "MatMul": 43,
+      "Div": 42,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_256x192_int8_qdq.onnx": {
+    "total_nodes": 2258,
+    "ops": {
+      "DequantizeLinear": 1049,
+      "QuantizeLinear": 591,
+      "Conv": 179,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 45,
+      "Div": 42,
+      "Reshape": 29,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_256x192_int8_qdq_conv.onnx": {
+    "total_nodes": 1511,
+    "ops": {
+      "DequantizeLinear": 622,
+      "QuantizeLinear": 267,
+      "Conv": 179,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 45,
+      "Div": 42,
+      "Reshape": 29,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_320x256_fp32.onnx": {
+    "total_nodes": 859,
+    "ops": {
+      "Conv": 179,
+      "Constant": 163,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 47,
+      "Div": 42,
+      "Reshape": 42,
+      "Transpose": 33,
+      "Erf": 27,
+      "Identity": 26,
+      "BatchNormalization": 26,
+      "Shape": 9
+    }
+  },
+  "segnext_tiny_320x256_int8_dyn.onnx": {
+    "total_nodes": 1673,
+    "ops": {
+      "Mul": 473,
+      "Add": 300,
+      "Reshape": 205,
+      "Cast": 181,
+      "ConvInteger": 179,
+      "DynamicQuantizeLinear": 155,
+      "MatMul": 43,
+      "Div": 42,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_320x256_int8_qdq.onnx": {
+    "total_nodes": 2258,
+    "ops": {
+      "DequantizeLinear": 1049,
+      "QuantizeLinear": 591,
+      "Conv": 179,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 45,
+      "Div": 42,
+      "Reshape": 29,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_320x256_int8_qdq_conv.onnx": {
+    "total_nodes": 1511,
+    "ops": {
+      "DequantizeLinear": 622,
+      "QuantizeLinear": 267,
+      "Conv": 179,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 45,
+      "Div": 42,
+      "Reshape": 29,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_384x288_fp32.onnx": {
+    "total_nodes": 859,
+    "ops": {
+      "Conv": 179,
+      "Constant": 163,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 47,
+      "Div": 42,
+      "Reshape": 42,
+      "Transpose": 33,
+      "Erf": 27,
+      "Identity": 26,
+      "BatchNormalization": 26,
+      "Shape": 9
+    }
+  },
+  "segnext_tiny_384x288_int8_dyn.onnx": {
+    "total_nodes": 1673,
+    "ops": {
+      "Mul": 473,
+      "Add": 300,
+      "Reshape": 205,
+      "Cast": 181,
+      "ConvInteger": 179,
+      "DynamicQuantizeLinear": 155,
+      "MatMul": 43,
+      "Div": 42,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_384x288_int8_qdq.onnx": {
+    "total_nodes": 2258,
+    "ops": {
+      "DequantizeLinear": 1049,
+      "QuantizeLinear": 591,
+      "Conv": 179,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 45,
+      "Div": 42,
+      "Reshape": 29,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "segnext_tiny_384x288_int8_qdq_conv.onnx": {
+    "total_nodes": 1511,
+    "ops": {
+      "DequantizeLinear": 622,
+      "QuantizeLinear": 267,
+      "Conv": 179,
+      "Add": 124,
+      "Mul": 111,
+      "MatMul": 45,
+      "Div": 42,
+      "Reshape": 29,
+      "Erf": 27,
+      "BatchNormalization": 26,
+      "Transpose": 24,
+      "LayerNormalization": 4
+    }
+  },
+  "topformer_small_256x192_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_256x192_int8_dyn.onnx": {
+    "total_nodes": 584,
+    "ops": {
+      "Mul": 141,
+      "Add": 91,
+      "Reshape": 85,
+      "ConvInteger": 69,
+      "Cast": 69,
+      "DynamicQuantizeLinear": 56,
+      "Relu": 21,
+      "Transpose": 12,
+      "Clip": 11,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4
+    }
+  },
+  "topformer_small_256x192_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  },
+  "topformer_small_256x192_k3_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_256x192_k3_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  },
+  "topformer_small_256x192_k5_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_256x192_k5_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  },
+  "topformer_small_320x256_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_320x256_int8_dyn.onnx": {
+    "total_nodes": 584,
+    "ops": {
+      "Mul": 141,
+      "Add": 91,
+      "Reshape": 85,
+      "ConvInteger": 69,
+      "Cast": 69,
+      "DynamicQuantizeLinear": 56,
+      "Relu": 21,
+      "Transpose": 12,
+      "Clip": 11,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4
+    }
+  },
+  "topformer_small_320x256_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  },
+  "topformer_small_320x256_int8_qdq_conv.onnx": {
+    "total_nodes": 555,
+    "ops": {
+      "DequantizeLinear": 255,
+      "QuantizeLinear": 117,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Clip": 11,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4
+    }
+  },
+  "topformer_small_320x256_k3_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_320x256_k3_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  },
+  "topformer_small_320x256_k5_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_320x256_k5_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  },
+  "topformer_small_384x288_fp32.onnx": {
+    "total_nodes": 300,
+    "ops": {
+      "Constant": 81,
+      "Conv": 69,
+      "Add": 22,
+      "Relu": 21,
+      "Reshape": 16,
+      "Transpose": 12,
+      "Concat": 11,
+      "Clip": 11,
+      "Shape": 10,
+      "MatMul": 8,
+      "Slice": 8,
+      "Resize": 8
+    }
+  },
+  "topformer_small_384x288_int8_dyn.onnx": {
+    "total_nodes": 584,
+    "ops": {
+      "Mul": 141,
+      "Add": 91,
+      "Reshape": 85,
+      "ConvInteger": 69,
+      "Cast": 69,
+      "DynamicQuantizeLinear": 56,
+      "Relu": 21,
+      "Transpose": 12,
+      "Clip": 11,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4
+    }
+  },
+  "topformer_small_384x288_int8_qdq.onnx": {
+    "total_nodes": 594,
+    "ops": {
+      "DequantizeLinear": 291,
+      "QuantizeLinear": 152,
+      "Conv": 69,
+      "Add": 22,
+      "Reshape": 16,
+      "Transpose": 12,
+      "MatMul": 8,
+      "Resize": 8,
+      "AveragePool": 4,
+      "Softmax": 4,
+      "Div": 3,
+      "Mul": 3
+    }
+  }
+}
