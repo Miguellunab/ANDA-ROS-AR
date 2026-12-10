@@ -57,6 +57,22 @@ Ejecuta los tres perfiles sobre secuencias públicas sin acceder a una cámara.
 [Guía de Dataset Lab](docs/DATASET_LAB.md) ·
 [Resultados reproducibles](research/dataset_lab/RESULTS.md).
 
+## ANDA Optimization Lab · Ajuste y evaluación automatizados
+
+Reproduce recorridos reales y vídeos de celular, compara configuraciones sobre
+los mismos fotogramas y exporta métricas y evidencia visual. Incluye recorridos
+reservados, escenas negativas y controles con referencias externas.
+
+```bash
+./scripts/optimization-lab build
+./scripts/anda download-model
+./scripts/optimization-lab prepare
+./scripts/optimization-lab run ajuste --split tune --configs baseline short-lines
+```
+
+[Guía de Optimization Lab](docs/OPTIMIZATION_LAB.md) ·
+[Resultados de la campaña V0.2.2](research/optimization_lab/RESULTS.md).
+
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 
 Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.

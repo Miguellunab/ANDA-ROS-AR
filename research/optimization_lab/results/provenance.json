@@ -1,0 +1,1243 @@
+{
+  "v022-tune": {
+    "request": {
+      "commit": "c378908d882efb1a52eea294b2bf8ff02a51b60a",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": false,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "tune",
+      "cases": null,
+      "configs": [
+        "baseline",
+        "confidence-065",
+        "tracker-strict",
+        "mask-fast-expiry",
+        "short-lines",
+        "fixed-lines",
+        "low-update"
+      ],
+      "controls": [
+        "normal"
+      ],
+      "repeat": 1,
+      "media": true,
+      "cpus": null,
+      "requested_load": "shared",
+      "tuning_run": null,
+      "reference": false,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "confidence-065": {
+          "config": "b12147e4bfb650abdddfa8269517f9a5a39071ead66d80efbdb29aa5494381b7",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "tracker-strict": {
+          "config": "bf8a2bb6880bf9ce02035f735d32c043e4dc7fb95411f7964f2bbf4512bc9c7e",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "mask-fast-expiry": {
+          "config": "2c54d31dc10e2bc7ff1b0d4667f828c70987dea1d53c98cdcf21c6d93844877e",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "short-lines": {
+          "config": "96eef07c3ef66875637f0ec363589269267f95efcc2dd005678d492b8914c35d",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "fixed-lines": {
+          "config": "59e313540300350f2171dcd03e8ef6321fd32fec1e1f7eeb856f999496beff19",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "low-update": {
+          "config": "1e9d433729f128147a0c10ece1c81519ffb0da61ae8542f61b9794fb13c4613c",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 151,
+      "peak_external_cores": 3.185,
+      "peak_cpu_pressure_pct": 33.25,
+      "median_host_busy_pct": 70.6
+    },
+    "cases": {
+      "citec-lobby": {
+        "split": "tune",
+        "group": "citec-bielefeld",
+        "tags": [
+          "primera persona",
+          "pasillo",
+          "giro",
+          "personas",
+          "muebles",
+          "contraluz"
+        ],
+        "credit": "Rüdiger Müller (Rm1911)",
+        "page": "https://commons.wikimedia.org/wiki/File:Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+        "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "id": "citec-lobby",
+        "start_s": 66,
+        "seconds": 17,
+        "fps": 10,
+        "source": "Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+        "source_sha256": "d055c0bea545490830903373f78ad866042dcb05dab58055bbae00e4d2c82cce",
+        "input_sha256": "0cbcff7f40b2b42af1f4fdd0d5c5d2530a018d1380bf305d898ae063cce62f63",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 640,
+          "height": 512,
+          "k": [
+            640.0,
+            0.0,
+            319.5,
+            0.0,
+            640.0,
+            255.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 16900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 171,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 170,
+            "info": 170,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "da30b0e52ad540bfd41a02c8637e265c1b67b83d6a30db5f8caff6d624c96651"
+        ],
+        "annotations_sha256": "3ca978afcf16ea13f9b9a3bdb7b16d84628c5aac08c19feaf41589f2fcfa4128"
+      },
+      "riverside-path": {
+        "split": "tune",
+        "group": "japan-riverside",
+        "tags": [
+          "primera persona",
+          "exterior",
+          "calzada estrecha",
+          "cono"
+        ],
+        "credit": "Shironsilentpond",
+        "page": "https://commons.wikimedia.org/wiki/File:Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "id": "riverside-path",
+        "start_s": 5,
+        "seconds": 12,
+        "fps": 10,
+        "source": "Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "source_sha256": "9fa5466ab57a5ef4868f3ac70b3bd2a3d03d1db2ce03bdf0eff15b1c8a0d6d5d",
+        "input_sha256": "b2aebe5240382359df0a1c992b4f6f83a92f05b2e884f8e1425cc8dea1cdf3be",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 360,
+          "height": 640,
+          "k": [
+            640.0,
+            0.0,
+            179.5,
+            0.0,
+            640.0,
+            319.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 11900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 121,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 120,
+            "info": 120,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "cfe2d62cba8c3985c5f9145b75bac501425e1d495223008c8b24dd7c4aab4711"
+        ],
+        "annotations_sha256": "cb23f0eacabde9d87d396c256db74db7e46aba602ce3792860d80c01e9446822"
+      }
+    }
+  },
+  "v022-cpu-tune": {
+    "request": {
+      "commit": "768defe62376fb6d288f0aa5208f0ebea8c2bf2f",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": false,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "tune",
+      "cases": null,
+      "configs": [
+        "baseline",
+        "opencv-2"
+      ],
+      "controls": [
+        "normal"
+      ],
+      "repeat": 1,
+      "media": true,
+      "cpus": null,
+      "requested_load": "shared",
+      "tuning_run": null,
+      "reference": false,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "opencv-2": {
+          "config": "1c3c9eef5b82aa841e7a876bff389cf42f7dfd54fd45cb4f90ba2728d40d1bde",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 43,
+      "peak_external_cores": 3.533,
+      "peak_cpu_pressure_pct": 25.67,
+      "median_host_busy_pct": 59.27
+    },
+    "cases": {
+      "citec-lobby": {
+        "split": "tune",
+        "group": "citec-bielefeld",
+        "tags": [
+          "primera persona",
+          "pasillo",
+          "giro",
+          "personas",
+          "muebles",
+          "contraluz"
+        ],
+        "credit": "Rüdiger Müller (Rm1911)",
+        "page": "https://commons.wikimedia.org/wiki/File:Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+        "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "id": "citec-lobby",
+        "start_s": 66,
+        "seconds": 17,
+        "fps": 10,
+        "source": "Eyetracker_Walk_through_CITEC_Bielefeld.ogv",
+        "source_sha256": "d055c0bea545490830903373f78ad866042dcb05dab58055bbae00e4d2c82cce",
+        "input_sha256": "0cbcff7f40b2b42af1f4fdd0d5c5d2530a018d1380bf305d898ae063cce62f63",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 640,
+          "height": 512,
+          "k": [
+            640.0,
+            0.0,
+            319.5,
+            0.0,
+            640.0,
+            255.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 16900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 171,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 170,
+            "info": 170,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "da30b0e52ad540bfd41a02c8637e265c1b67b83d6a30db5f8caff6d624c96651"
+        ],
+        "annotations_sha256": "3ca978afcf16ea13f9b9a3bdb7b16d84628c5aac08c19feaf41589f2fcfa4128"
+      },
+      "riverside-path": {
+        "split": "tune",
+        "group": "japan-riverside",
+        "tags": [
+          "primera persona",
+          "exterior",
+          "calzada estrecha",
+          "cono"
+        ],
+        "credit": "Shironsilentpond",
+        "page": "https://commons.wikimedia.org/wiki/File:Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "id": "riverside-path",
+        "start_s": 5,
+        "seconds": 12,
+        "fps": 10,
+        "source": "Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "source_sha256": "9fa5466ab57a5ef4868f3ac70b3bd2a3d03d1db2ce03bdf0eff15b1c8a0d6d5d",
+        "input_sha256": "b2aebe5240382359df0a1c992b4f6f83a92f05b2e884f8e1425cc8dea1cdf3be",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 360,
+          "height": 640,
+          "k": [
+            640.0,
+            0.0,
+            179.5,
+            0.0,
+            640.0,
+            319.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 11900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 121,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 120,
+            "info": 120,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "cfe2d62cba8c3985c5f9145b75bac501425e1d495223008c8b24dd7c4aab4711"
+        ],
+        "annotations_sha256": "cb23f0eacabde9d87d396c256db74db7e46aba602ce3792860d80c01e9446822"
+      }
+    }
+  },
+  "v022-holdout": {
+    "request": {
+      "commit": "768defe62376fb6d288f0aa5208f0ebea8c2bf2f",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": false,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "holdout",
+      "cases": null,
+      "configs": [
+        "baseline",
+        "opencv-2"
+      ],
+      "controls": [
+        "normal"
+      ],
+      "repeat": 1,
+      "media": true,
+      "cpus": null,
+      "requested_load": "shared",
+      "tuning_run": "v022-cpu-tune",
+      "reference": false,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "opencv-2": {
+          "config": "1c3c9eef5b82aa841e7a876bff389cf42f7dfd54fd45cb4f90ba2728d40d1bde",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 40,
+      "peak_external_cores": 3.453,
+      "peak_cpu_pressure_pct": 19.47,
+      "median_host_busy_pct": 58.66
+    },
+    "cases": {
+      "metro-light": {
+        "split": "holdout",
+        "group": "moscow-krasnoselskaya",
+        "tags": [
+          "primera persona",
+          "pasillo",
+          "escaleras",
+          "personas",
+          "interior-exterior",
+          "timewarp"
+        ],
+        "credit": "Svetlov Artem",
+        "page": "https://commons.wikimedia.org/wiki/File:Moscow_metro_Krasnoselskaya_vestibule_corridor_2023-03.webm",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "id": "metro-light",
+        "start_s": 11,
+        "seconds": 13,
+        "fps": 10,
+        "source": "Moscow_metro_Krasnoselskaya_vestibule_corridor_2023-03.webm",
+        "source_sha256": "5e374de7d2db4c69682e6a25df38d78cf61bd2c6f25d3592d9aebfff123314cb",
+        "input_sha256": "a86f4d5f165d66253da2dc5c99a1eae055f2977e199121c2dde5aa663550608a",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 360,
+          "height": 640,
+          "k": [
+            640.0,
+            0.0,
+            179.5,
+            0.0,
+            640.0,
+            319.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 12900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 131,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 130,
+            "info": 130,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "d26b12d24671b0735b46d9e6e2c63fee821ea1a02ac298e8484125adc47718c0"
+        ],
+        "annotations_sha256": "9a4ee89a3e6eb346bedb019c69004cb3d29569acc2bf3e4adf59744514a1d2d3"
+      },
+      "zurich-alley": {
+        "split": "holdout",
+        "group": "zurich-spiegelgasse",
+        "tags": [
+          "primera persona",
+          "calle",
+          "adoquines",
+          "giro",
+          "peatones",
+          "vehículo"
+        ],
+        "credit": "Albinfo",
+        "page": "https://commons.wikimedia.org/wiki/File:Spiegelgasse.ogv",
+        "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "id": "zurich-alley",
+        "start_s": 30,
+        "seconds": 14,
+        "fps": 10,
+        "source": "Spiegelgasse.ogv",
+        "source_sha256": "db2d5ac45b7ecadb99dd3e84366817dca7c56ee30968b31aece7d8c3740d04d0",
+        "input_sha256": "008d4b251743c113d1ffbb439f7fb241082a3a84977ca6815467daf6bec4b769",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 640,
+          "height": 360,
+          "k": [
+            640.0,
+            0.0,
+            319.5,
+            0.0,
+            640.0,
+            179.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 13900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 141,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 140,
+            "info": 140,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "51daad4e719b41d99ab6351f7ad4240c03b426d5d795e578576744d586fa51e3"
+        ],
+        "annotations_sha256": "730d55b014bd2d0dd97ffee1735799f66d0c22c6b7ebb74877fcaf5c47180491"
+      }
+    }
+  },
+  "v022-negative": {
+    "request": {
+      "commit": "111673dbc3e8ea200e4b03b1623f03e63a84a5c0",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": false,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "negative",
+      "cases": null,
+      "configs": [
+        "baseline",
+        "opencv-2"
+      ],
+      "controls": [
+        "normal"
+      ],
+      "repeat": 1,
+      "media": true,
+      "cpus": null,
+      "requested_load": "shared",
+      "tuning_run": null,
+      "reference": false,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "opencv-2": {
+          "config": "1c3c9eef5b82aa841e7a876bff389cf42f7dfd54fd45cb4f90ba2728d40d1bde",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 32,
+      "peak_external_cores": 2.234,
+      "peak_cpu_pressure_pct": 12.4,
+      "median_host_busy_pct": 51.629999999999995
+    },
+    "cases": {
+      "rock-face": {
+        "split": "negative",
+        "group": "corbera-ridge",
+        "tags": [
+          "primera persona",
+          "roca cercana",
+          "sin plano transitable"
+        ],
+        "credit": "Mad Jack",
+        "page": "https://commons.wikimedia.org/wiki/File:Trail_running_in_Spain.webm",
+        "license": "https://creativecommons.org/licenses/by/3.0/",
+        "id": "rock-face",
+        "start_s": 39,
+        "seconds": 12,
+        "fps": 10,
+        "source": "Trail_running_in_Spain.webm",
+        "source_sha256": "47a8e83eb52371b4c5e21e81c9340bdb93efb9fb3db9365d4550cb70da8b5c47",
+        "input_sha256": "e2dfbeb253dc9a542e26993d053a8ed13efa5da47f6971d8a81c436789cc3240",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 640,
+          "height": 360,
+          "k": [
+            640.0,
+            0.0,
+            319.5,
+            0.0,
+            640.0,
+            179.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 11900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 121,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 120,
+            "info": 120,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "53651356450decaa795a797b404d72f2dea59d455c4213cd808c94dea75accf9"
+        ],
+        "annotations_sha256": null
+      },
+      "water-only": {
+        "split": "negative",
+        "group": "white-volta-water",
+        "tags": [
+          "agua",
+          "giro",
+          "sin plano transitable"
+        ],
+        "credit": "Munkaila Sulemana",
+        "page": "https://commons.wikimedia.org/wiki/File:Water_waves.webm",
+        "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "id": "water-only",
+        "start_s": 13,
+        "seconds": 8,
+        "fps": 10,
+        "source": "Water_waves.webm",
+        "source_sha256": "ab510c22d10737ca5a4448e48da094154d2bc3684d2b433b74502fee2ded8fd2",
+        "input_sha256": "5cc720811a0d8a1a9dc6ce1cb16cdb09c2f41f68a8a161e12407cfdd7a8663eb",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 362,
+          "height": 640,
+          "k": [
+            640.0,
+            0.0,
+            180.5,
+            0.0,
+            640.0,
+            319.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 7900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 81,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 80,
+            "info": 80,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "222271557915015b9bee056b5c95e221a90d6fdba0f802e46fc6843f3fe8ca16"
+        ],
+        "annotations_sha256": null
+      }
+    }
+  },
+  "v022-diagnostic": {
+    "request": {
+      "commit": "b893becaf7befafdddcb3ca46225dc5e14816bf1",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": false,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "diagnostic",
+      "cases": [
+        "tum-moving-floor"
+      ],
+      "configs": [
+        "baseline"
+      ],
+      "controls": [
+        "normal",
+        "mask",
+        "pose",
+        "mask-pose"
+      ],
+      "repeat": 1,
+      "media": true,
+      "cpus": null,
+      "requested_load": "shared",
+      "tuning_run": null,
+      "reference": false,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 56,
+      "peak_external_cores": 3.13,
+      "peak_cpu_pressure_pct": 33.25,
+      "median_host_busy_pct": 72.535
+    },
+    "cases": {
+      "tum-moving-floor": {
+        "id": "tum-moving-floor",
+        "split": "diagnostic",
+        "group": "tum-fr1-floor",
+        "tags": [],
+        "fps": 10.0,
+        "source": "rgbd_dataset_freiburg1_floor",
+        "credit": "TUM RGB-D CC BY 4.0",
+        "bag_manifest": {
+          "version": 1,
+          "source": "rgbd_dataset_freiburg1_floor",
+          "format": "tum",
+          "calibration": "known",
+          "width": 640,
+          "height": 480,
+          "k": [
+            517.3,
+            0.0,
+            318.6,
+            0.0,
+            516.5,
+            255.3,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.2624,
+            -0.9531,
+            -0.0054,
+            0.0026,
+            1.1633
+          ],
+          "first_source_ns": 1305033527670034000,
+          "last_source_ns": 1305033541572082000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": 14.0,
+          "max_frames": 600,
+          "sampling_fps": 10.0,
+          "source_fps_override": null,
+          "counts": {
+            "image": 140,
+            "info": 140,
+            "depth": 140,
+            "pose": 1410,
+            "imu": 7040
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": 5000.0,
+          "depth_matches": 140,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": {
+          "plane": [
+            -0.0122197074938715,
+            0.003897606190931671,
+            0.9999177403240452,
+            -0.018925130551737
+          ],
+          "samples": 5271,
+          "inliers": 5271,
+          "inlier_rmse_m": 0.003652672964128781,
+          "roi_bag_time_xyxy": [
+            [
+              0.0,
+              120.0,
+              241.0,
+              355.0,
+              435.0
+            ],
+            [
+              8.0,
+              95.0,
+              315.0,
+              365.0,
+              454.0
+            ]
+          ],
+          "camera_height_m_at_rois": [
+            0.6192,
+            0.6275
+          ]
+        },
+        "bag_sha256": [
+          "9f54da528be646664d70c952a7263218b20f0f44ccdc77383b60b9ec997e2249"
+        ],
+        "annotations_sha256": null
+      }
+    }
+  },
+  "v022-original": {
+    "request": {
+      "commit": "768defe62376fb6d288f0aa5208f0ebea8c2bf2f",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": false,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "tune",
+      "cases": [
+        "riverside-path"
+      ],
+      "configs": [
+        "baseline"
+      ],
+      "controls": [
+        "normal"
+      ],
+      "repeat": 1,
+      "media": false,
+      "cpus": null,
+      "requested_load": "shared",
+      "tuning_run": null,
+      "reference": true,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 11,
+      "peak_external_cores": 3.317,
+      "peak_cpu_pressure_pct": 11.36,
+      "median_host_busy_pct": 60.2
+    },
+    "cases": {
+      "riverside-path": {
+        "split": "tune",
+        "group": "japan-riverside",
+        "tags": [
+          "primera persona",
+          "exterior",
+          "calzada estrecha",
+          "cono"
+        ],
+        "credit": "Shironsilentpond",
+        "page": "https://commons.wikimedia.org/wiki/File:Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "id": "riverside-path",
+        "start_s": 5,
+        "seconds": 12,
+        "fps": 10,
+        "source": "Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "source_sha256": "9fa5466ab57a5ef4868f3ac70b3bd2a3d03d1db2ce03bdf0eff15b1c8a0d6d5d",
+        "input_sha256": "b2aebe5240382359df0a1c992b4f6f83a92f05b2e884f8e1425cc8dea1cdf3be",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 360,
+          "height": 640,
+          "k": [
+            640.0,
+            0.0,
+            179.5,
+            0.0,
+            640.0,
+            319.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 11900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 121,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 120,
+            "info": 120,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "cfe2d62cba8c3985c5f9145b75bac501425e1d495223008c8b24dd7c4aab4711"
+        ],
+        "annotations_sha256": "cb23f0eacabde9d87d396c256db74db7e46aba602ce3792860d80c01e9446822"
+      }
+    }
+  },
+  "v022-affinity-repeat": {
+    "request": {
+      "commit": "e5c5a721c91e6eaaaf950dd28c406c242164790a",
+      "base": "3ef3cb1118df3519f0998a191816dd74d06483b8",
+      "dirty": true,
+      "image_id": "ebe6676f774fe445ffb6b5df8b7c040d0f858ed02240fd633f18f8a0830480e9",
+      "split": "tune",
+      "cases": [
+        "riverside-path"
+      ],
+      "configs": [
+        "baseline",
+        "opencv-2"
+      ],
+      "controls": [
+        "normal"
+      ],
+      "repeat": 3,
+      "media": false,
+      "cpus": "0,2,4,6",
+      "requested_load": "isolated",
+      "tuning_run": null,
+      "reference": false,
+      "provenance": {
+        "baseline": {
+          "config": "baf8a8c1044c384c17e9eb6a22a681d6536208d7f81e0f71b249fce88046760b",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        },
+        "opencv-2": {
+          "config": "1c3c9eef5b82aa841e7a876bff389cf42f7dfd54fd45cb4f90ba2728d40d1bde",
+          "artifacts": {
+            "models/segformer-b0-ade20k-int8.onnx": "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+          }
+        }
+      },
+      "domain": 91,
+      "scope": [
+        0,
+        2,
+        4,
+        6
+      ]
+    },
+    "observed_load": {
+      "condition": "concurrent_observed",
+      "samples": 49,
+      "peak_external_cores": 3.064,
+      "peak_cpu_pressure_pct": 23.87,
+      "median_host_busy_pct": 63.31
+    },
+    "cases": {
+      "riverside-path": {
+        "split": "tune",
+        "group": "japan-riverside",
+        "tags": [
+          "primera persona",
+          "exterior",
+          "calzada estrecha",
+          "cono"
+        ],
+        "credit": "Shironsilentpond",
+        "page": "https://commons.wikimedia.org/wiki/File:Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "id": "riverside-path",
+        "start_s": 5,
+        "seconds": 12,
+        "fps": 10,
+        "source": "Walking_along_a_rural_riverside_path_in_Japan_June2025.webm",
+        "source_sha256": "9fa5466ab57a5ef4868f3ac70b3bd2a3d03d1db2ce03bdf0eff15b1c8a0d6d5d",
+        "input_sha256": "b2aebe5240382359df0a1c992b4f6f83a92f05b2e884f8e1425cc8dea1cdf3be",
+        "bag_manifest": {
+          "version": 1,
+          "source": "input.mp4",
+          "format": "video",
+          "calibration": "approximate",
+          "width": 360,
+          "height": 640,
+          "k": [
+            640.0,
+            0.0,
+            179.5,
+            0.0,
+            640.0,
+            319.5,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "d": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_source_ns": 0,
+          "last_source_ns": 11900000000,
+          "first_bag_ns": 1000000000,
+          "start_s": 0.0,
+          "seconds": null,
+          "max_frames": 121,
+          "sampling_fps": 10.0,
+          "source_fps_override": 10.0,
+          "video_timestamps_supplied": false,
+          "counts": {
+            "image": 120,
+            "info": 120,
+            "depth": 0,
+            "pose": 0,
+            "imu": 0
+          },
+          "depth_tolerance_ms": 20.0,
+          "depth_scale_units_per_m": null,
+          "depth_matches": 0,
+          "world_frame": "dataset_world",
+          "imu_frame": "dataset_imu"
+        },
+        "plane": null,
+        "bag_sha256": [
+          "cfe2d62cba8c3985c5f9145b75bac501425e1d495223008c8b24dd7c4aab4711"
+        ],
+        "annotations_sha256": "cb23f0eacabde9d87d396c256db74db7e46aba602ce3792860d80c01e9446822"
+      }
+    }
+  }
+}
