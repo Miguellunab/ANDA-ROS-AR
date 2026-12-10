@@ -1,0 +1,703 @@
+#!/bin/bash
+set -euo pipefail
+
+resolve_script_path() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    dir="$(cd "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  printf '%s\n' "$src"
+}
+
+SCRIPT_PATH="$(resolve_script_path)"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Aislamiento: evitar heredar variables de runtime de v0.3.4 o worktrees previos.
+unset ANDA_V034_RUNTIME ANDA_V034_NATIVE_DIR ANDA_V034_WS || true
+
+ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
+export ANDA_EXT_ROOT="${ANDA_EXT_ROOT:-$ANDA_ROOT/anda_env}"
+export ANDA_V035_RUNTIME="${ANDA_V035_RUNTIME:-$ANDA_ROOT/Cache/v035-runtime}"
+export ANDA_V030_NATIVE_DIR="${ANDA_V035_NATIVE_DIR:-$ANDA_V035_RUNTIME/native}"
+export ANDA_V030_WS="${ANDA_V035_WS:-$ANDA_V035_RUNTIME/ros2_ws}"
+export ANDA_V030_PYDEPS="${ANDA_V030_PYDEPS:-$ANDA_EXT_ROOT/v030_pydeps}"
+export ANDA_MODELS_DIR="${ANDA_MODELS_DIR:-$ANDA_EXT_ROOT/models}"
+export ANDA_VITURE_CACHE="${ANDA_VITURE_CACHE:-$ANDA_V035_RUNTIME/viture}"
+export ANDA_RECORDINGS_DIR="${ANDA_RECORDINGS_DIR:-$ANDA_ROOT/ANDA-V035-Recordings}"
+export ROS_LOG_DIR="${ROS_LOG_DIR:-$ANDA_V035_RUNTIME/logs/ros}"
+export TMPDIR="${TMPDIR:-$ANDA_V035_RUNTIME/tmp}"
+export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
+export ANDA_AUDIO_METRONOME_BIN="${ANDA_AUDIO_METRONOME_BIN:-$ANDA_V030_NATIVE_DIR/anda_audio_metronome}"
+
+PID_DIR="$ANDA_V035_RUNTIME/run"
+PID_FILE="$PID_DIR/anda_v035.pids"
+
+PIXI_BIN="$ANDA_EXT_ROOT/pixi/bin/pixi"
+PIXI_WS="$ANDA_EXT_ROOT/ros2_ws"
+PY311="$PIXI_WS/.pixi/envs/default/bin/python3"
+CALIB_YAML="${ANDA_V035_CALIB:-$REPO_DIR/config/v035/viture_v035_profile.yaml}"
+
+mkdir -p \
+  "$ANDA_V030_NATIVE_DIR" \
+  "$ANDA_V030_WS" \
+  "$ANDA_VITURE_CACHE" \
+  "$ANDA_RECORDINGS_DIR" \
+  "$ROS_LOG_DIR" \
+  "$TMPDIR" \
+  "$PID_DIR"
+
+V035_PYPATH="$ANDA_V030_PYDEPS:$REPO_DIR/src/anda_ar_v03:$REPO_DIR/src/anda_ar_v02:$REPO_DIR/src/anda_ar_lines:$REPO_DIR/src/anda_ar_perception"
+
+version_info() {
+  local commit branch dirty
+  commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo desconocido)"
+  branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo desconocida)"
+  dirty="limpio"
+  [[ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null || true)" ]] && dirty="CON CAMBIOS SIN COMMIT"
+  echo "ANDA V0.3.5 Preview (base comun unificada) | rama $branch | commit $commit | arbol $dirty"
+  echo "Runtime:     $ANDA_V035_RUNTIME"
+  echo "Grabaciones: $ANDA_RECORDINGS_DIR"
+  echo "Perfil:      $CALIB_YAML"
+  echo "Atajos:      [E] Rumbo NUEVO/ORIGINAL | [U] Modo adaptativo | [I] Visual | [A] Audio"
+}
+
+usage() {
+  cat << 'EOF'
+Uso: /Volumes/HumanDev/ANDA/anda-v035 [comando] [opciones]
+
+ANDA V0.3.5 Preview (Base comun unificada: V0.3.4 + Recuperacion Carina VIO + Rumbo Robusto):
+  - Nucleo espacial V0.3.3/V0.3.4 (modos progresivos, proximidad OLED, filtro causal 30.3 Hz).
+  - Estimador de rumbo robusto por ciclo de marcha (conmutable en vivo con [E]: NUEVO <-> ORIGINAL).
+  - Recuperacion automatica Carina VIO L1/L2, guardia de divergencia y log nativo --log-file.
+  - Metronomo CoreAudio adaptativo/fijo con muxing MP4 sincronizado y fix de parametros ROS 2.
+
+Comandos:
+  run             Inicia ANDA V0.3.5 Preview en gafas VITURE + visor Mac (comando por defecto)
+  record          Inicia grabando sesion A/V completa en ANDA-V035-Recordings
+  stop            Detiene limpiamente la instancia activa de ANDA V0.3.5 y restaura pantallas
+  build           Compila binarios nativos y ROS 2 en Cache/v035-runtime
+  test            Ejecuta pruebas de integracion V0.3.5 + rumbo robusto + V0.3.4..V0.3.0
+  verify          Ejecuta verificacion de precision temporal, sincronia A/V y regresion espacial
+  version         Muestra rama, commit, runtime y perfil activos
+  audio-devices   Lista dispositivos CoreAudio de salida y muestra cual seleccionaria ANDA
+  export-video    Reconstruye en MP4 una sesion grabada (por defecto la mas reciente, o --all)
+  package-zip     Genera /Volumes/HumanDev/ANDA/Releases/ANDA-V035-Preview.zip limpio desde git
+
+Opciones de run / record:
+  --audio                  Inicia con metronomo auditivo encendido
+  --no-audio               Inicia con metronomo auditivo apagado (activar luego con [A])
+  --no-visual              Inicia sin referencias visuales en gafas (activar luego con [I])
+  --bpm N                  BPM inicial (ej. 80, 100, 120; por defecto perfil YAML=80)
+  --estimator EST          Estimador de rumbo inicial: nuevo (ciclo de marcha) | original (ventana 0.45 s); [E] alterna en vivo
+  --cue-mode MODO          Modo de metronomo: fixed | auto_fixed | adaptive (defecto YAML)
+  --nudge-pct PCT          Adelanto sobre cadencia en % (0..10, defecto YAML=5.0)
+  --max-gain-pct PCT       Tope maximo sobre cadencia basal en % (0..10, defecto YAML=10.0)
+  --volume V               Volumen inicial 0.0..1.0 (por defecto perfil YAML=0.70)
+  --audio-device DEV       Politica o dispositivo CoreAudio (auto|default|null|nombre_o_uid)
+  --hybrid                 Inicia en modo Hibrido progresivo (por defecto en YAML)
+  --stable                 Inicia en modo Estable progresivo
+  --locked                 Inicia con rumbo bloqueado
+  --proximity              Activa regla de proximidad OLED
+  --no-proximity           Desactiva regla de proximidad OLED
+  --adaptive-motion-filter Usa filtro causal adaptado (~30.3 Hz)
+  --legacy-motion-filter   Usa filtro causal legado fs=60 Hz
+  --always-show            Desactiva compuerta de mirada abajo
+  --grid                   Muestra rejilla en el visor Mac
+  --profile YAML           Usa un archivo de perfil YAML alternativo
+  --spacing M              Separacion inicial en metros
+  --eye-height M           Compensacion perceptual en metros
+  --record [dir]           Graba poses, eventos, audio_events, WAV, log nativo y MP4 sincronizado
+  --no-auto-export         No exporta automaticamente a MP4 al cerrar una grabacion
+  --no-viewer              Ejecuta sin ventana OpenCV en el Mac
+  --windowed               Ventana de prueba en lugar de pantalla completa en gafas
+  --allow-builtin          Permite abrir ventana nativa en Mac si no hay gafas conectadas
+  --brightness N           Nivel de brillo OLED (1 = ECO por defecto)
+EOF
+}
+
+collect_descendants() {
+  local parent="$1"
+  local child
+  for child in $(pgrep -P "$parent" 2>/dev/null || true); do
+    collect_descendants "$child"
+    printf '%s\n' "$child"
+  done
+}
+
+stop_pid_tree() {
+  local pid="$1"
+  local sig="$2"
+  if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  local desc
+  desc="$(collect_descendants "$pid" || true)"
+  if [[ -n "$desc" ]]; then
+    local cpid
+    for cpid in $desc; do
+      kill "-$sig" "$cpid" 2>/dev/null || true
+    done
+  fi
+  kill "-$sig" "$pid" 2>/dev/null || true
+}
+
+stop_recorded_pids() {
+  if [[ ! -f "$PID_FILE" ]]; then
+    return 0
+  fi
+  local pids=()
+  local p
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && pids+=("$p")
+  done < "$PID_FILE"
+
+  for p in "${pids[@]+"${pids[@]}"}"; do
+    stop_pid_tree "$p" "INT"
+  done
+  sleep 0.4
+  for p in "${pids[@]+"${pids[@]}"}"; do
+    stop_pid_tree "$p" "TERM"
+  done
+  sleep 0.3
+  for p in "${pids[@]+"${pids[@]}"}"; do
+    if kill -0 "$p" 2>/dev/null; then
+      stop_pid_tree "$p" "KILL"
+    fi
+  done
+  rm -f "$PID_FILE"
+}
+
+write_pid_file() {
+  : > "$PID_FILE"
+  local p
+  for p in "$@"; do
+    [[ -n "$p" ]] && printf '%s\n' "$p" >> "$PID_FILE"
+  done
+}
+
+cmd_build() {
+  ANDA_V030_NATIVE_DIR="$ANDA_V030_NATIVE_DIR" "$REPO_DIR/native/anda_mac_ar/build_native_v030.sh"
+  mkdir -p "$ANDA_V030_WS/src"
+  local pkg
+  for pkg in anda_ar_perception anda_ar_lines anda_ar_v02 anda_ar_v03; do
+    ln -sfn "$REPO_DIR/src/$pkg" "$ANDA_V030_WS/src/$pkg"
+  done
+  (
+    cd "$PIXI_WS"
+    "$PIXI_BIN" run --frozen bash -c "set -e && cd '$ANDA_V030_WS' && colcon build --symlink-install --packages-select anda_ar_perception anda_ar_lines anda_ar_v02 anda_ar_v03"
+  )
+}
+
+ensure_built() {
+  if [[ ! -x "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" || ! -x "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" || ! -x "$ANDA_V030_NATIVE_DIR/anda_audio_metronome" || ! -d "$ANDA_V030_WS/install/anda_ar_v03" ]]; then
+    cmd_build
+  fi
+}
+
+cmd_stop() {
+  stop_recorded_pids
+  if [[ -x "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" ]]; then
+    "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" restore >/dev/null 2>&1 || true
+  fi
+  echo "ANDA V0.3.5 detenido y pantalla del Mac restaurada."
+}
+
+cmd_audio_devices() {
+  if [[ ! -x "$ANDA_AUDIO_METRONOME_BIN" ]]; then
+    cmd_build
+  fi
+  PYTHONPATH="$V035_PYPATH:${PYTHONPATH:-}" "$PY311" - "$ANDA_AUDIO_METRONOME_BIN" << 'PY'
+import json, sys
+from anda_ar_v03.audio_metronome import list_coreaudio_devices
+info = list_coreaudio_devices(sys.argv[1])
+print(json.dumps(info, indent=2, ensure_ascii=False))
+PY
+}
+
+read_calib_flags() {
+  "$PY311" - "$CALIB_YAML" << 'PY'
+import sys, yaml
+from pathlib import Path
+p = Path(sys.argv[1])
+d = yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
+disp = d.get("display_optics") or {}
+gait = d.get("gait") or {}
+print(
+    f"--hfov {disp.get('hfov_deg', 44.5)} "
+    f"--cx-offset {disp.get('cx_offset_px', 0.0)} "
+    f"--cy-offset {disp.get('cy_offset_px', 0.0)} "
+    f"--pitch-offset-deg {disp.get('pitch_offset_deg', 0.0)} "
+    f"--yaw-offset-deg {disp.get('yaw_offset_deg', 0.0)} "
+    f"--roll-offset-deg {disp.get('roll_offset_deg', 0.0)} "
+    f"--predict-ms {disp.get('predict_ms', 12.0)} "
+    f"--eye-height {gait.get('eye_height_m', 2.15)}"
+)
+PY
+}
+
+cmd_run_or_record() {
+  local mode="$1"
+  shift
+
+  local viewer=1
+  local auto_calib="true"
+  local heading_mode=""
+  local down_gaze_arg=""
+  local near_prox_arg=""
+  local motion_mode_arg=""
+  local show_grid="false"
+  local step_spacing="-1.0"
+  local record_dir=""
+  local save_debug=""
+  local eye_height="-1.0"
+  local brightness="1"
+  local auto_export=1
+  local rgb_fps="60"
+  local audio_enabled_arg="auto"
+  local visual_enabled_arg="auto"
+  local audio_bpm_arg="-1.0"
+  local audio_volume_arg="-1.0"
+  local audio_device_arg=""
+  local heading_estimator_arg=""
+  local audio_cue_mode_arg=""
+  local audio_nudge_pct_arg="-1.0"
+  local audio_max_gain_pct_arg="-1.0"
+  local ar_extra=()
+
+  if [[ "$mode" == "record" ]]; then
+    record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"
+  fi
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-viewer)
+        viewer=0
+        shift
+        ;;
+      --viewer)
+        viewer=1
+        shift
+        ;;
+      --wait-calib)
+        auto_calib="false"
+        shift
+        ;;
+      --audio)
+        audio_enabled_arg="true"
+        shift
+        ;;
+      --no-audio)
+        audio_enabled_arg="false"
+        shift
+        ;;
+      --visual)
+        visual_enabled_arg="true"
+        shift
+        ;;
+      --no-visual)
+        visual_enabled_arg="false"
+        shift
+        ;;
+      --bpm)
+        audio_bpm_arg="${2:?--bpm requiere BPM}"
+        shift 2
+        ;;
+      --estimator)
+        case "${2:?--estimator requiere nuevo|original}" in
+          nuevo|new|gait_cycle) heading_estimator_arg="gait_cycle" ;;
+          original|legacy|viejo) heading_estimator_arg="legacy" ;;
+          *) echo "ERROR: --estimator debe ser nuevo|original" >&2; exit 2 ;;
+        esac
+        shift 2
+        ;;
+      --cue-mode)
+        audio_cue_mode_arg="${2:?--cue-mode requiere fixed|auto_fixed|adaptive}"
+        shift 2
+        ;;
+      --nudge-pct)
+        audio_nudge_pct_arg="${2:?--nudge-pct requiere porcentaje 0..10}"
+        shift 2
+        ;;
+      --max-gain-pct)
+        audio_max_gain_pct_arg="${2:?--max-gain-pct requiere porcentaje 0..10}"
+        shift 2
+        ;;
+      --volume)
+        audio_volume_arg="${2:?--volume requiere 0.0..1.0}"
+        shift 2
+        ;;
+      --audio-device)
+        audio_device_arg="${2:?--audio-device requiere politica o dispositivo}"
+        shift 2
+        ;;
+      --hybrid)
+        heading_mode="hybrid_preview"
+        shift
+        ;;
+      --stable)
+        heading_mode="move_aligned"
+        shift
+        ;;
+      --locked|--lock-heading)
+        heading_mode="locked"
+        shift
+        ;;
+      --proximity)
+        near_prox_arg="true"
+        shift
+        ;;
+      --no-proximity)
+        near_prox_arg="false"
+        shift
+        ;;
+      --adaptive-motion-filter)
+        motion_mode_arg="adaptive"
+        shift
+        ;;
+      --legacy-motion-filter)
+        motion_mode_arg="legacy_60hz"
+        shift
+        ;;
+      --always-show)
+        down_gaze_arg="false"
+        shift
+        ;;
+      --grid)
+        show_grid="true"
+        shift
+        ;;
+      --profile)
+        CALIB_YAML="${2:?--profile requiere ruta YAML}"
+        shift 2
+        ;;
+      --spacing)
+        step_spacing="${2:?--spacing requiere metros}"
+        shift 2
+        ;;
+      --record)
+        if [[ -n "${2:-}" && "${2:0:1}" != "-" ]]; then
+          record_dir="$2"
+          shift 2
+        else
+          record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"
+          shift
+        fi
+        ;;
+      --out)
+        record_dir="${2:?--out requiere una ruta}"
+        shift 2
+        ;;
+      --no-auto-export)
+        auto_export=0
+        shift
+        ;;
+      --save-debug)
+        save_debug="${2:?--save-debug requiere una ruta}"
+        shift 2
+        ;;
+      --eye-height)
+        eye_height="${2:?--eye-height requiere metros}"
+        ar_extra+=("--eye-height" "$eye_height")
+        shift 2
+        ;;
+      --brightness)
+        brightness="${2:?--brightness requiere valor}"
+        shift 2
+        ;;
+      --rgb-fps)
+        rgb_fps="${2:?falta valor para --rgb-fps}"
+        shift 2
+        ;;
+      --duration|--hz|--pose-hz|--hfov|--predict-ms)
+        ar_extra+=("$1" "${2:?falta valor para $1}")
+        shift 2
+        ;;
+      --hud|--diag-anchor|--windowed|--allow-builtin)
+        ar_extra+=("$1")
+        shift
+        ;;
+      *)
+        echo "Opcion desconocida: $1" >&2
+        return 2
+        ;;
+    esac
+  done
+
+  ensure_built
+  stop_recorded_pids
+
+  {
+    date '+%Y-%m-%dT%H:%M:%S%z'
+    version_info
+    git -C "$REPO_DIR" status --porcelain 2>/dev/null || true
+  } > "$ANDA_V035_RUNTIME/last_launch.txt"
+
+  echo "Configurando pantalla VITURE en modo extendido 1920x1200@60Hz..."
+  "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" extend-60hz >/dev/null || true
+
+  local dev_low
+  dev_low="$(printf '%s' "$audio_device_arg" | tr '[:upper:]' '[:lower:]')"
+  if [[ -z "$dev_low" || "$dev_low" == "auto" || "$dev_low" == *"viture"* || "$dev_low" == *"luma"* ]]; then
+    local vres
+    vres="$("$ANDA_AUDIO_METRONOME_BIN" --set-default-viture 2>/dev/null || true)"
+    if [[ "$vres" == *'"viture_found":true'* ]]; then
+      echo "Audio salida VITURE activado por defecto ($vres)"
+      sleep 0.4
+    fi
+  fi
+
+  local ros_log="$ROS_LOG_DIR/anda_v035_launch.log"
+  local native_log="$ROS_LOG_DIR/anda_ar_native.log"
+  local enable_viewer_str="false"
+  [[ "$viewer" -eq 1 ]] && enable_viewer_str="true"
+
+  local launch_args="eye_height_m:=${eye_height} enable_perception:=false enable_viewer:=${enable_viewer_str} engine_mode:='spatial_dev' auto_calibrate:=${auto_calib} show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} glasses_clean_mode:=true preview_ui:=true ui_mode:='v034' viewer_window_name:='ANDA V0.3.5 Preview' enable_audio_engine:=true audio_bpm:=${audio_bpm_arg} audio_volume:=${audio_volume_arg}"
+  if [[ -n "$CALIB_YAML" ]]; then
+    launch_args="${launch_args} calibration_file:='${CALIB_YAML}'"
+  fi
+  if [[ -n "$ANDA_MODELS_DIR" ]]; then
+    launch_args="${launch_args} models_dir:='${ANDA_MODELS_DIR}'"
+  fi
+  if [[ -n "$audio_enabled_arg" ]]; then
+    launch_args="${launch_args} audio_enabled:='${audio_enabled_arg}'"
+  fi
+  if [[ -n "$visual_enabled_arg" ]]; then
+    launch_args="${launch_args} visual_enabled:='${visual_enabled_arg}'"
+  fi
+  if [[ -n "$audio_device_arg" ]]; then
+    launch_args="${launch_args} audio_device:='${audio_device_arg}'"
+  fi
+  if [[ -n "$heading_estimator_arg" ]]; then
+    launch_args="${launch_args} heading_estimator:='${heading_estimator_arg}'"
+  fi
+  if [[ -n "$audio_cue_mode_arg" ]]; then
+    launch_args="${launch_args} audio_cue_mode:='${audio_cue_mode_arg}'"
+  fi
+  if [[ "$audio_nudge_pct_arg" != "-1.0" ]]; then
+    launch_args="${launch_args} audio_nudge_pct:=${audio_nudge_pct_arg}"
+  fi
+  if [[ "$audio_max_gain_pct_arg" != "-1.0" ]]; then
+    launch_args="${launch_args} audio_max_gain_pct:=${audio_max_gain_pct_arg}"
+  fi
+  if [[ -n "$heading_mode" ]]; then
+    launch_args="${launch_args} heading_mode:='${heading_mode}'"
+  fi
+  if [[ -n "$down_gaze_arg" ]]; then
+    launch_args="${launch_args} down_gaze_enabled:='${down_gaze_arg}'"
+  fi
+  if [[ -n "$near_prox_arg" ]]; then
+    launch_args="${launch_args} near_proximity_enabled:='${near_prox_arg}'"
+  fi
+  if [[ -n "$motion_mode_arg" ]]; then
+    launch_args="${launch_args} motion_filter_rate_mode:='${motion_mode_arg}'"
+  fi
+  if [[ -n "$record_dir" ]]; then
+    mkdir -p "$record_dir"
+    launch_args="${launch_args} record_dir:='${record_dir}'"
+  fi
+  if [[ -n "$save_debug" ]]; then
+    launch_args="${launch_args} save_debug_path:='${save_debug}'"
+  fi
+
+  local session_manifest="$PID_DIR/recorded_sessions_$$.txt"
+  rm -f "$session_manifest"
+
+  echo "Iniciando ROS 2 Jazzy (ANDA V0.3.5 Preview: Carina VIO + Rumbo Robusto + Audio Adaptativo)..."
+  (
+    cd "$PIXI_WS"
+    export PYTHONPATH="$V035_PYPATH:${PYTHONPATH:-}"
+    export ANDA_SESSION_MANIFEST="$session_manifest"
+    export ANDA_AUDIO_METRONOME_BIN="$ANDA_AUDIO_METRONOME_BIN"
+    exec "$PIXI_BIN" run --frozen bash -c "source '$ANDA_V030_WS/install/setup.bash' && ros2 launch anda_ar_v03 anda_v030.launch.py ${launch_args}"
+  ) >"$ros_log" 2>&1 &
+  ROS_BG_PID=$!
+  AR_BG_PID=""
+  write_pid_file "$ROS_BG_PID"
+
+  cleanup() {
+    if [[ -n "${AR_BG_PID:-}" ]] && kill -0 "$AR_BG_PID" 2>/dev/null; then
+      stop_pid_tree "$AR_BG_PID" "TERM"
+      wait "$AR_BG_PID" 2>/dev/null || true
+    fi
+    AR_BG_PID=""
+    if [[ -n "${ROS_BG_PID:-}" ]] && kill -0 "$ROS_BG_PID" 2>/dev/null; then
+      kill -INT "$ROS_BG_PID" 2>/dev/null || true
+      local _w
+      for _w in $(seq 1 40); do
+        kill -0 "$ROS_BG_PID" 2>/dev/null || break
+        sleep 0.2
+      done
+      if kill -0 "$ROS_BG_PID" 2>/dev/null; then
+        stop_pid_tree "$ROS_BG_PID" "TERM"
+      fi
+      wait "$ROS_BG_PID" 2>/dev/null || true
+    fi
+    ROS_BG_PID=""
+    rm -f "$PID_FILE"
+    if [[ -x "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" ]]; then
+      "$ANDA_V030_NATIVE_DIR/anda_display_ctrl" restore >/dev/null 2>&1 || true
+    fi
+  }
+  trap cleanup EXIT INT TERM
+
+  local _i
+  for _i in $(seq 1 60); do
+    if grep -qE "ANDA V0.3.(0|1|2|3|4|5) ready" "$ros_log" 2>/dev/null; then
+      break
+    fi
+    if ! kill -0 "$ROS_BG_PID" 2>/dev/null; then
+      echo "ERROR: v03_node termino prematuramente. Log:" >&2
+      cat "$ros_log" >&2 || true
+      return 1
+    fi
+    sleep 0.4
+  done
+
+  local calib_flags=()
+  local flag_str
+  flag_str="$(read_calib_flags)"
+  if [[ -n "$flag_str" ]]; then
+    read -r -a calib_flags <<< "$flag_str"
+  fi
+
+  echo "Lanzando AndaAR_v030 en gafas VITURE (60 Hz, perfil ECO, solo lineas verdes, rgb_fps=${rgb_fps})..."
+  "$ANDA_V030_NATIVE_DIR/AndaAR_v030.app/Contents/MacOS/AndaAR" \
+    --brightness "$brightness" --rgb-cam --rgb-fps "$rgb_fps" --log-file "$native_log" ${calib_flags[@]+"${calib_flags[@]}"} ${ar_extra[@]+"${ar_extra[@]}"} &
+  AR_BG_PID=$!
+  write_pid_file "$ROS_BG_PID" "$AR_BG_PID"
+
+  local ar_rc=0
+  wait "$AR_BG_PID" || ar_rc=$?
+  AR_BG_PID=""
+  cleanup
+  trap - EXIT INT TERM
+
+  if [[ -n "$record_dir" ]]; then
+    if [[ -f "$native_log" ]]; then
+      cp -f "$native_log" "$record_dir/anda_ar_native.log" 2>/dev/null || true
+    fi
+    echo "Sesion guardada en: $record_dir"
+  fi
+  echo "Log ROS 2: $ros_log"
+  echo "Log Nativo AndaAR: $native_log"
+
+  if [[ "$auto_export" -eq 1 ]]; then
+    local export_targets=()
+    if [[ -f "$session_manifest" ]]; then
+      local sline
+      while IFS= read -r sline; do
+        [[ -z "$sline" ]] && continue
+        local dup=0
+        local ex
+        for ex in "${export_targets[@]+"${export_targets[@]}"}"; do
+          if [[ "$ex" == "$sline" ]]; then
+            dup=1
+            break
+          fi
+        done
+        [[ "$dup" -eq 0 ]] && export_targets+=("$sline")
+      done < "$session_manifest"
+    fi
+    if [[ "${#export_targets[@]}" -eq 0 && -n "$record_dir" && -f "$record_dir/frames.jsonl" && -f "$record_dir/states.jsonl" ]]; then
+      export_targets+=("$record_dir")
+    fi
+    local starget
+    for starget in "${export_targets[@]+"${export_targets[@]}"}"; do
+      if [[ -f "$native_log" && -d "$starget" ]]; then
+        cp -f "$native_log" "$starget/anda_ar_native.log" 2>/dev/null || true
+      fi
+      local live_mp4="$starget/$(basename "$starget").mp4"
+      if [[ -f "$live_mp4" ]]; then
+        echo "Video MP4 grabado en vivo listo: $live_mp4"
+      elif [[ -f "$starget/frames.jsonl" && -f "$starget/states.jsonl" ]]; then
+        echo "Exportando video MP4 post-sesion de $starget..."
+        PYTHONPATH="$V035_PYPATH:${PYTHONPATH:-}" "$PY311" -m anda_ar_v03.export_session_video "$starget" || echo "Aviso: fallo exportacion MP4 para $starget" >&2
+      fi
+    done
+  fi
+  rm -f "$session_manifest"
+  return "$ar_rc"
+}
+
+cmd_package_zip() {
+  local out_zip="${1:-$ANDA_ROOT/Releases/ANDA-V035-Preview.zip}"
+  mkdir -p "$(dirname "$out_zip")"
+  rm -f "$out_zip"
+  git -C "$REPO_DIR" archive --format=zip --prefix=ANDA-V035-Preview/ -o "$out_zip" HEAD
+  echo "ZIP generado: $out_zip"
+  ls -lh "$out_zip"
+}
+
+SUBCMD="${1:-run}"
+case "$SUBCMD" in
+  -h|--help|help)
+    usage
+    ;;
+  version|--version)
+    version_info
+    ;;
+  build)
+    shift
+    cmd_build "$@"
+    ;;
+  run)
+    shift
+    cmd_run_or_record run "$@"
+    ;;
+  stop)
+    shift
+    cmd_stop "$@"
+    ;;
+  record)
+    shift
+    cmd_run_or_record record "$@"
+    ;;
+  audio-devices)
+    shift
+    cmd_audio_devices "$@"
+    ;;
+  verify)
+    shift
+    ensure_built
+    PYTHONPATH="$V035_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m anda_ar_v03.verify_v034_auditory \
+      --out-json "$ANDA_V035_RUNTIME/logs/v035_verify_summary.json" "$@"
+    ;;
+  export-video)
+    shift
+    PYTHONPATH="$V035_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m anda_ar_v03.export_session_video --recordings-root "$ANDA_RECORDINGS_DIR" "$@"
+    ;;
+  test)
+    shift
+    ensure_built
+    PYTHONPATH="$V035_PYPATH:${PYTHONPATH:-}" exec "$PY311" -m pytest -v \
+      -o "cache_dir=$ANDA_V035_RUNTIME/pytest_cache" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v035_integration.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_robust_walking_heading.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v034_auditory.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v034_adaptive_metronome.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v033_live_video.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v033_export_video.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_near_proximity_lab.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v032_preview.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v031_spatial.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_v03_core.py" "$@"
+    ;;
+  package-zip)
+    shift
+    cmd_package_zip "$@"
+    ;;
+  --*)
+    cmd_run_or_record run "$@"
+    ;;
+  *)
+    echo "Subcomando desconocido: $SUBCMD" >&2
+    usage
+    exit 2
+    ;;
+esac
