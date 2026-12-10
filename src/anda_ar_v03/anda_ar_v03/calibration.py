@@ -112,6 +112,35 @@ class GaitCalibration:
     process_height: int = 360
     model_id: str = "auto"
     intra_op_threads: int = 2
+    # Alturas separadas: `eye_height_m` es la altura de RENDER (virtual, comoda visualmente).
+    # La altura FISICA del usuario (estatura / gafas al suelo) es independiente; 0 = desconocida.
+    user_stature_m: float = 0.0
+    physical_eye_height_m: float = 0.0
+    render_height_gain: float = 0.0  # 0 = usar DEFAULT_RENDER_HEIGHT_GAIN
+
+
+# Gafas ~0.97 de la estatura (usuario de 1.70 m -> ~1.65 m) y ganancia de render 2.15/1.65 elegida en pruebas.
+GLASSES_HEIGHT_RATIO = 0.97
+DEFAULT_RENDER_HEIGHT_GAIN = 2.15 / 1.65
+
+
+def physical_eye_height_from_stature(stature_m: float) -> float:
+    return float(GLASSES_HEIGHT_RATIO * stature_m)
+
+
+def resolve_heights(
+    stature_m: float = 0.0,
+    physical_eye_m: float = 0.0,
+    render_height_m: float = 0.0,
+    gain: float = 0.0,
+) -> Tuple[float, float]:
+    """(altura fisica de gafas, altura de render). La de render manda si se da; si no, gain * fisica."""
+    phys = float(physical_eye_m) if physical_eye_m > 0.2 else (physical_eye_height_from_stature(stature_m) if stature_m > 0.5 else 0.0)
+    g = float(gain) if gain > 0.0 else DEFAULT_RENDER_HEIGHT_GAIN
+    render = float(render_height_m) if render_height_m > 0.2 else (g * phys if phys > 0.0 else 0.0)
+    if phys <= 0.0 and render > 0.0:
+        phys = render / g
+    return phys, render
 
 
 @dataclass
@@ -173,6 +202,11 @@ class SpatialDevConfig:
     near_display_margin_frac: float = 0.05
     motion_filter_rate_mode: str = "legacy_60hz"
     motion_filter_fs_hz: float = 30.303
+    # Salud del tracker y recuperacion (ver tracker_health.py)
+    tracker_health_enabled: bool = True
+    health_bridge_max_s: float = 8.0
+    health_post_recover_hold_s: float = 1.5
+    floor_follow_enabled: bool = True
 
 
 @dataclass
@@ -264,6 +298,9 @@ class AndaCalibrationConfig:
                 "process_height": self.gait.process_height,
                 "model_id": self.gait.model_id,
                 "intra_op_threads": self.gait.intra_op_threads,
+                "user_stature_m": self.gait.user_stature_m,
+                "physical_eye_height_m": self.gait.physical_eye_height_m,
+                "render_height_gain": self.gait.render_height_gain,
             },
             "spatial_dev": {
                 "step_spacing_m": self.spatial_dev.step_spacing_m,
@@ -322,6 +359,10 @@ class AndaCalibrationConfig:
                 "near_display_margin_frac": self.spatial_dev.near_display_margin_frac,
                 "motion_filter_rate_mode": self.spatial_dev.motion_filter_rate_mode,
                 "motion_filter_fs_hz": self.spatial_dev.motion_filter_fs_hz,
+                "tracker_health_enabled": self.spatial_dev.tracker_health_enabled,
+                "health_bridge_max_s": self.spatial_dev.health_bridge_max_s,
+                "health_post_recover_hold_s": self.spatial_dev.health_post_recover_hold_s,
+                "floor_follow_enabled": self.spatial_dev.floor_follow_enabled,
             },
             "audio_cueing": {
                 "enabled_on_start": bool(self.audio_cueing.enabled_on_start),
@@ -419,6 +460,9 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         process_height=int(gait_raw.get("process_height", 360)),
         model_id=str(gait_raw.get("model_id", "auto")),
         intra_op_threads=int(gait_raw.get("intra_op_threads", 2)),
+        user_stature_m=float(gait_raw.get("user_stature_m", 0.0)),
+        physical_eye_height_m=float(gait_raw.get("physical_eye_height_m", 0.0)),
+        render_height_gain=float(gait_raw.get("render_height_gain", 0.0)),
     )
 
     sdev_raw = raw.get("spatial_dev") or {}
@@ -479,6 +523,10 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         near_display_margin_frac=float(sdev_raw.get("near_display_margin_frac", 0.05)),
         motion_filter_rate_mode=str(sdev_raw.get("motion_filter_rate_mode", "legacy_60hz")),
         motion_filter_fs_hz=float(sdev_raw.get("motion_filter_fs_hz", 30.303)),
+        tracker_health_enabled=bool(sdev_raw.get("tracker_health_enabled", True)),
+        health_bridge_max_s=float(sdev_raw.get("health_bridge_max_s", 8.0)),
+        health_post_recover_hold_s=float(sdev_raw.get("health_post_recover_hold_s", 1.5)),
+        floor_follow_enabled=bool(sdev_raw.get("floor_follow_enabled", True)),
     )
 
     ac_raw = raw.get("audio_cueing") or {}
