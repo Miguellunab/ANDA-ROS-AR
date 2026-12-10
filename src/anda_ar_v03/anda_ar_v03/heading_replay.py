@@ -93,6 +93,11 @@ def replay_heading(
         if e.get("type") == "HEADING_MODE"
     ]
 
+    est_events = [
+        (int(e["mono_ns"]), str((e.get("payload") or {}).get("estimator")))
+        for e in events
+        if e.get("type") == "HEADING_ESTIMATOR"
+    ]
     core = SpatialFloorCore(calib, auto_calibrate_on_lock=True, heading_mode=heading_mode)
     idx_map = match_states_to_poses(states, poses)
 
@@ -100,6 +105,7 @@ def replay_heading(
     next_pose = 0
     t0_state = float(states[0]["mono_ns"]) * 1e-9 - float(states[0]["t_rel_s"])
     mi = 0
+    ei = 0
     for s, jmax in zip(states, idx_map):
         t_now = float(s["mono_ns"]) * 1e-9
         t_rel = float(s["t_rel_s"])
@@ -109,6 +115,11 @@ def replay_heading(
             if heading_mode is None and mode_events[mi][1] in ("move_aligned", "locked", "hybrid_preview"):
                 core.cfg.heading_mode = mode_events[mi][1]
             mi += 1
+        # Conmutaciones en vivo [E] grabadas en la sesion (solo si no se fuerza un estimador por override)
+        while ei < len(est_events) and est_events[ei][0] <= int(s["mono_ns"]):
+            if "heading_estimator" not in (cfg_overrides or {}) and est_events[ei][1] in ("legacy", "gait_cycle"):
+                core.set_heading_estimator(est_events[ei][1], t_now)
+            ei += 1
         while next_pose <= jmax:
             pkt = poses[next_pose]
             next_pose += 1
