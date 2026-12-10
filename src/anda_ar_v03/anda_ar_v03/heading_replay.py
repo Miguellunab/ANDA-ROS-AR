@@ -32,6 +32,9 @@ class HeadingTrace:
     v_comp: List[float] = field(default_factory=list)
     motion: List[str] = field(default_factory=list)
     pose_ok: List[bool] = field(default_factory=list)
+    health: List[str] = field(default_factory=list)
+    state_code: List[str] = field(default_factory=list)
+    events: List[Tuple[float, str, str]] = field(default_factory=list)
     realign_t: List[float] = field(default_factory=list)
     realign_deg: List[float] = field(default_factory=list)
     realign_kind: List[str] = field(default_factory=list)
@@ -123,7 +126,7 @@ def replay_heading(
         while next_pose <= jmax:
             pkt = poses[next_pose]
             next_pose += 1
-            core.ingest_gl_pose(pkt["pose"], int(pkt["mono_ns"]), int(pkt.get("gen", 1)), int(pkt.get("status", 1)), t_now)
+            core.ingest_gl_pose(pkt["pose"], int(pkt["mono_ns"]), int(pkt.get("gen", 1)), int(pkt.get("status", 1)), t_now, imu_6=pkt.get("imu"))
             agg = pkt.get("imu_agg")
             if agg and len(agg) == 6:
                 core.ingest_imu_agg(agg[:3], float(agg[3]), float(agg[4]), int(agg[5]), t_now)
@@ -138,7 +141,10 @@ def replay_heading(
         trace.v_comp.append(float(st.v_comp_mps))
         trace.motion.append(str(st.motion_state))
         trace.pose_ok.append(int(st.pose_status) == 0)
+        trace.health.append(str(st.tracker_health))
+        trace.state_code.append(str(st.state_code))
         for ev in core.drain_logged_events():
+            trace.events.append((t_rel, ev.kind, ev.detail))
             if ev.kind in ("TRACK_REALIGNED_TO_MOVE", "TRACK_ANTICIPATED_GAZE"):
                 trace.realign_t.append(t_rel)
                 try:
@@ -169,6 +175,7 @@ def replay_heading_poses_only(
     step_hz: float = 30.303,
     calib: Optional[AndaCalibrationConfig] = None,
     on_step: Optional[Callable[[float, Any, SpatialFloorCore], None]] = None,
+    poses: Optional[List[Dict[str, Any]]] = None,
 ) -> HeadingTrace:
     """Replay para grabaciones sin ``states.jsonl`` (p. ej. benchmarks B01-B04 de V0.3.0).
 
@@ -182,7 +189,8 @@ def replay_heading_poses_only(
         calib = calibration_from_dict(meta["calibration"]) if "calibration" in meta else AndaCalibrationConfig()
     for key, val in (cfg_overrides or {}).items():
         setattr(calib.spatial_dev, key, val)
-    poses = _read_jsonl(root / "poses.jsonl")
+    if poses is None:
+        poses = _read_jsonl(root / "poses.jsonl")
     core = SpatialFloorCore(calib, auto_calibrate_on_lock=True, heading_mode=heading_mode)
     trace = HeadingTrace()
     if not poses:
@@ -192,9 +200,9 @@ def replay_heading_poses_only(
     next_step = period
     for pkt in poses:
         now_s = (int(pkt["mono_ns"]) - t0) * 1e-9
-        core.ingest_gl_pose(pkt["pose"], int(pkt["mono_ns"]), int(pkt.get("gen", 1)), int(pkt.get("status", 1)), now_s)
-        agg = pkt.get("imu_agg")
         imu = pkt.get("imu")
+        core.ingest_gl_pose(pkt["pose"], int(pkt["mono_ns"]), int(pkt.get("gen", 1)), int(pkt.get("status", 1)), now_s, imu_6=imu)
+        agg = pkt.get("imu_agg")
         if agg and len(agg) == 6:
             core.ingest_imu_agg(agg[:3], float(agg[3]), float(agg[4]), int(agg[5]), now_s)
         elif imu and len(imu) == 6:
@@ -211,7 +219,10 @@ def replay_heading_poses_only(
             trace.v_comp.append(float(st.v_comp_mps))
             trace.motion.append(str(st.motion_state))
             trace.pose_ok.append(int(st.pose_status) == 0)
+            trace.health.append(str(st.tracker_health))
+            trace.state_code.append(str(st.state_code))
             for ev in core.drain_logged_events():
+                trace.events.append((next_step, ev.kind, ev.detail))
                 if ev.kind in ("TRACK_REALIGNED_TO_MOVE", "TRACK_ANTICIPATED_GAZE"):
                     trace.realign_t.append(next_step)
                     try:

@@ -170,6 +170,17 @@ class RealtimeMotionFilter:
             self._last_move_dir_xy = None
         self.heading_estimator_mode = new
 
+    def reset_position_history(self) -> None:
+        """Descarta solo lo derivado de la posicion (tras un salto/cambio de marco); conserva la cadencia IMU."""
+        self._biquad.reset()
+        self._pose_hist.clear()
+        self._last_raw_yaw = None
+        self._unwrapped_yaw = 0.0
+        self._last_tick_s = None
+        self._pause_since_s = None
+        self._last_move_dir_xy = None
+        self._cycle_est.reset()
+
     def reset(self) -> None:
         self._biquad.reset()
         self._dt_ema = None

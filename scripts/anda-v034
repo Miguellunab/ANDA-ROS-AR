@@ -76,6 +76,8 @@ Opciones de run / record:
   --no-visual              Inicia sin referencias visuales en gafas (activar luego con [I])
   --bpm N                  BPM inicial (ej. 80, 100, 120; por defecto perfil YAML=80)
   --estimator EST          Estimador de rumbo inicial: nuevo (ciclo de marcha) | original (ventana 0.45 s); tecla [E] alterna en vivo
+  --salud on|off           Guarda de salud del tracker (por defecto on); tecla [J] alterna en vivo
+  --estatura M             Estatura del usuario en metros (deriva altura fisica de gafas y altura de render)
   --cue-mode MODO          Modo de metronomo: fixed | auto_fixed | adaptive (defecto YAML)
   --nudge-pct PCT          Adelanto sobre cadencia en % (0..10, defecto YAML=5.0)
   --max-gain-pct PCT       Tope maximo sobre cadencia basal en % (0..10, defecto YAML=10.0)
@@ -246,6 +248,8 @@ cmd_run_or_record() {
   local audio_volume_arg="-1.0"
   local audio_device_arg=""
   local heading_estimator_arg=""
+  local tracker_health_arg=""
+  local stature_arg=""
   local audio_cue_mode_arg=""
   local audio_nudge_pct_arg="-1.0"
   local audio_max_gain_pct_arg="-1.0"
@@ -287,6 +291,18 @@ cmd_run_or_record() {
         ;;
       --bpm)
         audio_bpm_arg="${2:?--bpm requiere BPM}"
+        shift 2
+        ;;
+      --salud)
+        case "${2:?--salud requiere on|off}" in
+          on|si|true) tracker_health_arg="true" ;;
+          off|no|false) tracker_health_arg="false" ;;
+          *) echo "ERROR: --salud debe ser on|off" >&2; exit 2 ;;
+        esac
+        shift 2
+        ;;
+      --estatura)
+        stature_arg="${2:?--estatura requiere metros (p. ej. 1.70)}"
         shift 2
         ;;
       --estimator)
@@ -447,6 +463,12 @@ cmd_run_or_record() {
   fi
   if [[ -n "$audio_device_arg" ]]; then
     launch_args="${launch_args} audio_device:='${audio_device_arg}'"
+  fi
+  if [[ -n "$tracker_health_arg" ]]; then
+    launch_args="${launch_args} tracker_health:='${tracker_health_arg}'"
+  fi
+  if [[ -n "$stature_arg" ]]; then
+    launch_args="${launch_args} user_stature_m:=${stature_arg}"
   fi
   if [[ -n "$heading_estimator_arg" ]]; then
     launch_args="${launch_args} heading_estimator:='${heading_estimator_arg}'"

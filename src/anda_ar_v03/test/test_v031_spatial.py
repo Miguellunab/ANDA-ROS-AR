@@ -187,10 +187,18 @@ def test_tracking_loss_and_recenter_gen_safety():
     assert st_lost.state_code == "TRACKING_LOST"
     assert st_lost.quads_gl == []
 
-    # Recupera con nueva gen=2 -> reinicia ancla manteniendo IDs monótonos
+    # Recupera con nueva gen=2: el tracker vuelve pero las lineas siguen ocultas hasta estabilizarse
+    # (salud del tracker, ~1.2 s) y entonces se re-ancla manteniendo IDs monótonos.
     core.ingest_gl_pose(_ros_ypr_to_gl_pose(np.array([0.0, 0.0, 1.55]), 0.0, 45.0), 1_200_000_000, 2, 0, 1.2)
-    st_rec = core.step(1.2)
-    assert st_rec.state_code == "ACTIVE_VISIBLE"
+    assert core.step(1.2).state_code == "TRACKING_LOST"
+    st_rec = None
+    for k in range(1, 40):
+        t = 1.2 + 0.05 * k
+        core.ingest_gl_pose(_ros_ypr_to_gl_pose(np.array([0.0, 0.0, 1.55]), 0.0, 45.0), int(t * 1e9), 2, 0, t)
+        st_rec = core.step(t)
+        if st_rec.state_code == "ACTIVE_VISIBLE":
+            break
+    assert st_rec is not None and st_rec.state_code == "ACTIVE_VISIBLE"
     assert min(ln.line_id for ln in st_rec.lines_snapshot) > max_id_before
 
 
