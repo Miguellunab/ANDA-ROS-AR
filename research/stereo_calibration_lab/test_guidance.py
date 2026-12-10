@@ -1,4 +1,5 @@
 """Tests for prior intrinsics discovery, visual guidance, diagnostics, and stereo calibration."""
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -130,7 +131,7 @@ class GuidanceAndStereoTests(unittest.TestCase):
         optics_map, extrinsics = _synthetic_fisheye_rig()
         rng = np.random.default_rng(99)
 
-        with tempfile.TemporaryDirectory(dir="/Volumes/HumanDev/ANDA/recorder-runtime") as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ANDA_TEST_TMPDIR") or None) as tmp:
             runs = Path(tmp)
 
             # 1. Create individual prior sessions for RGB, L0, R0 (R0 intentionally omits right/bottom edge)

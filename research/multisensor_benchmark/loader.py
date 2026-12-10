@@ -132,26 +132,32 @@ class MultisensorSession:
         self.db_path = p.resolve()
         self.session_dir = self.db_path.parent
         self.name = self.session_dir.name
-        self._conn = sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro", uri=True)
+        self._conn = sqlite3.connect(
+            f"{self.db_path.as_uri()}?mode=ro",
+            uri=True,
+            isolation_level=None,
+            timeout=1.0,
+        )
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout=1000")
         self._conn.execute("PRAGMA query_only=ON")
         self._conn.execute("PRAGMA temp_store=MEMORY")
 
-        version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        version = int(self._fetchone("PRAGMA user_version")[0])
         if version != 1:
             self.close()
             raise ValueError(f"Unsupported user_version={version} in {self.db_path}")
 
         self.metadata: Dict[str, str] = {
             str(r["key"]): str(r["value"])
-            for r in self._conn.execute("SELECT key, value FROM metadata")
+            for r in self._fetchall("SELECT key, value FROM metadata")
         }
         if self.metadata.get("format") != "anda-multisensor":
             self.close()
             raise ValueError(f"Invalid format={self.metadata.get('format')} in {self.db_path}")
 
         self.counts: Dict[str, Dict[str, int]] = {}
-        for r in self._conn.execute("SELECT * FROM counts"):
+        for r in self._fetchall("SELECT * FROM counts"):
             sname = STREAM_NAMES.get(int(r["stream"]), str(r["stream"]))
             self.counts[sname] = {
                 "received": int(r["received"]),
@@ -168,6 +174,14 @@ class MultisensorSession:
             self.start_host_ns = int(self.metadata["start_host_ns"])
             self.end_host_ns = int(self.metadata["end_host_ns"])
         self.duration_s = (self.end_host_ns - self.start_host_ns) * 1e-9
+
+    def _fetchone(self, query: str, params: Tuple[object, ...] = ()) -> Optional[sqlite3.Row]:
+        with contextlib.closing(self._conn.execute(query, params)) as cur:
+            return cur.fetchone()
+
+    def _fetchall(self, query: str, params: Tuple[object, ...] = ()) -> List[sqlite3.Row]:
+        with contextlib.closing(self._conn.execute(query, params)) as cur:
+            return cur.fetchall()
 
     def close(self) -> None:
         if getattr(self, "_conn", None) is not None:
@@ -310,19 +324,19 @@ class MultisensorSession:
         def latest(stream):
             if cutoff_ns is not None:
                 return recent(stream, max(0, cutoff-500_000_000), cutoff)
-            return self._conn.execute(
+            return self._fetchone(
                 "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
                 "WHERE stream=? AND sequence>? ORDER BY sequence DESC LIMIT 1",
                 (stream, after.get(stream, -1)),
-            ).fetchone()
+            )
 
         def recent(stream, lower, upper):
-            return self._conn.execute(
+            return self._fetchone(
                 "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
                 "WHERE stream=? AND host_ns BETWEEN ? AND ? AND sequence>? "
                 "ORDER BY host_ns DESC LIMIT 1",
                 (stream, lower, upper, after.get(stream, -1)),
-            ).fetchone()
+            )
 
         stereo = latest(STREAM_STEREO) if "left0" in cameras or "right0" in cameras else None
         rgb = None
@@ -330,11 +344,11 @@ class MultisensorSession:
             center = stereo["host_ns"]
             gap = 100_000_000
             if cutoff_ns is None:
-                candidates = self._conn.execute(
+                candidates = self._fetchall(
                     "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
                     "WHERE stream=? AND sequence>? ORDER BY sequence DESC LIMIT 12",
                     (STREAM_RGB, after.get(STREAM_RGB, -1)),
-                ).fetchall()
+                )
                 rgb = min(
                     (row for row in candidates if abs(row["host_ns"] - center) <= gap),
                     key=lambda row: abs(row["host_ns"] - center),
@@ -344,12 +358,12 @@ class MultisensorSession:
                     after[STREAM_RGB] = max(after.get(STREAM_RGB, -1), candidates[0]["sequence"])
             else:
                 before = recent(STREAM_RGB, max(0, center - gap), center)
-                following = self._conn.execute(
+                following = self._fetchone(
                     "SELECT sequence, host_ns, sdk_time, sdk_ns, sdk_sequence FROM events "
                     "WHERE stream=? AND host_ns BETWEEN ? AND ? AND sequence>? "
                     "ORDER BY host_ns LIMIT 1",
                     (STREAM_RGB, center, min(center + gap, cutoff), after.get(STREAM_RGB, -1)),
-                ).fetchone()
+                )
                 rgb = min(
                     (row for row in (before, following) if row is not None),
                     key=lambda row: abs(row["host_ns"] - center),
@@ -373,10 +387,10 @@ class MultisensorSession:
         return frames
 
     def decode_rgb(self, sequence: int) -> Optional[np.ndarray]:
-        row = self._conn.execute(
+        row = self._fetchone(
             "SELECT payload FROM events WHERE stream=? AND sequence=?",
             (STREAM_RGB, int(sequence)),
-        ).fetchone()
+        )
         if row is None or row[0] is None:
             return None
         arr = np.frombuffer(row[0], dtype=np.uint8)
@@ -406,10 +420,10 @@ class MultisensorSession:
         return out
 
     def decode_stereo(self, sequence: int, *, cameras=None) -> Dict[str, Optional[np.ndarray]]:
-        row = self._conn.execute(
+        row = self._fetchone(
             "SELECT width, height, mask, payload FROM events WHERE stream=? AND sequence=?",
             (STREAM_STEREO, int(sequence)),
-        ).fetchone()
+        )
         if row is None:
             return {"left0": None, "right0": None, "left1": None, "right1": None}
         w, h, mask, blob = int(row[0]), int(row[1]), int(row[2]), bytes(row[3])
