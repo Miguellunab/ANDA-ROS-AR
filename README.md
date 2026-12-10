@@ -41,16 +41,14 @@ platform/hardware        plataformas: Raspberry Pi 4, Arduino UNO Q, utilidades 
 
 ## Versiones disponibles (tags y releases)
 
-Solo se etiquetan versiones estables y candidatas importantes, con el prefijo de su plataforma, porque cada una evoluciona a su ritmo:
+Solo se etiquetan versiones estables y candidatas importantes, con el prefijo de su plataforma, porque cada una evoluciona a su ritmo (hoy hay dos plataformas con release):
 
 | Tag | Plataforma | Estado |
 |---|---|---|
 | `macos-v0.3.6-rc.1` | macOS Apple Silicon + VITURE Luma Ultra | **candidata estable (actual)** |
 | `unoq-v0.1.0-preview` | Arduino UNO Q (Linux ARM64) | pre-release (portado desde macOS v0.3.3) |
-| `linux-v0.2.6` | Linux x86-64 / Raspberry Pi, ROS 2 en Podman | histórica (última de su generación) |
-| `linux-v0.1` | Linux, ArUco | histórica (primer pipeline completo) |
 
-Notas por release: [docs/releases/](docs/releases/). Ramas y versiones intermedias anteriores: [docs/ARCHIVE.md](docs/ARCHIVE.md).
+Notas por release: [docs/releases/](docs/releases/). Las versiones históricas de Linux (v0.1–v0.2.x), las versiones de trabajo previas y las ramas antiguas están en [docs/ARCHIVE.md](docs/ARCHIVE.md).
 
 ## Documentación
 

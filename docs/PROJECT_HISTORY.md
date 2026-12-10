@@ -1,6 +1,6 @@
 # Historia de ANDA
 
-ANDA nació el 2026-11-30 como un pipeline ROS 2 en Linux y evolucionó en tres generaciones hasta el sistema nativo de macOS con gafas VITURE. Las filas en **negrita** tienen tag de release; las demás se recuperan por su commit (`git switch --detach <commit>`), ver [ARCHIVE.md](ARCHIVE.md). Las guías por versión están en `docs/`.
+ANDA nació el 2026-11-30 como un pipeline ROS 2 en Linux y evolucionó en tres generaciones hasta el sistema nativo de macOS con gafas VITURE. Solo las filas en **negrita** tienen tag de release (macOS v0.3.6-rc.1); las demás se recuperan por su commit (`git switch --detach <commit>`), ver [ARCHIVE.md](ARCHIVE.md). Las guías por versión están en `docs/`.
 
 ## Generaciones
 
@@ -14,14 +14,14 @@ ANDA nació el 2026-11-30 como un pipeline ROS 2 en Linux y evolucionó en tres 
 
 | Versión | Fecha | Commit | Qué aportó | Guía |
 |---|---|---|---|---|
-| **`linux-v0.1`** | 2026-12-01 | `89a7a5f` | Pipeline completo con ArUco, mapa de ocupación y planificador | [ANDA_V01](ANDA_V01.md) |
+| `v0.1` | 2026-12-01 | `89a7a5f` | Pipeline completo con ArUco, mapa de ocupación y planificador | [ANDA_V01](ANDA_V01.md) |
 | `v0.2` | 2026-12-01 | `a7f8fdf` | Anclaje natural al suelo sin ArUco | [ANDA_V02](ANDA_V02.md) |
 | `v0.2.1` | 2026-12-01 | `f044782` | Percepción desacoplada, tracking y render optimizados, evasión de obstáculos | [V02_1](ANDA_V02_1.md) |
 | `v0.2.2` | 2026-12-01 | `3ef3cb1` | Portabilidad a Raspberry Pi (ARM64) integrada | [PORTABILITY](PORTABILITY.md) |
 | `v0.2.3` | 2026-12-02 | `ed7bce7` | Percepción multimodelo, geometría SE(3), planificador de corredor continuo | [V02_3](ANDA_V02_3.md) |
 | `v0.2.4` | 2026-12-02 | `007148c` | Guía cercana de marcha, persistencia de corredor | [V02_4](ANDA_V02_4.md) |
 | `v0.2.5` | 2026-12-02 | `3f02e99` | Espacios abiertos, vertical real, ANDA Benchmark 01 | [V02_5](ANDA_V02_5.md) |
-| **`linux-v0.2.6`** | 2026-12-02 | `febf370` | Persistencia espacial, regularización de alabeo, evaluador en streaming | [V02_6](ANDA_V02_6.md) |
+| `v0.2.6` | 2026-12-02 | `febf370` | Persistencia espacial, regularización de alabeo, evaluador en streaming | [V02_6](ANDA_V02_6.md) |
 | `v0.2.7` | 2026-12-08 | `41b291f` | Cámara frontal y visor VITURE | [V02_7](ANDA_V02_7.md) · [viture-camera-renderer](viture-camera-renderer.md) |
 | `v0.3.0` | 2026-12-08 | `e76cc66` | App nativa macOS + Dev Viewer sobre Carina | [V03_0](ANDA_V03_0.md) |
 | `v0.3.1` | 2026-12-08 | `3a0c306` | **Núcleo espacial 6DoF sin IA**, líneas con identidad y deriva 0 mm | [V03_1](ANDA_V03_1.md) |
@@ -48,4 +48,4 @@ Autores en el historial: `vurpix` (dirección del proyecto) y los agentes **Code
 
 ## Plataformas
 
-macOS (línea principal, `macos-v…`), Arduino UNO Q (`unoq-v…`, portado el 2026-12-09 desde macOS v0.3.3; versión propia) y Linux (`linux-v…`, v0.1–v0.2). Ver [BRANCHING.md](BRANCHING.md#4-tags-y-releases).
+macOS (línea principal, `macos-v…`), Arduino UNO Q (`unoq-v…`, portado el 2026-12-09 desde macOS v0.3.3; versión propia) y Linux (v0.1–v0.2, histórica y sin tags). Ver [BRANCHING.md](BRANCHING.md#4-tags-y-releases).

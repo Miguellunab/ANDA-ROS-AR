@@ -56,9 +56,8 @@ Formato: `<plataforma>-vX.Y.Z[-rc.N|-preview]`, anotado (`git tag -a`).
 |---|---|---|
 | macOS + VITURE | `macos-` | App nativa Apple Silicon (v0.3.x). **Línea principal** |
 | Arduino UNO Q | `unoq-` | Port Linux ARM64; versión **propia e independiente** de macOS |
-| Linux / Raspberry Pi | `linux-` | Generación ROS 2 en Podman (v0.1–v0.2), histórica |
 
-Sufijos: `-rc.N` candidata a estable · `-preview` pre-release aún sin criterio de estable · sin sufijo = estable. Un tag nuevo de otra plataforma (p. ej. `windows-`) requiere añadir una fila aquí.
+Sufijos: `-rc.N` candidata a estable · `-preview` pre-release aún sin criterio de estable · sin sufijo = estable. Un prefijo nuevo (p. ej. `linux-` o `windows-`) requiere añadir una fila aquí. Las versiones Linux v0.1–v0.2.x son históricas y viven en [ARCHIVE.md](ARCHIVE.md), sin tag.
 
 Cada tag tiene: una nota en `docs/releases/<tag>.md`, una entrada en [CHANGELOG.md](../CHANGELOG.md) bajo el encabezado de su plataforma y un GitHub Release (pre-release si es `-rc`/`-preview`) con título `ANDA <Plataforma> vX.Y.Z` y esa nota. Las pruebas físicas se registran en la nota del release, no en tags.
 
