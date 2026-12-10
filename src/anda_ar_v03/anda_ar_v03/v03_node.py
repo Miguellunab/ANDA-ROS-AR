@@ -97,6 +97,7 @@ class AndaV03Node(Node):
         self.declare_parameter("auto_calibrate", True)
         self.declare_parameter("heading_mode", "auto")
         self.declare_parameter("heading_estimator", "")
+        self.declare_parameter("tracker_health", "auto", _FLEX_PARAM)
         self.declare_parameter("show_tile_grid", False)
         self.declare_parameter("step_spacing_m", -1.0)
         self.declare_parameter("tile_grid_spacing_m", -1.0)
@@ -177,6 +178,11 @@ class AndaV03Node(Node):
             raw_he = str(self.get_parameter("heading_estimator").value or "").strip().lower()
             if raw_he in ("legacy", "gait_cycle"):
                 self.calib.spatial_dev.heading_estimator = raw_he
+            raw_th = str(self.get_parameter("tracker_health").value or "").strip().lower()
+            if raw_th in ("true", "1", "yes", "on"):
+                self.calib.spatial_dev.tracker_health_enabled = True
+            elif raw_th in ("false", "0", "no", "off"):
+                self.calib.spatial_dev.tracker_health_enabled = False
             raw_np = str(self.get_parameter("near_proximity_enabled").value or "").strip().lower()
             if raw_np in ("true", "1", "yes"):
                 self.calib.spatial_dev.near_proximity_enabled = True

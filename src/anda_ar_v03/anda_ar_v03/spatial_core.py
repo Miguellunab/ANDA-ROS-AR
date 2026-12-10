@@ -341,11 +341,25 @@ class SpatialHeadingTracker:
         La orientación de la cabeza solo acorta la confirmación cuando coincide con el nuevo rumbo; nunca es
         condición necesaria.
         """
+        slow = float(motion.v_comp_mps) < float(self.cfg.heading_min_speed_mps)
+        fast_sigma = motion.heading_fast_sigma_deg
+        if fast_sigma is not None and float(fast_sigma) > float(self.cfg.heading_fast_max_sigma_deg):
+            fast_sigma = None  # media zancada demasiado incierta: sin evidencia (A/B: 32.1 s, sesion 140707)
         hit = self._scale_check(
-            "fine", motion.move_dir_xy, motion.heading_sigma_deg, track_heading_xy, now_s, motion.heading_window_s or 0.0
+            "fine",
+            None if slow else motion.move_dir_xy,
+            None if slow else motion.heading_sigma_deg,
+            track_heading_xy,
+            now_s,
+            motion.heading_window_s or 0.0,
         )
         fast_hit = self._scale_check(
-            "fast", motion.heading_fast_dir_xy, motion.heading_fast_sigma_deg, track_heading_xy, now_s, 0.0
+            "fast",
+            None if (slow or fast_sigma is None) else motion.heading_fast_dir_xy,
+            None if (slow or fast_sigma is None) else fast_sigma,
+            track_heading_xy,
+            now_s,
+            0.0,
         )
         if hit is None:
             hit = fast_hit
@@ -1409,27 +1423,34 @@ class SpatialFloorCore:
         if snap is None and self._good_hist:
             snap = self._good_hist[0]
 
+        # Regla de rumbo tras recuperar (medida sobre marcha fisica real, ver docs): el rumbo previo envejece rapido
+        # (mediana 27/44/58 grados de error con huecos de 1.5/3/5 s) y la mirada es un prior mejor (15 grados).
+        # Solo se conserva el rumbo previo si el hueco es corto y coincide con la mirada actual.
         how = "mirada (sin referencia previa)"
         heading = head_xy
         dpsi = None
         if snap is not None:
-            lost_like = bool(rep.frame_reset or self._episode_lost)
-            if lost_like:
+            gap_s = t_pose - snap[0]
+            prev_heading: Optional[np.ndarray] = None
+            if rep.frame_reset or self._episode_lost:
                 dpsi = self.yaw_bridge.delta_deg(snap[0], t_pose)
-                if dpsi is not None and (t_pose - snap[0]) <= float(self.cfg.health_bridge_max_s):
-                    hvt_new = float(snap[2]) + float(dpsi)
-                    ang = math.radians(-hvt_new)
+                if dpsi is not None:
+                    ang = math.radians(-(float(snap[2]) + float(dpsi)))
                     c, sn = math.cos(ang), math.sin(ang)
-                    heading = np.array([c * head_xy[0] - sn * head_xy[1], sn * head_xy[0] + c * head_xy[1]], dtype=np.float64)
-                    how = f"puente giroscopico dpsi={dpsi:+.0f}deg"
+                    prev_heading = np.array([c * head_xy[0] - sn * head_xy[1], sn * head_xy[0] + c * head_xy[1]], dtype=np.float64)
                 elif not rep.frame_reset:
-                    heading = snap[1].copy()
-                    how = "rumbo previo (marco continuo)"
-                else:
-                    how = "mirada (perdida larga o sin IMU)"
+                    prev_heading = snap[1].copy()  # marco continuo: el rumbo previo sigue valiendo sin puente
             else:
-                heading = snap[1].copy()
-                how = "rumbo previo (mismo marco)"
+                prev_heading = snap[1].copy()
+            if prev_heading is not None:
+                disagree = abs(_signed_angle_deg(prev_heading, head_xy))
+                if gap_s <= float(self.cfg.health_keep_heading_max_s) and disagree <= float(self.cfg.health_keep_heading_agree_deg):
+                    heading = prev_heading
+                    how = f"rumbo previo (hueco {gap_s:.1f}s, coincide con mirada a {disagree:.0f}deg)"
+                else:
+                    how = f"mirada (hueco {gap_s:.1f}s, rumbo previo a {disagree:.0f}deg)"
+            else:
+                how = "mirada (marco nuevo sin puente)"
         heading = _normalize_2d(heading)
         self.calib_origin_xy = xy.copy()
         self._reset_track(xy, heading)
