@@ -37,6 +37,9 @@ def generate_launch_description():
             DeclareLaunchArgument("audio_bpm", default_value="-1.0"),
             DeclareLaunchArgument("audio_volume", default_value="-1.0"),
             DeclareLaunchArgument("audio_device", default_value=""),
+            DeclareLaunchArgument("audio_cue_mode", default_value=""),
+            DeclareLaunchArgument("audio_nudge_pct", default_value="-1.0"),
+            DeclareLaunchArgument("audio_max_gain_pct", default_value="-1.0"),
             Node(
                 package="anda_ar_v03",
                 executable="v03_node",
@@ -71,6 +74,9 @@ def generate_launch_description():
                         "audio_bpm": LaunchConfiguration("audio_bpm"),
                         "audio_volume": LaunchConfiguration("audio_volume"),
                         "audio_device": LaunchConfiguration("audio_device"),
+                        "audio_cue_mode": LaunchConfiguration("audio_cue_mode"),
+                        "audio_nudge_pct": LaunchConfiguration("audio_nudge_pct"),
+                        "audio_max_gain_pct": LaunchConfiguration("audio_max_gain_pct"),
                     }
                 ],
             ),

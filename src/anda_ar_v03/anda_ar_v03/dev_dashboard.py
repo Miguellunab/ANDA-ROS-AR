@@ -1258,14 +1258,16 @@ def compose_v033_dashboard(
 V034_AUDIO_Y_OFFSET = 60
 
 V034_AUDIO_CONTROLS: List[Tuple[Tuple[int, int, int, int], Dict[str, Any], str]] = [
-    ((14, 534, 158, 578), {"cmd": "toggle_visual"}, "[I] Visual"),
-    ((166, 534, 310, 578), {"cmd": "toggle_audio"}, "[A] Audio"),
-    ((322, 534, 396, 578), {"cmd": "set_bpm_preset", "index": 0}, "80"),
-    ((402, 534, 476, 578), {"cmd": "set_bpm_preset", "index": 1}, "100"),
-    ((482, 534, 556, 578), {"cmd": "set_bpm_preset", "index": 2}, "120"),
-    ((564, 534, 678, 578), {"cmd": "cycle_bpm_preset"}, "[N] BPM"),
-    ((688, 534, 738, 578), {"cmd": "adjust_volume", "delta": -0.10}, "[Z] -"),
-    ((840, 534, 890, 578), {"cmd": "adjust_volume", "delta": 0.10}, "[X] +"),
+    ((14, 534, 124, 578), {"cmd": "toggle_visual"}, "[I] Visual"),
+    ((130, 534, 240, 578), {"cmd": "toggle_audio"}, "[A] Audio"),
+    ((246, 534, 364, 578), {"cmd": "cycle_cue_mode"}, "[U] Modo"),
+    ((370, 534, 438, 578), {"cmd": "recalibrate_baseline"}, "[Y] Base"),
+    ((444, 534, 492, 578), {"cmd": "set_bpm_preset", "index": 0}, "80"),
+    ((498, 534, 546, 578), {"cmd": "set_bpm_preset", "index": 1}, "100"),
+    ((552, 534, 600, 578), {"cmd": "set_bpm_preset", "index": 2}, "120"),
+    ((606, 534, 706, 578), {"cmd": "cycle_bpm_preset"}, "[N] BPM"),
+    ((712, 534, 754, 578), {"cmd": "adjust_volume", "delta": -0.10}, "[Z] -"),
+    ((822, 534, 864, 578), {"cmd": "adjust_volume", "delta": 0.10}, "[X] +"),
 ]
 
 
@@ -1438,14 +1440,14 @@ def compose_v034_dashboard(
     # [I] Visual ON/OFF
     v_bg = (24, 66, 44) if ast.visual_enabled else (46, 34, 34)
     v_bd = (75, 220, 120) if ast.visual_enabled else (175, 95, 95)
-    cv2.rectangle(canvas, (14, 534), (158, 578), v_bg, -1)
-    cv2.rectangle(canvas, (14, 534), (158, 578), v_bd, 1)
+    cv2.rectangle(canvas, (14, 534), (124, 578), v_bg, -1)
+    cv2.rectangle(canvas, (14, 534), (124, 578), v_bd, 1)
     cv2.putText(
         canvas,
-        f"[I] Vis: {'ON' if ast.visual_enabled else 'OFF'}",
-        (24, 561),
+        f"[I] Vis:{'ON' if ast.visual_enabled else 'OFF'}",
+        (21, 561),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.44,
+        0.41,
         (235, 248, 240),
         1,
         cv2.LINE_AA,
@@ -1454,83 +1456,132 @@ def compose_v034_dashboard(
     # [A] Audio ON/OFF
     a_bg = (26, 62, 78) if ast.audio_enabled else (42, 44, 52)
     a_bd = (75, 205, 240) if ast.audio_enabled else (105, 112, 125)
-    cv2.rectangle(canvas, (166, 534), (310, 578), a_bg, -1)
-    cv2.rectangle(canvas, (166, 534), (310, 578), a_bd, 1)
+    cv2.rectangle(canvas, (130, 534), (240, 578), a_bg, -1)
+    cv2.rectangle(canvas, (130, 534), (240, 578), a_bd, 1)
     cv2.putText(
         canvas,
-        f"[A] Aud: {'ON' if ast.audio_enabled else 'OFF'}",
-        (176, 561),
+        f"[A] Aud:{'ON' if ast.audio_enabled else 'OFF'}",
+        (137, 561),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.44,
+        0.41,
         (235, 245, 250),
         1,
         cv2.LINE_AA,
     )
 
-    # 3 presets BPM (Lento / Intermedio / Rápido)
-    preset_boxes = [(322, 534, 396, 578), (402, 534, 476, 578), (482, 534, 556, 578)]
-    preset_tags = ("Lento", "Med", "Rap")
+    # [U] Modo adaptativo / auto_fixed / fixed
+    cue_mode = str(ast.cue_mode or "fixed")
+    ad_state = str(ast.adaptive_state or "MANUAL")
+    if cue_mode == "adaptive":
+        m_bg, m_bd, m_tag = (28, 66, 52), (80, 225, 165), "ADAPT"
+    elif cue_mode == "auto_fixed":
+        m_bg, m_bd, m_tag = (34, 58, 84), (95, 195, 245), "AUTO-F"
+    else:
+        m_bg, m_bd, m_tag = (42, 46, 56), (130, 142, 160), "MANUAL"
+    cv2.rectangle(canvas, (246, 534), (364, 578), m_bg, -1)
+    cv2.rectangle(canvas, (246, 534), (364, 578), m_bd, 1)
+    cv2.putText(canvas, f"[U] {m_tag}", (254, 553), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (238, 248, 245), 1, cv2.LINE_AA)
+    cv2.putText(canvas, f"st={ad_state[:6]}", (256, 571), cv2.FONT_HERSHEY_SIMPLEX, 0.34, m_bd, 1, cv2.LINE_AA)
+
+    # [Y] Recalibrar cadencia basal
+    cv2.rectangle(canvas, (370, 534), (438, 578), (44, 48, 58), -1)
+    cv2.rectangle(canvas, (370, 534), (438, 578), (110, 150, 185), 1)
+    cv2.putText(canvas, "[Y]", (390, 553), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (225, 238, 248), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "Base", (384, 571), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (175, 205, 225), 1, cv2.LINE_AA)
+
+    # 3 presets BPM (Lento / Intermedio / Rápido -> override manual)
+    preset_boxes = [(444, 534, 492, 578), (498, 534, 546, 578), (552, 534, 600, 578)]
+    preset_tags = ("L", "M", "R")
     for idx, (bx0, by0, bx1, by1) in enumerate(preset_boxes):
         p_val = float(ast.bpm_presets[idx]) if idx < len(ast.bpm_presets) else (80.0, 100.0, 120.0)[idx]
-        is_act = abs(ast.bpm - p_val) <= 0.5
+        is_act = abs(ast.bpm - p_val) <= 0.5 and cue_mode == "fixed"
         p_bg = (30, 74, 48) if is_act else (30, 35, 43)
         p_bd = (85, 230, 130) if is_act else (72, 82, 96)
         cv2.rectangle(canvas, (bx0, by0), (bx1, by1), p_bg, -1)
         cv2.rectangle(canvas, (bx0, by0), (bx1, by1), p_bd, 2 if is_act else 1)
-        cv2.putText(canvas, f"{p_val:.0f}", (bx0 + 18, by0 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 250, 242), 1, cv2.LINE_AA)
-        cv2.putText(canvas, preset_tags[idx], (bx0 + 18, by0 + 38), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (175, 200, 185), 1, cv2.LINE_AA)
+        cv2.putText(canvas, f"{p_val:.0f}", (bx0 + 8, by0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (240, 250, 242), 1, cv2.LINE_AA)
+        cv2.putText(canvas, preset_tags[idx], (bx0 + 18, by0 + 38), cv2.FONT_HERSHEY_SIMPLEX, 0.33, (175, 200, 185), 1, cv2.LINE_AA)
 
     # [N] Ciclar BPM
-    cv2.rectangle(canvas, (564, 534), (678, 578), (30, 36, 46), -1)
-    cv2.rectangle(canvas, (564, 534), (678, 578), (82, 135, 170), 1)
-    cv2.putText(canvas, f"[N] {ast.bpm:.0f} BPM", (572, 555), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (225, 240, 250), 1, cv2.LINE_AA)
-    cv2.putText(canvas, f"niv={ast.bpm_level}", (582, 571), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (165, 195, 215), 1, cv2.LINE_AA)
+    cv2.rectangle(canvas, (606, 534), (706, 578), (30, 36, 46), -1)
+    cv2.rectangle(canvas, (606, 534), (706, 578), (82, 135, 170), 1)
+    cv2.putText(canvas, f"[N] {ast.bpm:.1f}", (614, 554), cv2.FONT_HERSHEY_SIMPLEX, 0.41, (225, 240, 250), 1, cv2.LINE_AA)
+    cv2.putText(canvas, f"BPM {ast.bpm_level[:4]}", (618, 571), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (165, 195, 215), 1, cv2.LINE_AA)
 
     # Volumen [Z] - / Vol / [X] +
-    cv2.rectangle(canvas, (688, 534), (738, 578), (38, 44, 52), -1)
-    cv2.rectangle(canvas, (688, 534), (738, 578), (84, 96, 112), 1)
-    cv2.putText(canvas, "[Z]-", (694, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (230, 238, 245), 1, cv2.LINE_AA)
+    cv2.rectangle(canvas, (712, 534), (754, 578), (38, 44, 52), -1)
+    cv2.rectangle(canvas, (712, 534), (754, 578), (84, 96, 112), 1)
+    cv2.putText(canvas, "[Z]-", (716, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (230, 238, 245), 1, cv2.LINE_AA)
 
     vol_pct = int(round(ast.volume * 100.0))
-    cv2.putText(canvas, f"Vol {vol_pct:3d}%", (746, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (235, 245, 240), 1, cv2.LINE_AA)
+    cv2.putText(canvas, f"V{vol_pct:3d}%", (760, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 245, 240), 1, cv2.LINE_AA)
 
-    cv2.rectangle(canvas, (840, 534), (890, 578), (38, 44, 52), -1)
-    cv2.rectangle(canvas, (840, 534), (890, 578), (84, 96, 112), 1)
-    cv2.putText(canvas, "[X]+", (846, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (230, 238, 245), 1, cv2.LINE_AA)
+    cv2.rectangle(canvas, (822, 534), (864, 578), (38, 44, 52), -1)
+    cv2.rectangle(canvas, (822, 534), (864, 578), (84, 96, 112), 1)
+    cv2.putText(canvas, "[X]+", (826, 561), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (230, 238, 245), 1, cv2.LINE_AA)
 
-    # Salida de audio + cadencia estimada
-    dev_short = (ast.device_name or "N/A")[:24]
+    # Telemetria de marcha, base/tope <=10% y salida de audio
+    dev_short = (ast.device_name or "N/A")[:20]
     if not ast.backend_ready:
-        dev_txt = f"Audio: OFF/ERR ({ast.backend_error[:16]})"
+        dev_txt = f"Aud:OFF ({ast.backend_error[:12]})"
         dev_col = (90, 125, 235)
     elif ast.device_matched_viture:
-        dev_txt = f"Salida: VITURE ({dev_short})"
+        dev_txt = f"VITURE ({dev_short})"
         dev_col = (95, 230, 130)
     else:
-        dev_txt = f"Salida: {dev_short} ({ast.device_mode})"
+        dev_txt = f"{dev_short} ({ast.device_mode})"
         dev_col = (95, 205, 245)
 
-    cad_val = ast.estimated_cadence_spm if ast.estimated_cadence_spm is not None else status.estimated_cadence_spm
-    cad_str = f"{cad_val:.1f} spm" if cad_val is not None else "--"
+    cad_val = ast.estimated_cadence_spm if audio_status is not None else status.estimated_cadence_spm
+    cad_str = f"{cad_val:.1f}({ast.cadence_confidence:.2f})" if cad_val is not None else "--"
+    sl_str = f"{ast.step_length_m:.2f}m" if ast.step_length_m is not None else "--"
     err_str = f"{ast.last_beat_error_ms:+.2f}ms" if ast.beat_count > 0 else "--"
-    cv2.putText(canvas, dev_txt[:38], (904, 552), cv2.FONT_HERSHEY_SIMPLEX, 0.39, dev_col, 1, cv2.LINE_AA)
+
+    if ast.baseline_cadence_spm is not None and ast.cap_bpm is not None:
+        base_str = f"Base={ast.baseline_cadence_spm:.1f} Cap={ast.cap_bpm:.1f}(+{ast.nudge_pct:.0f}%<={ast.max_gain_pct:.0f}%)"
+    elif cue_mode in ("adaptive", "auto_fixed"):
+        pct_cal = int(round(max(0.0, min(1.0, ast.calibration_progress)) * 100.0))
+        base_str = f"Base=Calib {pct_cal:3d}% (+{ast.nudge_pct:.0f}%<={ast.max_gain_pct:.0f}%)"
+    else:
+        base_str = f"Modo manual | Pulsos={ast.beat_count}"
+
     cv2.putText(
         canvas,
-        f"Cad={cad_str} | Pulsos={ast.beat_count} | err={err_str}",
-        (904, 572),
+        f"Cad={cad_str} Pasos={ast.step_count} Lp={sl_str}",
+        (876, 545),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.38,
-        (205, 220, 232),
+        0.37,
+        (225, 238, 246),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        canvas,
+        base_str[:46],
+        (876, 562),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.36,
+        (145, 225, 185) if ast.baseline_cadence_spm is not None else (185, 205, 220),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        canvas,
+        f"{dev_txt[:22]} | P={ast.beat_count} err={err_str}",
+        (876, 578),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.35,
+        dev_col,
         1,
         cv2.LINE_AA,
     )
 
     cv2.putText(
         canvas,
-        "Atajos: [I] Visual  [A] Audio  [N] BPM  [Z/X] Vol  [1-9,0] Param  [,/.] Ajuste  [B/L] Rumbo  [P] Prox  [D] Mirada  [F] Filtro  [V] Rec  [M/ESP] Incid  [W/K] Guardar  [Q] Salir",
+        "Atajos: [I] Vis  [A] Aud  [U] Modo  [Y] Base  [N] BPM  [Z/X] Vol  [1-9,0] Param  [,/.] Ajuste  [B/L] Rumbo  [P] Prox  [D] Mirada  [F] Filtro  [V] Rec  [M/ESP] Incid  [W/K] Guardar  [Q] Salir",
         (14, panel_h - 14),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.35,
+        0.33,
         (205, 212, 222),
         1,
         cv2.LINE_AA,
