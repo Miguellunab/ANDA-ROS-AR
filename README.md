@@ -9,7 +9,7 @@
 
 | | |
 |---|---|
-| **Candidata estable** | [`v0.3.6-rc.1`](docs/releases/v0.3.6-rc.1.md): objetivo de la presentación del 17-dic-2026 |
+| **Candidata estable** | [`macos-v0.3.6-rc.1`](docs/releases/macos-v0.3.6-rc.1.md): objetivo de la presentación del 17-dic-2026 |
 | Rama | `main` |
 | Plataforma | macOS Apple Silicon + VITURE Luma Ultra (SDK Carina 6DoF) |
 | Guía de uso | [docs/ANDA_V036_PREVIEW_GUIDE.md](docs/ANDA_V036_PREVIEW_GUIDE.md) |
@@ -31,7 +31,7 @@ Visor: `[E]` alterna el estimador de rumbo, `[J]` la guarda de salud del tracker
 ## Cómo está organizado el repositorio
 
 ```
-main                     releases (solo candidatas y estables, siempre con tag)
+main                     releases (solo candidatas y estables, siempre con tag de plataforma)
 develop                  integración: base de todo el trabajo nuevo
 lab/guidance             investigación: líneas, rumbo, marcha, audio, salud del tracker
 lab/sensing-calibration  investigación: grabador, benchmark multisensor, calibración estéreo/ChArUco
@@ -39,7 +39,18 @@ lab/perception           investigación: percepción con IA (era v0.2: SegFormer
 platform/hardware        plataformas: Raspberry Pi 4, Arduino UNO Q, utilidades VITURE/USB
 ```
 
-Todo lo demás es **tag**: `vX.Y.Z[-rc.N|-preview]` para versiones y `archive/<rama-original>` para recuperar cada rama histórica.
+## Versiones disponibles (tags y releases)
+
+Solo se etiquetan versiones estables y candidatas importantes, con el prefijo de su plataforma, porque cada una evoluciona a su ritmo:
+
+| Tag | Plataforma | Estado |
+|---|---|---|
+| `macos-v0.3.6-rc.1` | macOS Apple Silicon + VITURE Luma Ultra | **candidata estable (actual)** |
+| `unoq-v0.1.0-preview` | Arduino UNO Q (Linux ARM64) | pre-release (portado desde macOS v0.3.3) |
+| `linux-v0.2.6` | Linux x86-64 / Raspberry Pi, ROS 2 en Podman | histórica (última de su generación) |
+| `linux-v0.1` | Linux, ArUco | histórica (primer pipeline completo) |
+
+Notas por release: [docs/releases/](docs/releases/). Ramas y versiones intermedias anteriores: [docs/ARCHIVE.md](docs/ARCHIVE.md).
 
 ## Documentación
 
@@ -49,6 +60,7 @@ Todo lo demás es **tag**: `vX.Y.Z[-rc.N|-preview]` para versiones y `archive/<r
 | Ver qué investigamos y con qué resultados | [docs/RESEARCH.md](docs/RESEARCH.md) |
 | Trabajar en el repo (ramas, commits, tags, agentes) | [docs/BRANCHING.md](docs/BRANCHING.md) |
 | Ver cada release | [CHANGELOG.md](CHANGELOG.md) · [docs/releases/](docs/releases/) |
+| Recuperar ramas/versiones antiguas | [docs/ARCHIVE.md](docs/ARCHIVE.md) |
 | Entender la arquitectura | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Índice completo | [docs/README.md](docs/README.md) |
 | Reglas para agentes (AGY, Codex, Claude) | [AGENTS.md](AGENTS.md) |

@@ -1,6 +1,6 @@
 # Guía Rápida — ANDA V0.3.6 Preview (`development/v0.3.6-preview`)
 
-**Primera candidata estable: tag `v0.3.6-rc.1` en `main`.** Todo desarrollo nuevo parte de `develop` (ver `docs/BRANCHING.md`). La rama `development/v0.3.6-preview` ya no existe: recuperar con el tag `v0.3.6-preview`.
+**Primera candidata estable: tag `macos-v0.3.6-rc.1` en `main`.** Todo desarrollo nuevo parte de `develop` (ver `docs/BRANCHING.md`). La rama `development/v0.3.6-preview` ya no existe: recuperar con el commit `75eae68` (ver `docs/ARCHIVE.md`).
 
 **Perfil activo:** `config/v036/viture_v036_profile.yaml`
 **Lanzador:** `/Volumes/HumanDev/ANDA/anda-v036` (enlace a `scripts/anda-v036`)
@@ -54,4 +54,4 @@ En el visor: **[E]** alterna estimador de rumbo, **[J]** alterna la guarda de sa
 
 ## 6. Flujo de trabajo desde ahora
 
-Ver [BRANCHING.md](BRANCHING.md): ramas `main`/`develop`/`lab/*`/`platform/hardware`, ramas temporales `agent/<agente>/<tarea>` en worktrees propios, merges `--no-ff` y `anda-v036 test` antes de integrar. Las ramas previas se recuperan con los tags `archive/*`.
+Ver [BRANCHING.md](BRANCHING.md): ramas `main`/`develop`/`lab/*`/`platform/hardware`, ramas temporales `agent/<agente>/<tarea>` en worktrees propios, merges `--no-ff` y `anda-v036 test` antes de integrar. Las ramas previas se recuperan según `docs/ARCHIVE.md`.
