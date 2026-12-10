@@ -618,6 +618,7 @@ class SpatialStatus:
     motion_biquad_fs_hz: float = 60.0
     motion_filter_rate_mode: str = "legacy_60hz"
     estimated_cadence_spm: Optional[float] = None
+    heading_estimator: str = "legacy"
 
 
 class SpatialFloorCore:
@@ -873,6 +874,24 @@ class SpatialFloorCore:
         self.heading_tracker._reset_anticipation()
         self._log_event(now_s, "HEADING_MODE", nxt)
         return nxt
+
+    def set_heading_estimator(self, name: str, now_s: float = 0.0) -> str:
+        """Cambia en caliente el estimador de rumbo (legacy | gait_cycle), independiente del modo de rumbo.
+
+        No altera la logica de ninguno de los dos; solo reinicia el estado interno del estimador entrante para
+        que no use historial acumulado mientras estaba inactivo. Las lineas ya ancladas al mundo no se tocan.
+        """
+        nxt = "gait_cycle" if str(name).strip().lower() == "gait_cycle" else "legacy"
+        if nxt == self.cfg.heading_estimator and nxt == self.motion_filter.heading_estimator_mode:
+            return nxt
+        self.cfg.heading_estimator = nxt
+        self.motion_filter.set_heading_estimator(nxt)
+        self.heading_tracker._reset_cycle_dev()
+        self._log_event(now_s, "HEADING_ESTIMATOR", nxt)
+        return nxt
+
+    def toggle_heading_estimator(self, now_s: float = 0.0) -> str:
+        return self.set_heading_estimator("legacy" if self.cfg.heading_estimator == "gait_cycle" else "gait_cycle", now_s)
 
     def toggle_stable_hybrid(self, now_s: float = 0.0) -> str:
         """Alterna directamente entre modo Estable (move_aligned) e Híbrido (hybrid_preview)."""
@@ -1309,6 +1328,7 @@ class SpatialFloorCore:
                 visibility_reason=reason,
                 floor_calib_state=self.floor_calib_state,
                 heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
                 recenter_gen=self.recenter_gen,
                 pose_status=latest.status if latest is not None else 1,
                 pos_ros=pos_t,
@@ -1364,6 +1384,7 @@ class SpatialFloorCore:
                 visibility_reason="SIN CALIBRAR SUELO (pulsa C de pie o T en suelo)",
                 floor_calib_state=self.floor_calib_state,
                 heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
                 recenter_gen=self.recenter_gen or int(latest.recenter_gen),
                 pose_status=latest.status,
                 pos_ros=tuple(float(v) for v in latest.pos_ros),
@@ -1584,6 +1605,7 @@ class SpatialFloorCore:
             visibility_reason=vis_reason,
             floor_calib_state=self.floor_calib_state,
             heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
             recenter_gen=self.recenter_gen,
             pose_status=latest.status,
             pos_ros=tuple(float(v) for v in latest.pos_ros),
