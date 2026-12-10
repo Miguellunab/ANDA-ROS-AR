@@ -146,9 +146,16 @@ def test_v035_integrated_tracking_loss_recovery_and_estimator_toggle():
     assert st_lost.quads_gl == []
 
     # 3) Recuperacion de Carina con nuevo recenter_gen=2 -> reanclaje y toggle [E]
+    # V0.3.6: la guarda de salud exige ~1.2 s de pose limpia tras el relock antes de volver a mostrar lineas
+    # (en ese lapso se mantiene negro); la recuperacion es la misma pero con histeresis.
     t_rec = 2.0
     core.ingest_gl_pose(_ros_ypr_to_gl_pose(np.array([0.1, 0.0, 2.15]), 0.0, 52.0), int(t_rec * 1e9), 2, 0, t_rec)
     st_rec = core.step(t_rec)
+    assert st_rec.pose_status == 0 and st_rec.glasses_visible_lines == 0
+    for k in range(1, 60):
+        t_rec = 2.0 + k * 0.033
+        core.ingest_gl_pose(_ros_ypr_to_gl_pose(np.array([0.1, 0.0, 2.15]), 0.0, 52.0), int(t_rec * 1e9), 2, 0, t_rec)
+        st_rec = core.step(t_rec)
     assert st_rec.pose_status == 0
     assert st_rec.recenter_gen == 2
     assert st_rec.world_lines > 0
