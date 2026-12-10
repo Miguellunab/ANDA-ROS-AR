@@ -1416,7 +1416,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     if (usb_alive && level1_pending) {
                         double since_l1 = std::chrono::duration<double>(now - level1_tp).count();
                         bool cb_frozen = (g_state.imu_cb_count.load() == level1_imu_cnt ||
-                                          g_state.stereo_cb_count.load() == level1_stereo_cnt);
+                                          (level1_stereo_cnt > 0 && g_state.stereo_cb_count.load() == level1_stereo_cnt));
                         if (since_l1 >= 1.2 && cb_frozen) {
                             ar_log("VIO Level1 callbacks frozen after %.2fs (imu=%llu stereo=%llu) -> escalating to Level2",
                                    since_l1,
