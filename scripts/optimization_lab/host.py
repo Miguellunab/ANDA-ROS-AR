@@ -37,6 +37,11 @@ def ros(command, *, overlay=True, cpus=None, mount=None, writable=False):
         "-e", "ROS_DOMAIN_ID=91", "-e", "ROS_LOG_DIR=/tmp/anda-opt-logs",
         "-e", "PYTHONPATH=/workspace/scripts", "-e", "OPENBLAS_NUM_THREADS=1",
     ]
+    ai_lab_onnx = Path(os.environ.get("ANDA_AI_LAB_ONNX", "/home/miguel/Documentos/anda-ai-lab/research/ai_lab/onnx"))
+    if ai_lab_onnx.is_dir():
+        options.extend(["-v", f"{ai_lab_onnx}:/ai-lab-onnx:ro", "-e", "ANDA_MODELS_DIR=/ai-lab-onnx:/workspace/models"])
+    else:
+        options.extend(["-e", "ANDA_MODELS_DIR=/workspace/models"])
     if cpus:
         command = ["taskset", "-c", cpus, *command]
     if mount is not None:

@@ -24,8 +24,12 @@ from anda_ar_v02.ground_geometry import (
     InitialCalibration,
     build_initial_homography,
     estimate_camera_ground_pose,
+    estimate_initial_pitch_deg,
+    extract_camera_angles_deg,
     map_norm_to_ground,
     project_ground_points_to_px,
+    project_homography_to_se3,
+    refine_planar_pose_se3,
     undistort_points_norm,
     warp_mask_between_frames,
 )
@@ -408,3 +412,111 @@ def test_adaptive_wide_corridor_central_obstacle_and_continuous_turn():
     mask_unk = np.full((h, w), CLASS_UNKNOWN, dtype=np.uint8)
     mem_wide.update_from_semantic_mask(mask_unk, H_g2n, K, D, now_s=3.0)
     assert int(mem_wide.classify_cells_xy(probe_unk)[0]) != CLASS_FLOOR
+
+
+def test_se3_projection_refinement_and_auto_pitch():
+    K, D, w, h = _load_real_calibration()
+    H_true, _ = _pose_homography(np.array([0.12, -0.35, 1.15]), yaw_deg=-18.0, pitch_deg=22.0, roll_deg=6.0)
+    pitch_d, roll_d, height_m = extract_camera_angles_deg(H_true)
+    assert abs(pitch_d - 22.0) < 0.2
+    assert abs(roll_d - 6.0) < 0.2
+    assert abs(height_m - 1.15) < 1e-3
+
+    # Perturbar con cizalla y escala no rígida; project_homography_to_se3 + refine_planar_pose_se3 debe recuperar SE(3)
+    H_noisy = H_true.copy()
+    H_noisy[:, 0] *= 1.08
+    H_noisy[:, 1] += 0.09 * H_noisy[:, 0]
+    proj = project_homography_to_se3(H_noisy)
+    assert proj is not None
+    H_se3, R_se3, _ = proj
+    assert abs(float(np.linalg.det(R_se3)) - 1.0) < 1e-6
+    assert abs(float(np.dot(H_se3[:, 0], H_se3[:, 1]))) < 1e-6
+
+    g_pts = np.array([[-0.6, 1.2], [0.6, 1.2], [-0.8, 2.6], [0.8, 2.6], [0.0, 1.9], [0.3, 3.2]], dtype=np.float64)
+    uv_gt, ok_gt = project_ground_points_to_px(g_pts, H_true, K, D)
+    assert np.all(ok_gt)
+    refined = refine_planar_pose_se3(g_pts, uv_gt, K, D, H_se3)
+    assert refined is not None
+    H_ref, R_ref, _ = refined
+    assert abs(float(np.linalg.det(R_ref)) - 1.0) < 1e-6
+    uv_ref, ok_ref = project_ground_points_to_px(g_pts, H_ref, K, D)
+    assert np.all(ok_ref)
+    assert float(np.mean(np.linalg.norm(uv_ref - uv_gt, axis=1))) < 0.2
+
+    # Estimación automática de pitch desde máscara de suelo con horizonte visible
+    mask_low_pitch = np.full((h, w), CLASS_WALL, dtype=np.uint8)
+    mask_low_pitch[int(0.55 * h) :, :] = CLASS_FLOOR
+    p_low = estimate_initial_pitch_deg(mask_low_pitch, K, default_pitch_deg=30.0)
+    assert 10.0 <= p_low < 25.0
+
+    # Interpolación temporal en HomographyHistory dentro de ventana
+    H_a, _ = build_initial_homography(1.20, 20.0, 0.0)
+    H_b, _ = build_initial_homography(1.20, 30.0, 0.0)
+    hist = HomographyHistory(max_entries=10)
+    hist.add(100_000_000, 1.0, H_a, np.linalg.inv(H_a))
+    hist.add(200_000_000, 1.1, H_b, np.linalg.inv(H_b))
+    mid = hist.lookup(150_000_000, max_diff_ms=150.0)
+    assert mid is not None
+    p_mid, _, _ = extract_camera_angles_deg(mid[1])
+    assert 23.0 <= p_mid <= 27.0
+
+
+def test_ground_trajectory_corridor_parallelism_and_blocking():
+    K, D, w, h = _load_real_calibration()
+    H_g2n, _ = build_initial_homography(1.20, 22.0)
+
+    # 1. Corredor con obstáculo lateral derecho (como la caja en el diagrama objetivo)
+    mem_side = FloorMemoryGrid()
+    mask_side = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    # Obstáculo a la derecha en profundidad media
+    mask_side[230:330, 360:w] = CLASS_OBSTACLE
+    mem_side.update_from_semantic_mask(mask_side, H_g2n, K, D, now_s=1.0, floor_erode_px=2, obstacle_dilate_px=2)
+
+    planner = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, spacing_m=0.60, max_lines=6))
+    lines = planner.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_side, now_s=1.0, structure_update=True)
+    assert len(lines) >= 2
+
+    # Todas las líneas activas deben ser estrictamente paralelas
+    ref_t = lines[0].tangent_xy
+    for ln in lines:
+        assert abs(float(np.dot(ln.tangent_xy, ref_t))) > 0.9999
+        # Fase longitudinal exacta múltiplo de spacing_m
+        assert abs(float(ln.center_xy[1]) - ln.row_index * 0.60) < 1e-6
+
+    # Al avanzar 0.25 m hacia adelante, las líneas existentes conservan su line_id y su Y_g exacto
+    ids_y0 = {ln.line_id: float(ln.center_xy[1]) for ln in lines}
+    lines_fwd = planner.update(np.array([0.0, 0.25]), np.array([0.0, 1.0]), mem_side, now_s=1.2, structure_update=True)
+    for ln in lines_fwd:
+        if ln.line_id in ids_y0:
+            assert abs(float(ln.center_xy[1]) - ids_y0[ln.line_id]) < 1e-6
+
+    # 2. Obstáculo transversal bloqueando completamente el pasillo -> NO debe saltar líneas detrás
+    mem_block = FloorMemoryGrid()
+    mask_block = np.full((h, w), CLASS_FLOOR, dtype=np.uint8)
+    # Pared/mesa atravesando todo el pasillo entre 1.8 m y 2.6 m (filas de imagen 270..340)
+    mask_block[270:340, :] = CLASS_OBSTACLE
+    mem_block.update_from_semantic_mask(mask_block, H_g2n, K, D, now_s=2.0, floor_erode_px=2, obstacle_dilate_px=3)
+
+    planner_blk = AdaptiveLinePlanner(PlannerConfig(fade_in_ms=0.0, fade_out_ms=0.0, spacing_m=0.50, max_lines=6))
+    lines_blk = planner_blk.update(np.array([0.0, 0.0]), np.array([0.0, 1.0]), mem_block, now_s=2.0, structure_update=True)
+    assert len(lines_blk) >= 1
+    # Ninguna línea puede aparecer más allá del obstáculo transversal (~2.3 m)
+    assert all(float(ln.center_xy[1]) < 2.25 for ln in lines_blk)
+
+    # 3. Estadísticas de descarte y anti-astillas en render
+    discard_stats = {}
+    safe_mask = build_safe_render_mask(mask_block, None, floor_erode_px=2, obstacle_dilate_px=3, unknown_dilate_px=1)
+    aug, vis_cnt = render_v02_augmented_frame(
+        np.zeros((h, w, 3), dtype=np.uint8),
+        lines_blk,
+        tracking_valid=True,
+        H_g2n=H_g2n,
+        K=K,
+        D=D,
+        safe_render_mask=safe_mask,
+        show_hud=False,
+        discard_stats=discard_stats,
+    )
+    assert vis_cnt >= 1
+    assert set(discard_stats.keys()) == {"discarded_frustum", "discarded_mask_clip", "discarded_small_area"}
+    assert int(np.count_nonzero(np.any(aug > 0, axis=2) & (mask_block == CLASS_OBSTACLE))) == 0

@@ -41,6 +41,9 @@ def parser():
     sample.add_argument("--scene", choices=("static", "motion"), default="static")
     sample.add_argument("--fps", type=positive, default=12.0)
     sample.add_argument("--seconds", type=positive, default=6.0)
+    fast = commands.add_parser("fast-pose", help="evalúa el puente de pose con rotación sintética")
+    fast.add_argument("--out", type=Path, required=True)
+    fast.add_argument("--bag", type=Path, help="también guarda el fixture de cámara, IMU y máscaras")
     ingest = commands.add_parser("import", help="importa vídeo, RGB, RGB-D y referencias a rosbag2")
     ingest.add_argument("input", type=Path)
     ingest.add_argument("bag", type=Path)
@@ -105,6 +108,11 @@ def main():
         if args.command == "synthetic":
             count = generate(args.bag, args.scene, args.fps, args.seconds)
             print(f"{args.bag}: {count} imágenes ({args.scene}).")
+            return 0
+        if args.command == "fast-pose":
+            from .fast_pose import run
+            run(args.out, args.bag)
+            print(f"Resultados: {args.out}")
             return 0
         if args.command == "report":
             combine(args.results, args.out)

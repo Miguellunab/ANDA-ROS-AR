@@ -23,6 +23,8 @@ from anda_ar_perception.segmenter import (
     OnnxSemanticSegmenter,
     SegFormerSegmenter,
     aggregate_logits_to_superclass_probs,
+    aggregate_logits_with_safety_probs,
+    aggregate_logits_with_veto_probs,
     compute_class_ratios,
     probs_to_mask,
     render_segmentation_rgb,
@@ -321,6 +323,44 @@ class TestPerceptionTaxonomyAndSegmenter(unittest.TestCase):
         agreement = float(np.mean(mask_full == mask_fast))
         self.assertGreater(agreement, 0.98)
         self.assertLess(abs(conf_full - conf_fast), 0.01)
+
+    def test_water_elevated_and_darkness_vetoes(self):
+        logits = np.full((NUM_ADE20K_CLASSES, 4, 4), -10.0, dtype=np.float32)
+        # Suelo limpio en fila 0
+        logits[3, 0, :] = 6.0
+        # Agua mezclada con floor en fila 1 (P(water) >= 0.24 -> veto a UNKNOWN)
+        logits[3, 1, :] = 3.5
+        logits[21, 1, :] = 2.8
+        # Mesa mezclada con floor en fila 2 (P(table) >= 0.22 -> veto a OBSTACLE)
+        logits[3, 2, :] = 4.0
+        logits[15, 2, :] = 3.2
+        # Suelo en fila 3, oscuridad extrema en (3, 0..1) y arena/agua turbia en (3, 3) -> UNKNOWN
+        logits[3, 3, :] = 6.0
+        logits[21, 3, 2] = 1.5
+        logits[46, 3, 3] = 5.5
+        logits[3, 3, 3] = 3.0
+
+        probs_5, water_p, elev_p, sand_p, sand_earth_p, rock_p = aggregate_logits_with_safety_probs(logits)
+        luma = np.full((4, 4), 120, dtype=np.uint8)
+        luma[3, :2] = 6
+
+        mask, _ = probs_to_mask(
+            probs_5,
+            (4, 4),
+            confidence_threshold=0.50,
+            water_probs=water_p,
+            elevated_probs=elev_p,
+            frame_luma_u8=luma,
+            sand_probs=sand_p,
+            sand_earth_probs=sand_earth_p,
+            rock_mtn_probs=rock_p,
+        )
+        self.assertTrue(np.all(mask[0, :] == CLASS_FLOOR))
+        self.assertTrue(np.all(mask[1, :] == CLASS_UNKNOWN))
+        self.assertTrue(np.all(mask[2, :] == CLASS_OBSTACLE))
+        self.assertEqual(int(mask[3, 0]), CLASS_UNKNOWN)
+        self.assertEqual(int(mask[3, 2]), CLASS_FLOOR)
+        self.assertEqual(int(mask[3, 3]), CLASS_UNKNOWN)
 
 
 if __name__ == "__main__":

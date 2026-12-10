@@ -1,0 +1,13 @@
+schema_version: 1
+model_id: seaformer_tiny_fp32
+description: "SeaFormer-Tiny FP32 a 384x288 con umbral asimetrico para suelo"
+input_width: 384
+input_height: 288
+intra_op_threads: 2
+target_fps: 10.0
+postprocess:
+  num_model_classes: 150
+  taxonomy: ade20k_5class
+  confidence_threshold: 0.50
+  floor_confidence_threshold: 0.58
+  temporal_alpha: 0.0

@@ -22,6 +22,7 @@ from rcl_interfaces.msg import (
     SetParametersResult,
 )
 import rclpy
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
@@ -31,6 +32,7 @@ from std_srvs.srv import Trigger
 from anda_ar_lines.proyeccion_ar import compute_frustum_tangents, parse_hex_color_bgr
 from anda_ar_perception.taxonomy import CLASS_FLOOR
 from anda_ar_v02.adaptive_planner import AdaptiveLinePlanner, AnchoredLine, PlannerConfig
+from anda_ar_v02.fast_pose_ros import FastPosePath
 from anda_ar_v02.floor_memory import FloorMemoryGrid
 from anda_ar_v02.floor_tracker import FloorTracker, TrackingSnapshot
 from anda_ar_v02.ground_geometry import (
@@ -38,6 +40,7 @@ from anda_ar_v02.ground_geometry import (
     InitialCalibration,
     compute_frame_homography_px,
     estimate_camera_ground_pose,
+    extract_camera_angles_deg,
     warp_binary_mask_between_frames,
 )
 from anda_ar_v02.v02_renderer import (
@@ -107,6 +110,11 @@ class AndaV02Node(Node):
             "segmentation_image_topic",
             "debug_fps",
             "plan_map_size_px",
+            "fast_pose",
+            "fast_camera_frame",
+            "fast_imu_frame",
+            "fast_imu_topic",
+            "fast_imu_to_camera_xyzw",
         }
     )
 
@@ -119,9 +127,16 @@ class AndaV02Node(Node):
         self.declare_parameter("semantic_mask_topic", "/anda/semantic_mask")
         self.declare_parameter("segmentation_image_topic", "/anda/image_segmentation")
 
+        self.declare_parameter("fast_pose", False)
+        self.declare_parameter("fast_camera_frame", "camera_optical_frame")
+        self.declare_parameter("fast_imu_frame", "camera_optical_frame")
+        self.declare_parameter("fast_imu_topic", "/anda/replay/imu")
+        self.declare_parameter("fast_imu_to_camera_xyzw", "[0,0,0,1]")
+
         self.declare_parameter("camera_height_m", 1.20, _float_desc("Altura estimada de la cámara en m", 0.25, 3.0))
         self.declare_parameter("camera_pitch_deg", 30.0, _float_desc("Inclinación hacia abajo en grados", 5.0, 85.0))
         self.declare_parameter("camera_roll_deg", 0.0, _float_desc("Alabeo inicial en grados", -45.0, 45.0))
+        self.declare_parameter("auto_pitch_estimation", True)
 
         self.declare_parameter("longitud_m", 0.80, _float_desc("Longitud transversal objetivo en m", 0.25, 2.5))
         self.declare_parameter("grosor_cm", 4.0, _float_desc("Grosor objetivo en cm", 2.0, 10.0))
@@ -155,10 +170,10 @@ class AndaV02Node(Node):
         self.debug_fps = float(self.get_parameter("debug_fps").value)
         self.plan_map_size_px = int(self.get_parameter("plan_map_size_px").value)
 
-        self.tracker = FloorTracker()
+        self.tracker = FloorTracker(auto_pitch_estimation=True)
         self.memory = FloorMemoryGrid()
         self.planner = AdaptiveLinePlanner()
-        self.homography_history = HomographyHistory(max_entries=120)
+        self.homography_history = HomographyHistory(max_entries=160)
 
         self.color_hex = "#28dc28"
         self.color_bgr = (40, 220, 40)
@@ -191,7 +206,7 @@ class AndaV02Node(Node):
         self.K: Optional[np.ndarray] = None
         self._K_inv: Optional[np.ndarray] = None
         self.D: Optional[np.ndarray] = None
-        self._calib_key: Optional[Tuple[int, int, bytes, bytes]] = None
+        self._calib_key: Optional[tuple] = None
         self._frustum_bounds: Optional[Tuple[float, float, float, float]] = None
 
         self._latest_raw_mask: Optional[np.ndarray] = None
@@ -231,6 +246,11 @@ class AndaV02Node(Node):
         info_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         metrics_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 
+        self._fast = (
+            FastPosePath(self, QoSProfile(depth=32, reliability=ReliabilityPolicy.BEST_EFFORT), metrics_qos)
+            if self.get_parameter("fast_pose").value else None
+        )
+
         self.create_subscription(Image, self.image_topic, self._on_image, sensor_qos)
         self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, info_qos)
         self.create_subscription(Image, self.semantic_mask_topic, self._on_semantic_mask, info_qos)
@@ -250,7 +270,7 @@ class AndaV02Node(Node):
         self._perception_worker.start()
 
         self.get_logger().info(
-            f"ANDA V0.2.2 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
+            f"ANDA V0.2.3 listo (sin ArUco) | h={self.tracker.calibration.camera_height_m:.2f}m "
             f"pitch={self.tracker.calibration.camera_pitch_deg:.1f}deg | "
             f"L={self.planner.config.target_length_m:.2f}m sep={self.planner.config.spacing_m:.2f}m "
             f"grosor={self.planner.config.target_thickness_cm:.1f}cm | mirror={self.mirror}"
@@ -261,6 +281,7 @@ class AndaV02Node(Node):
             "camera_height_m",
             "camera_pitch_deg",
             "camera_roll_deg",
+            "auto_pitch_estimation",
             "longitud_m",
             "grosor_cm",
             "separacion_m",
@@ -296,6 +317,7 @@ class AndaV02Node(Node):
             camera_roll_deg=float(cfg["camera_roll_deg"]),
         )
         self.tracker.set_calibration(calib)
+        self.tracker.auto_pitch_estimation = bool(cfg["auto_pitch_estimation"])
         self.min_floor_ratio = float(cfg["min_floor_ratio"])
         self.tracker.min_floor_ratio = self.min_floor_ratio
 
@@ -340,24 +362,37 @@ class AndaV02Node(Node):
         try:
             with self._state_lock:
                 self._sync_params(overrides)
+            if self._fast is not None and overrides.keys() & {
+                "camera_height_m", "camera_pitch_deg", "camera_roll_deg", "auto_pitch_estimation",
+            }:
+                self._reset_all()
         except ValueError as exc:
             return SetParametersResult(successful=False, reason=str(exc))
         return SetParametersResult(successful=True)
 
     def _on_camera_info(self, msg: CameraInfo) -> None:
-        if msg.k[0] <= 0.0:
+
+        if msg.k[0] <= 0.0 or (self._fast is not None and msg.header.frame_id != self._fast.camera_frame):
             return
         K = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
         D = np.asarray(msg.d, dtype=np.float64)
         w = int(msg.width) if msg.width > 0 else 640
         h = int(msg.height) if msg.height > 0 else 480
+
         key = (w, h, K.tobytes(), D.tobytes())
+        fast = self._fast
+        if fast is not None:
+            key += (msg.header.frame_id, msg.distortion_model)
         if key != self._calib_key:
             try:
                 K_inv = np.linalg.inv(K)
             except np.linalg.LinAlgError:
                 K_inv = None
+
             frustum = compute_frustum_tangents(K, D, w, h)
+            if fast is not None:
+                self._reset_all()
+                fast.calibrate(msg, K, D, w, h)
             with self._state_lock:
                 self._calib_key = key
                 self.K = K
@@ -369,6 +404,11 @@ class AndaV02Node(Node):
         self._latest_seg_msg = msg
 
     def _on_semantic_mask(self, msg: Image) -> None:
+        stamp_ns = _stamp_to_ns(msg.header.stamp)
+        if self._fast is not None and (
+            msg.header.frame_id != self._fast.camera_frame or stamp_ns <= self._latest_raw_mask_stamp_ns
+        ):
+            return
         try:
             mask = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
         except Exception as exc:
@@ -376,7 +416,6 @@ class AndaV02Node(Node):
             return
 
         now_s = time.monotonic()
-        stamp_ns = _stamp_to_ns(msg.header.stamp)
         floor_ratio = float(np.count_nonzero(mask == CLASS_FLOOR)) / float(max(1, mask.size))
 
         with self._state_lock:
@@ -415,7 +454,7 @@ class AndaV02Node(Node):
                 if K is None or self._calib_key is None or mask.shape != (self._calib_key[1], self._calib_key[0]):
                     continue
 
-                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=120.0)
+                synced = self.homography_history.lookup(stamp_ns, max_diff_ms=250.0)
                 if synced is not None:
                     _, H_g2n_seg, H_n2g_seg = synced
                     self._ai_sync_hits += 1
@@ -424,10 +463,10 @@ class AndaV02Node(Node):
                     latest = self.homography_history.latest()
                     if (
                         latest is not None
-                        and (rx_mono - latest[1]) * 1000.0 <= 180.0
+                        and (rx_mono - latest[1]) * 1000.0 <= 260.0
                         and snap is not None
                         and snap.valid
-                        and median_flow < 1.5
+                        and median_flow < 2.0
                     ):
                         H_g2n_seg, H_n2g_seg = latest[2], latest[3]
                     else:
@@ -506,6 +545,8 @@ class AndaV02Node(Node):
             self._last_snap = None
             self._ai_sync_hits = 0
             self._ai_sync_misses = 0
+            if self._fast is not None:
+                self._fast.reset()
 
     def _mask_is_fresh(self, rx_age_ms: Optional[float], capture_age_ms: Optional[float]) -> bool:
         return (
@@ -527,6 +568,12 @@ class AndaV02Node(Node):
 
         h, w = bgr.shape[:2]
         self._last_bgr = bgr
+        fast = self._fast
+        if fast is not None:
+            if msg.header.frame_id != fast.camera_frame or stamp_ns <= 0 or stamp_ns == fast.last_image_ns:
+                return
+            if stamp_ns < fast.last_image_ns:
+                self._reset_all()
 
         with self._state_lock:
             K = self.K
@@ -539,6 +586,16 @@ class AndaV02Node(Node):
             bundle = self._synced_bundle
             prev_H_g2n = self._last_valid_H_g2n
 
+            exact_mask_pose = None
+            if fast is not None and bundle is not None and fast.lines:
+                exact_mask_pose = self.homography_history.lookup(bundle.stamp_ns, max_diff_ms=0.0)
+
+        if fast is not None:
+            fast.publish(
+                msg, bgr, stamp_ns, now_s, t0,
+                bundle=bundle, exact_mask_pose=exact_mask_pose, latest_mask_stamp=raw_mask_stamp_ns,
+            )
+
         if K is None or float(K[0, 0]) <= 0.0:
             self._last_status_code = "uncalibrated"
             self._last_status_detail = "sin_calibracion"
@@ -546,6 +603,8 @@ class AndaV02Node(Node):
             self._last_snap = None
             self._last_tracker_ms = 0.0
             self._last_render_ms = 0.0
+            if fast is not None:
+                fast.accept_visual(msg, None, [], stamp_ns, now_s)
             self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_ns, t0)
             return
 
@@ -573,6 +632,8 @@ class AndaV02Node(Node):
             self._last_snap = None
             self._last_tracker_ms = 0.0
             self._last_render_ms = 0.0
+            if fast is not None:
+                fast.accept_visual(msg, None, [], stamp_ns, now_s)
             self._publish_output(msg, bgr, [], False, None, None, now_s, stamp_ns, t0)
             return
 
@@ -633,6 +694,10 @@ class AndaV02Node(Node):
                 self._last_snap = snap
                 if snap.reset_world:
                     self._reset_memory_locked()
+                    if fast is not None:
+                        fast.reset(new_world_stamp_ns=stamp_ns)
+                elif fast is not None and snap.state == "RELOCALIZED":
+                    fast.heading.clear_history()
                 self.homography_history.add(stamp_ns, now_s, snap.H_g2n, snap.H_n2g)
                 bundle = self._synced_bundle
 
@@ -671,24 +736,29 @@ class AndaV02Node(Node):
                         self._synced_bundle = bundle
                         self._needs_plan_update = True
 
+                plan_direction = snap.fwd_xy
+                plan_yaw_deg = snap.yaw_deg or 0.0
+                if fast is not None:
+                    plan_direction, plan_yaw_deg = fast.heading.update(stamp_ns, snap.cam_xy)
+
                 moved_enough = self._last_plan_cam_xy is None or (
                     float(np.linalg.norm(snap.cam_xy - self._last_plan_cam_xy)) >= 0.06
                 )
                 rotated_enough = self._last_plan_yaw_deg is None or (
-                    _angle_diff_deg(snap.yaw_deg or 0.0, self._last_plan_yaw_deg) >= 5.0
+                    _angle_diff_deg(plan_yaw_deg, self._last_plan_yaw_deg) >= 5.0
                 )
                 do_structure = self._needs_plan_update or moved_enough or rotated_enough or self.planner.has_pending_heading
 
                 if do_structure:
                     self.memory.maybe_recenter(snap.cam_xy)
                     self._last_plan_cam_xy = snap.cam_xy.copy()
-                    self._last_plan_yaw_deg = snap.yaw_deg
+                    self._last_plan_yaw_deg = plan_yaw_deg if fast is not None else snap.yaw_deg
                     self._needs_plan_update = False
 
                 t_plan0 = time.perf_counter()
                 lines = self.planner.update(
                     snap.cam_xy,
-                    snap.fwd_xy,
+                    plan_direction,
                     self.memory,
                     now_s,
                     structure_update=do_structure,
@@ -749,6 +819,8 @@ class AndaV02Node(Node):
         self._last_safe_render_mask = safe_render_mask
         self._last_status_code = status_code
         self._last_status_detail = status_detail
+        if fast is not None:
+            fast.accept_visual(msg, snap, lines, stamp_ns, now_s)
 
         self._publish_output(
             msg,
@@ -782,6 +854,7 @@ class AndaV02Node(Node):
 
         visible_boxes = []
         visible_geometry = [] if self.reference_geometry else None
+        discard_stats: Dict[str, int] = {}
         t_ren0 = time.perf_counter()
         aug_bgr, visible_count = render_v02_augmented_frame(
             bgr=bgr,
@@ -804,6 +877,7 @@ class AndaV02Node(Node):
             free_area_m2=float(summ["free_area_m2"]),
             visible_boxes=visible_boxes,
             visible_geometry=visible_geometry,
+            discard_stats=discard_stats,
         )
 
         aug_rgb = cv2.cvtColor(aug_bgr, cv2.COLOR_BGR2RGB)
@@ -824,17 +898,17 @@ class AndaV02Node(Node):
             if span > 1e-6:
                 fps = (len(self._frame_times) - 1) / span
 
-        self._publish_metrics(stamp_ns, fps, summ, visible_boxes, visible_geometry)
+        self._publish_metrics(stamp_ns, fps, summ, visible_boxes, visible_geometry, discard_stats)
 
         state_pair = (self._last_status_code, self._last_status_detail)
         if state_pair != self._last_log_state:
             if self._last_status_code == "active":
                 self.get_logger().info(
-                    f"ANDA V0.2.2 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
+                    f"ANDA V0.2.3 ACTIVO ({visible_count}/{len(lines)} líneas visibles, mirror={self.mirror})."
                 )
             else:
                 self.get_logger().warn(
-                    f"ANDA V0.2.2 sin líneas ({self._last_status_code}: {self._last_status_detail})."
+                    f"ANDA V0.2.3 sin líneas ({self._last_status_code}: {self._last_status_detail})."
                 )
             self._last_log_state = state_pair
 
@@ -845,24 +919,33 @@ class AndaV02Node(Node):
         summ: Dict[str, float],
         visible_boxes: List[Tuple[int, int, int, int]],
         visible_geometry: Optional[list[dict]],
+        discard_stats: Optional[Dict[str, int]] = None,
     ) -> None:
         cpu_pct = float(self.process.cpu_percent(interval=None))
         rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
         snap = self._last_snap
         cam_pos = None
+        cam_pitch_deg = None
+        cam_roll_deg = None
+        cam_height_m = None
         if snap is not None and snap.cam_xy is not None and snap.cam_height_m is not None:
             cam_pos = {
                 "x": round(float(snap.cam_xy[0]), 3),
                 "y": round(float(snap.cam_xy[1]), 3),
                 "z": round(float(snap.cam_height_m), 3),
             }
+            if snap.H_g2n is not None:
+                p_deg, r_deg, h_m = extract_camera_angles_deg(snap.H_g2n)
+                cam_pitch_deg = round(p_deg, 2)
+                cam_roll_deg = round(r_deg, 2)
+                cam_height_m = round(h_m, 3)
         avg_len_m = float(np.mean([ln.length_m for ln in self._last_lines])) if self._last_lines else 0.0
         avg_thick_cm = (
             float(np.mean([ln.thickness_m * 100.0 for ln in self._last_lines])) if self._last_lines else 0.0
         )
 
         payload = {
-            "version": "0.2.2",
+            "version": "0.2.3",
             "status": self._last_status_code,
             "reason": self._last_status_detail,
             "tracking_state": snap.state if snap is not None else "INIT",
@@ -873,8 +956,16 @@ class AndaV02Node(Node):
             "keyframes": snap.keyframe_count if snap is not None else 0,
             "camera_position_m": cam_pos,
             "camera_yaw_deg": round(float(snap.yaw_deg), 1) if (snap is not None and snap.yaw_deg is not None) else None,
+            "cam_pitch_deg": cam_pitch_deg,
+            "cam_roll_deg": cam_roll_deg,
+            "cam_height_m": cam_height_m,
+            "trajectory_id": getattr(self.planner, "active_trajectory_id", None),
+            "planner_heading_deg": getattr(self.planner, "heading_deg", None),
             "planned_lines": len(self._last_lines),
             "visible_lines": self._last_visible_count,
+            "discarded_frustum": (discard_stats or {}).get("discarded_frustum", 0),
+            "discarded_mask_clip": (discard_stats or {}).get("discarded_mask_clip", 0),
+            "discarded_small_area": (discard_stats or {}).get("discarded_small_area", 0),
             "visible_line_boxes_px": visible_boxes,
             "avg_length_m": round(avg_len_m, 3),
             "avg_thickness_cm": round(avg_thick_cm, 2),
@@ -992,11 +1083,14 @@ class AndaV02Node(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = AndaV02Node()
+    executor = MultiThreadedExecutor(num_threads=2) if node._fast is not None else None
     try:
-        rclpy.spin(node)
+        rclpy.spin(node, executor=executor)
     except KeyboardInterrupt:
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

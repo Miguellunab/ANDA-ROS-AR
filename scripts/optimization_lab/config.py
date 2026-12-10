@@ -3,8 +3,9 @@
 from optimization_lab.common import identifier
 
 PERCEPTION = {
+    "model_id": "", "perception_config_file": "", "models_dir": "",
     "target_fps": 10.0, "input_width": 256, "input_height": 192, "intra_op_threads": 2,
-    "confidence_threshold": 0.50, "temporal_alpha": 0.0,
+    "confidence_threshold": 0.50, "floor_confidence_threshold": 0.0, "temporal_alpha": 0.0,
 }
 TRACKER = {
     "max_features": 120, "min_init_features": 16, "min_inliers": 12, "min_inlier_ratio": 0.35,
@@ -12,6 +13,7 @@ TRACKER = {
 }
 V02 = {
     "camera_height_m": 1.20, "camera_pitch_deg": 30.0, "camera_roll_deg": 0.0,
+    "auto_pitch_estimation": True,
     "longitud_m": 0.80, "grosor_cm": 4.0, "separacion_m": 0.60, "cantidad": 6,
     "adaptive_sizing": True, "mask_timeout_ms": 1200.0, "min_floor_ratio": 0.06,
     "floor_erode_px": 4, "obstacle_dilate_px": 4, "unknown_dilate_px": 2,
@@ -35,6 +37,7 @@ def resolve(matrix, key):
             if type(value) is not type(defaults[name]):
                 raise ValueError(f"{section}.{name} requiere {type(defaults[name]).__name__}.")
     config["model"] = entry.get("model", "models/segformer-b0-ade20k-int8.onnx")
+    config["has_explicit_model"] = "model" in entry
     backend = entry.get("backend")
     if backend:
         for field in ("package", "launch"):

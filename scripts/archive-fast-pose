@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# > 1 )); then
+    echo "Uso: $0 [archivo.zip]" >&2
+    exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+target=${1:-"$HOME/Documentos/ANDA-Fast-Pose-Provider.zip"}
+parent=$(dirname -- "$target")
+revision=$(git -C "$root" rev-parse --verify HEAD)
+temporary=$(mktemp --tmpdir="$parent" .anda-fast-pose.XXXXXXXX)
+trap 'rm -f -- "$temporary"' EXIT
+
+git -C "$root" archive --format=zip --prefix=ANDA-Fast-Pose-Provider/ --output="$temporary" "$revision"
+ln -T -- "$temporary" "$target"
+printf '%s (%s)\n' "$target" "$revision"

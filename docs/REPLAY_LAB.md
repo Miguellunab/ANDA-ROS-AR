@@ -151,6 +151,13 @@ vídeo consume CPU en el observador y puede afectar la medición. Los AVI
 sirven para inspección y los bags RGB sin compresión requieren espacio
 proporcional a la duración.
 
+## Fixture de orientación rápida
+
+`fast-pose` exporta un control de orientación y, opcionalmente, un bag de
+cámara, giroscopio y máscaras retrasadas. En `play`, añade
+`--imu-topic /anda/replay/imu --semantic-mask-topic /anda/semantic_mask` para
+reproducir las entradas del fixture. [Comandos y resultados del experimento](FAST_POSE_PROVIDER.md).
+
 ## Contrato para VITURE
 
 Un adaptador posterior podrá publicar los cuatro flujos estándar y el

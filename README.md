@@ -2,6 +2,40 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## Experimento de proyección rápida
+
+La rama `research/fast-pose-provider` añade una proyección experimental de
+las líneas ancladas con giroscopio y corrección visual. El fixture de Replay
+Lab reproduce giros, retrasos de percepción y pérdidas de seguimiento en
+ROS 2 Jazzy.
+
+```bash
+./scripts/anda build
+./scripts/anda replay fast-pose --out .replay-lab/resultado-pose --bag .replay-lab/fast-pose
+```
+
+Consulta el [contrato de sensores, las pruebas y el launch sin hardware](docs/FAST_POSE_PROVIDER.md).
+Genera un ZIP del commit actual con `./scripts/archive-fast-pose`.
+
+## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
+
+La rama `development/v0.2.3` mejora el comportamiento visual y matemático de las líneas de asistencia sobre suelo real integrando la percepción multimodelo (`SegFormer-B0 INT8` seguro por defecto, `SeaFormer-Tiny` y `TopFormer-Small`) y la evaluación sobre secuencias reales de Optimization Lab:
+
+- **Trayecto virtual conectado (`GroundTrajectory`)**: genera líneas normales al rumbo con fase longitudinal fija y programación dinámica sobre el corredor libre conectado.
+- **Seguridad semántica y geometría robusta**: vetos de agua, barro, superficies elevadas y oscuridad, filtrado anti-astillas tras recorte, estimación automática de inclinación (`auto_pitch_estimation=true`) y rescate ORB previo a `LOST`.
+
+```bash
+./scripts/anda build
+./scripts/anda verify
+ANDA_PROFILE=pc ./scripts/anda v0.2.2
+# Con preset alternativo de percepción:
+ANDA_PROFILE=pc ./scripts/anda v0.2.2 perception_config_file:=/workspace/config/perception/seaformer_tiny_fp32_384x288.yaml
+# Pruebas comparativas de Optimization Lab:
+./scripts/optimization-lab test
+```
+
+Consulta [la guía de ANDA V0.2.3](docs/ANDA_V02_3.md) y [el informe cuantitativo](research/v023/REPORT.md).
+
 ## ANDA V0.2.2 · Seguimiento optimizado y portabilidad
 
 La rama `development/v0.2.2` combina las optimizaciones de V0.2.1 con la instalación ARM64, la calibración por cámara y las herramientas de medición de la rama Raspberry Pi.

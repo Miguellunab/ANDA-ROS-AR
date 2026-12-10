@@ -32,7 +32,7 @@ def create_nodes(context):
         else:
             nodes.append(Node(
                 package="anda_ar_perception", executable="perception_node", name="anda_ar_perception", output="screen",
-                parameters=[{**config["perception"], "model_path": config["model"]}],
+                parameters=[plan["perception_params"]],
             ))
     if plan["inject_pose"] or plan["custom_tracker"] or config.get("opencv_threads"):
         nodes.append(ExecuteProcess(
