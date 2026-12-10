@@ -202,6 +202,8 @@ class SpatialHeadingTracker:
         self._turn_accum_disp_m: float = 0.0
         self._prev_pos_xy: Optional[np.ndarray] = None
         self._turn_sign: int = 0
+        self._dev: Dict[str, list] = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
+        self.last_realign_info: str = ""
         self._anticipate_anchor_xy: Optional[np.ndarray] = None
         self._anticipate_last_t_s: Optional[float] = None
         self._anticipate_hold_s: float = 0.0
@@ -223,6 +225,7 @@ class SpatialHeadingTracker:
         self._turn_accum_disp_m = 0.0
         self._prev_pos_xy = None
         self._turn_sign = 0
+        self._reset_cycle_dev()
         self._anticipate_anchor_xy = None
         self._anticipate_last_t_s = None
         self._anticipate_hold_s = 0.0
@@ -264,11 +267,92 @@ class SpatialHeadingTracker:
                 self._turn_accum_disp_m = 0.0
                 self._turn_sign = 0
                 self.last_realign_reason = "MOVE"
+                self.last_realign_info = ""
                 return move_dir.copy()
         else:
             self._turn_accum_disp_m = 0.0
             self._turn_sign = 0
         return None
+
+    def _reset_cycle_dev(self) -> None:
+        self._dev = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
+
+    def _scale_check(
+        self,
+        key: str,
+        move_dir: Optional[np.ndarray],
+        sigma: Optional[float],
+        track_heading_xy: np.ndarray,
+        now_s: float,
+        window_s: float,
+    ) -> Optional[Tuple[np.ndarray, str]]:
+        """Evidencia temporal de desviación sostenida para una escala (fina = ciclo completo, rápida = media zancada)."""
+        st = self._dev[key]
+        dt = 0.0 if st[2] is None else max(0.0, min(0.2, now_s - st[2]))
+        st[2] = now_s
+        if sigma is None or move_dir is None:
+            st[0] = max(0.0, st[0] - 2.0 * dt)
+            return None
+        diff = _signed_angle_deg(track_heading_xy, move_dir)
+        head_agrees = abs(_signed_angle_deg(self.head_fwd_xy, move_dir)) <= float(self.cfg.heading_head_agree_deg)
+        if key == "fine":
+            base = float(self.cfg.heading_fine_min_dev_deg)
+            k_sig = float(self.cfg.heading_sigma_k)
+        else:
+            base = float(self.cfg.turn_realign_deg)
+            k_sig = float(self.cfg.heading_fast_sigma_k)
+        assist = float(self.cfg.heading_head_assist_dev_deg)
+        if head_agrees and 0.0 < assist < base:
+            base = assist  # la cabeza respalda el nuevo rumbo: umbral base menor (nunca obligatoria)
+        thr = max(base, k_sig * float(sigma))
+        if abs(diff) >= thr:
+            sgn = 1 if diff >= 0.0 else -1
+            if sgn != st[1]:
+                st[1] = sgn
+                st[0] = 0.0
+            st[0] += dt
+            req = float(self.cfg.heading_confirm_s)
+            if abs(diff) >= max(2.0 * base, 2.0 * thr):
+                req *= 0.5
+            if head_agrees:
+                req *= 0.7
+            if st[0] >= req:
+                info = f"e={diff:+.0f}deg sig={sigma:.1f}deg thr={thr:.0f}deg win={window_s:.2f}s sc={key}"
+                return move_dir.copy(), info
+        else:
+            st[0] = max(0.0, st[0] - 2.0 * dt)
+            if st[0] <= 1e-6:
+                st[1] = 0
+        return None
+
+    def _check_cycle_realign(
+        self,
+        motion: MotionEstimate,
+        track_heading_xy: np.ndarray,
+        now_s: float,
+    ) -> Optional[np.ndarray]:
+        """Realineación por rumbo de ciclo completo; umbral e histéresis dependen de la incertidumbre (velocidad).
+
+        No exige un desplazamiento mínimo fijo: a velocidad baja la incertidumbre angular sube y con ella el
+        umbral; a velocidad normal basta el umbral base. Una segunda escala (media zancada) solo dispara con
+        desviaciones grandes frente a su propia incertidumbre (giros amplios), acortando la respuesta.
+        La orientación de la cabeza solo acorta la confirmación cuando coincide con el nuevo rumbo; nunca es
+        condición necesaria.
+        """
+        hit = self._scale_check(
+            "fine", motion.move_dir_xy, motion.heading_sigma_deg, track_heading_xy, now_s, motion.heading_window_s or 0.0
+        )
+        fast_hit = self._scale_check(
+            "fast", motion.heading_fast_dir_xy, motion.heading_fast_sigma_deg, track_heading_xy, now_s, 0.0
+        )
+        if hit is None:
+            hit = fast_hit
+        if hit is None:
+            return None
+        self._reset_cycle_dev()
+        self.last_realign_reason = "MOVE"
+        self.last_realign_info = hit[1]
+        return hit[0]
 
     def update(
         self,
@@ -340,8 +424,17 @@ class SpatialHeadingTracker:
             if motion.is_handling:
                 self._turn_accum_disp_m = 0.0
                 self._turn_sign = 0
+                self._reset_cycle_dev()
                 self._reset_anticipation()
                 return None
+
+            if (
+                motion.is_walking
+                and self.cfg.heading_estimator == "gait_cycle"
+                and self.cfg.heading_mode in ("move_aligned", "hybrid_preview")
+            ):
+                self._reset_anticipation()
+                return self._check_cycle_realign(motion, track_heading_xy, t_now)
 
             if motion.is_walking and motion.move_dir_xy is not None:
                 self._reset_anticipation()
@@ -349,6 +442,7 @@ class SpatialHeadingTracker:
 
             self._turn_accum_disp_m = 0.0
             self._turn_sign = 0
+            self._reset_cycle_dev()
 
             pause_min = float(self.cfg.gaze_anticipate_pause_min_s)
             cone_limit = float(self.cfg.gaze_anticipate_cone_deg)
@@ -524,6 +618,7 @@ class SpatialStatus:
     motion_biquad_fs_hz: float = 60.0
     motion_filter_rate_mode: str = "legacy_60hz"
     estimated_cadence_spm: Optional[float] = None
+    heading_estimator: str = "legacy"
 
 
 class SpatialFloorCore:
@@ -556,6 +651,9 @@ class SpatialFloorCore:
             handling_jerk_thresh=self.cfg.handling_jerk_thresh,
             biquad_fs_hz=self.cfg.motion_filter_fs_hz,
             rate_mode=self.cfg.motion_filter_rate_mode,
+            heading_estimator=self.cfg.heading_estimator,
+            heading_sway_amp_m=self.cfg.heading_sway_amp_m,
+            heading_default_stride_s=self.cfg.heading_default_stride_s,
         )
         self.heading_tracker = SpatialHeadingTracker(self.cfg)
 
@@ -776,6 +874,24 @@ class SpatialFloorCore:
         self.heading_tracker._reset_anticipation()
         self._log_event(now_s, "HEADING_MODE", nxt)
         return nxt
+
+    def set_heading_estimator(self, name: str, now_s: float = 0.0) -> str:
+        """Cambia en caliente el estimador de rumbo (legacy | gait_cycle), independiente del modo de rumbo.
+
+        No altera la logica de ninguno de los dos; solo reinicia el estado interno del estimador entrante para
+        que no use historial acumulado mientras estaba inactivo. Las lineas ya ancladas al mundo no se tocan.
+        """
+        nxt = "gait_cycle" if str(name).strip().lower() == "gait_cycle" else "legacy"
+        if nxt == self.cfg.heading_estimator and nxt == self.motion_filter.heading_estimator_mode:
+            return nxt
+        self.cfg.heading_estimator = nxt
+        self.motion_filter.set_heading_estimator(nxt)
+        self.heading_tracker._reset_cycle_dev()
+        self._log_event(now_s, "HEADING_ESTIMATOR", nxt)
+        return nxt
+
+    def toggle_heading_estimator(self, now_s: float = 0.0) -> str:
+        return self.set_heading_estimator("legacy" if self.cfg.heading_estimator == "gait_cycle" else "gait_cycle", now_s)
 
     def toggle_stable_hybrid(self, now_s: float = 0.0) -> str:
         """Alterna directamente entre modo Estable (move_aligned) e Híbrido (hybrid_preview)."""
@@ -1212,6 +1328,7 @@ class SpatialFloorCore:
                 visibility_reason=reason,
                 floor_calib_state=self.floor_calib_state,
                 heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
                 recenter_gen=self.recenter_gen,
                 pose_status=latest.status if latest is not None else 1,
                 pos_ros=pos_t,
@@ -1267,6 +1384,7 @@ class SpatialFloorCore:
                 visibility_reason="SIN CALIBRAR SUELO (pulsa C de pie o T en suelo)",
                 floor_calib_state=self.floor_calib_state,
                 heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
                 recenter_gen=self.recenter_gen or int(latest.recenter_gen),
                 pose_status=latest.status,
                 pos_ros=tuple(float(v) for v in latest.pos_ros),
@@ -1346,7 +1464,12 @@ class SpatialFloorCore:
             self._log_event(
                 t_now,
                 ev_kind,
-                f"track={self.track.track_id} hdg={math.degrees(math.atan2(new_track_heading[1], new_track_heading[0])):+.1f}deg",
+                f"track={self.track.track_id} hdg={math.degrees(math.atan2(new_track_heading[1], new_track_heading[0])):+.1f}deg"
+                + (
+                    f" {self.heading_tracker.last_realign_info}"
+                    if (ev_kind == "TRACK_REALIGNED_TO_MOVE" and self.heading_tracker.last_realign_info)
+                    else ""
+                ),
             )
 
         lines = self._update_track_rows(latest.pos_ros[:2], t_now, dt_step=dt_step)
@@ -1482,6 +1605,7 @@ class SpatialFloorCore:
             visibility_reason=vis_reason,
             floor_calib_state=self.floor_calib_state,
             heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
             recenter_gen=self.recenter_gen,
             pose_status=latest.status,
             pos_ros=tuple(float(v) for v in latest.pos_ros),
