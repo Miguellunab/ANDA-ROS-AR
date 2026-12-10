@@ -75,6 +75,7 @@ Opciones de run / record:
   --no-audio               Inicia con metronomo auditivo apagado (activar luego con [A])
   --no-visual              Inicia sin referencias visuales en gafas (activar luego con [I])
   --bpm N                  BPM inicial (ej. 80, 100, 120; por defecto perfil YAML=80)
+  --estimator EST          Estimador de rumbo inicial: nuevo (ciclo de marcha) | original (ventana 0.45 s); tecla [E] alterna en vivo
   --cue-mode MODO          Modo de metronomo: fixed | auto_fixed | adaptive (defecto YAML)
   --nudge-pct PCT          Adelanto sobre cadencia en % (0..10, defecto YAML=5.0)
   --max-gain-pct PCT       Tope maximo sobre cadencia basal en % (0..10, defecto YAML=10.0)
@@ -244,6 +245,7 @@ cmd_run_or_record() {
   local audio_bpm_arg="-1.0"
   local audio_volume_arg="-1.0"
   local audio_device_arg=""
+  local heading_estimator_arg=""
   local audio_cue_mode_arg=""
   local audio_nudge_pct_arg="-1.0"
   local audio_max_gain_pct_arg="-1.0"
@@ -285,6 +287,14 @@ cmd_run_or_record() {
         ;;
       --bpm)
         audio_bpm_arg="${2:?--bpm requiere BPM}"
+        shift 2
+        ;;
+      --estimator)
+        case "${2:?--estimator requiere nuevo|original}" in
+          nuevo|new|gait_cycle) heading_estimator_arg="gait_cycle" ;;
+          original|legacy|viejo) heading_estimator_arg="legacy" ;;
+          *) echo "ERROR: --estimator debe ser nuevo|original" >&2; exit 2 ;;
+        esac
         shift 2
         ;;
       --cue-mode)
@@ -436,6 +446,9 @@ cmd_run_or_record() {
   fi
   if [[ -n "$audio_device_arg" ]]; then
     launch_args="${launch_args} audio_device:='${audio_device_arg}'"
+  fi
+  if [[ -n "$heading_estimator_arg" ]]; then
+    launch_args="${launch_args} heading_estimator:='${heading_estimator_arg}'"
   fi
   if [[ -n "$audio_cue_mode_arg" ]]; then
     launch_args="${launch_args} audio_cue_mode:='${audio_cue_mode_arg}'"
@@ -636,7 +649,8 @@ case "$SUBCMD" in
       "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v032_preview.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v031_spatial.py" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_v03_core.py" "$@"
+      "$REPO_DIR/src/anda_ar_v03/test/test_v03_core.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_robust_walking_heading.py" "$@"
     ;;
   package-zip)
     shift

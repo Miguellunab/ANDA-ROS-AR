@@ -162,6 +162,14 @@ class RealtimeMotionFilter:
         self._pause_since_s: Optional[float] = None
         self._last_move_dir_xy: Optional[np.ndarray] = None
 
+    def set_heading_estimator(self, mode: str) -> None:
+        """Conmuta legacy <-> gait_cycle en caliente; el estimador entrante parte sin historial."""
+        new = "gait_cycle" if str(mode).strip().lower() == "gait_cycle" else "legacy"
+        if new != self.heading_estimator_mode:
+            self._cycle_est.reset()
+            self._last_move_dir_xy = None
+        self.heading_estimator_mode = new
+
     def reset(self) -> None:
         self._biquad.reset()
         self._dt_ema = None

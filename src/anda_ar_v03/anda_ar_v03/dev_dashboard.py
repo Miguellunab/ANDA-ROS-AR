@@ -1381,6 +1381,12 @@ def compose_v034_dashboard(
     cv2.rectangle(canvas, (panel_w - 214, 5), (panel_w - 12, 29), (16, 20, 26), -1)
     cv2.rectangle(canvas, (panel_w - 214, 5), (panel_w - 12, 29), mode_col, 1)
     cv2.putText(canvas, mode_txt, (panel_w - 204, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.44, mode_col, 1, cv2.LINE_AA)
+    est_new = status.heading_estimator == "gait_cycle"
+    est_txt = "RUMBO: NUEVO [E]" if est_new else "RUMBO: ORIGINAL [E]"
+    est_col = (255, 190, 70) if est_new else (190, 190, 200)
+    cv2.rectangle(canvas, (panel_w - 214 - 212, 5), (panel_w - 226, 29), (16, 20, 26), -1)
+    cv2.rectangle(canvas, (panel_w - 214 - 212, 5), (panel_w - 226, 29), est_col, 1)
+    cv2.putText(canvas, est_txt, (panel_w - 214 - 204, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.44, est_col, 1, cv2.LINE_AA)
 
     if save_toast:
         is_inc = "INCIDENCIA" in save_toast.upper()

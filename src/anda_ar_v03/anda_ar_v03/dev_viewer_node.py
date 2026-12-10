@@ -36,6 +36,7 @@ V034_KEYBINDINGS = {
     "v": "toggle_record",
     "m/space": "mark_incident",
     "b": "toggle_stable_hybrid",
+    "e": "toggle_heading_estimator",
     "p": "toggle_near_proximity",
     "f": "toggle_motion_filter_mode",
     "o": "toggle_projection_overlay",
@@ -259,6 +260,8 @@ class DevViewerNode(Node):
             self.send_ctrl({"cmd": "mark_incident"})
         elif key in (ord("b"), ord("B")):
             self.send_ctrl({"cmd": "toggle_stable_hybrid"})
+        elif key in (ord("e"), ord("E")):
+            self.send_ctrl({"cmd": "toggle_heading_estimator"})
         elif key in (ord("p"), ord("P")):
             self.send_ctrl({"cmd": "toggle_near_proximity"})
         elif key in (ord("f"), ord("F")):

@@ -88,6 +88,7 @@ class AndaV03Node(Node):
         self.declare_parameter("engine_mode", "ai_v030")
         self.declare_parameter("auto_calibrate", True)
         self.declare_parameter("heading_mode", "auto")
+        self.declare_parameter("heading_estimator", "")
         self.declare_parameter("show_tile_grid", False)
         self.declare_parameter("step_spacing_m", -1.0)
         self.declare_parameter("tile_grid_spacing_m", -1.0)
@@ -148,6 +149,9 @@ class AndaV03Node(Node):
                 self.calib.spatial_dev.down_gaze_enabled = True
             elif raw_dg in ("false", "0", "no"):
                 self.calib.spatial_dev.down_gaze_enabled = False
+            raw_he = str(self.get_parameter("heading_estimator").value or "").strip().lower()
+            if raw_he in ("legacy", "gait_cycle"):
+                self.calib.spatial_dev.heading_estimator = raw_he
             raw_np = str(self.get_parameter("near_proximity_enabled").value or "").strip().lower()
             if raw_np in ("true", "1", "yes"):
                 self.calib.spatial_dev.near_proximity_enabled = True
@@ -916,6 +920,14 @@ class AndaV03Node(Node):
                 mode_val = self.spatial_core.cycle_heading_mode(now_s)
             self._record_event("HEADING_MODE", {"mode": mode_val})
             self._record_params_snapshot("cycle_heading_mode")
+        elif cmd in ("toggle_heading_estimator", "set_heading_estimator") and self.spatial_core is not None:
+            with self._lock:
+                if cmd == "set_heading_estimator":
+                    est_val = self.spatial_core.set_heading_estimator(str(data.get("estimator", "")), now_s)
+                else:
+                    est_val = self.spatial_core.toggle_heading_estimator(now_s)
+            self._record_event("HEADING_ESTIMATOR", {"estimator": est_val, "heading_mode": self.spatial_core.cfg.heading_mode})
+            self._record_params_snapshot("toggle_heading_estimator")
         elif cmd == "toggle_stable_hybrid" and self.spatial_core is not None:
             with self._lock:
                 mode_val = self.spatial_core.toggle_stable_hybrid(now_s)
@@ -1097,6 +1109,7 @@ class AndaV03Node(Node):
                     "state_code": st_cur.state_code,
                     "motion_state": st_cur.motion_state,
                     "heading_mode": st_cur.heading_mode,
+                    "heading_estimator": st_cur.heading_estimator,
                     "pose_status": st_cur.pose_status,
                     "pos_ros": [round(float(v), 4) for v in st_cur.pos_ros],
                     "ypr_deg": [round(float(v), 2) for v in st_cur.ypr_deg],
@@ -1485,6 +1498,7 @@ class AndaV03Node(Node):
                             "metronome_volume": ast_rec.volume,
                             "metronome_beat_count": ast_rec.beat_count,
                             "heading_mode": st_sp.heading_mode,
+                            "heading_estimator": st_sp.heading_estimator,
                             "track_heading_deg": round(float(st_sp.track_heading_deg), 2),
                             "move_heading_deg": round(float(st_sp.move_heading_deg), 2)
                             if st_sp.move_heading_deg is not None
@@ -1637,6 +1651,7 @@ class AndaV03Node(Node):
                 "reason": st.visibility_reason,
                 "floor_calib_state": st.floor_calib_state,
                 "heading_mode": st.heading_mode,
+                "heading_estimator": st.heading_estimator,
                 "gen": st.recenter_gen,
                 "pose_status": st.pose_status,
                 "world_lines": st.world_lines,
