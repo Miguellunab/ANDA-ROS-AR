@@ -36,7 +36,7 @@ from anda_ar_v03.audio_metronome import (
     classify_bpm_level,
     compute_assistance_modality,
 )
-from anda_ar_v03.calibration import load_calibration_config, save_calibration_config
+from anda_ar_v03.calibration import load_calibration_config, resolve_heights, save_calibration_config
 from anda_ar_v03.dev_dashboard import (
     compose_dev_dashboard,
     compose_preview_dashboard,
@@ -90,6 +90,8 @@ class AndaV03Node(Node):
         self.declare_parameter("models_dir", os.environ.get("ANDA_MODELS_DIR", "/Volumes/HumanDev/anda_env/models"))
         self.declare_parameter("model_id", "auto")
         self.declare_parameter("eye_height_m", -1.0)
+        self.declare_parameter("user_stature_m", -1.0)
+        self.declare_parameter("physical_eye_height_m", -1.0)
         self.declare_parameter("perception_target_fps", -1.0)
         self.declare_parameter("engine_mode", "ai_v030")
         self.declare_parameter("auto_calibrate", True)
@@ -128,6 +130,23 @@ class AndaV03Node(Node):
         eye_override = float(self.get_parameter("eye_height_m").value)
         if eye_override > 0.2:
             self.calib.gait.eye_height_m = eye_override
+        # Alturas separadas: la fisica (estatura / gafas) no cambia la de render salvo que no se fije esta ultima.
+        stature = float(self.get_parameter("user_stature_m").value)
+        phys_ovr = float(self.get_parameter("physical_eye_height_m").value)
+        if stature > 0.5:
+            self.calib.gait.user_stature_m = stature
+        if phys_ovr > 0.2:
+            self.calib.gait.physical_eye_height_m = phys_ovr
+        phys_h, render_h = resolve_heights(
+            self.calib.gait.user_stature_m,
+            self.calib.gait.physical_eye_height_m,
+            eye_override if eye_override > 0.2 else 0.0,
+            self.calib.gait.render_height_gain,
+        )
+        if phys_h > 0.0:
+            self.calib.gait.physical_eye_height_m = phys_h
+        if eye_override <= 0.2 and (stature > 0.5 or phys_ovr > 0.2) and render_h > 0.0:
+            self.calib.gait.eye_height_m = render_h
         fps_override = float(self.get_parameter("perception_target_fps").value)
         if fps_override > 0.0:
             self.calib.gait.perception_target_fps = fps_override
@@ -938,6 +957,12 @@ class AndaV03Node(Node):
                 f"| modo={self.spatial_core.cfg.heading_mode}"
             )
             self._record_params_snapshot("toggle_heading_estimator")
+        elif cmd == "toggle_tracker_health" and self.spatial_core is not None:
+            with self._lock:
+                on = self.spatial_core.toggle_tracker_health(now_s)
+            self._record_event("TRACKER_HEALTH_GUARD", {"enabled": on})
+            self.get_logger().info(f"Guarda de salud del tracker -> {'ON' if on else 'OFF'}")
+            self._record_params_snapshot("toggle_tracker_health")
         elif cmd == "toggle_stable_hybrid" and self.spatial_core is not None:
             with self._lock:
                 mode_val = self.spatial_core.toggle_stable_hybrid(now_s)
@@ -1321,7 +1346,7 @@ class AndaV03Node(Node):
                 step_ctx = None
                 with self._lock:
                     if self.spatial_core is not None:
-                        sample = self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, now_s)
+                        sample = self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, now_s, imu_6=pkt.get("imu"))
                         if status == 0 and self._last_pose_gen != 0 and gen != self._last_pose_gen:
                             self._gait_tracker.reset(clear_total_steps=False)
                         if status == 0:
@@ -1509,6 +1534,12 @@ class AndaV03Node(Node):
                             "metronome_beat_count": ast_rec.beat_count,
                             "heading_mode": st_sp.heading_mode,
                             "heading_estimator": st_sp.heading_estimator,
+                            "tracker_health": st_sp.tracker_health,
+                            "tracker_health_reason": st_sp.tracker_health_reason,
+                            "tracker_risk": round(float(st_sp.tracker_risk), 3),
+                            "tracker_guard_on": bool(st_sp.tracker_guard_on),
+                            "floor_h_target_m": None if st_sp.floor_h_target_m is None else round(float(st_sp.floor_h_target_m), 3),
+                            "z_floor_m": None if st_sp.z_floor_m is None else round(float(st_sp.z_floor_m), 3),
                             "track_heading_deg": round(float(st_sp.track_heading_deg), 2),
                             "move_heading_deg": round(float(st_sp.move_heading_deg), 2)
                             if st_sp.move_heading_deg is not None
