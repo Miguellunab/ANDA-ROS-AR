@@ -224,3 +224,15 @@ la misma escena y el visor en el mismo estado. Los JSON incluyen el identificado
 del algoritmo, CPU de ANDA, frecuencia de planificación, p95 del tiempo de
 planificación y recepción RGB. Las muestras incluyen la antigüedad de pose y el
 contador acumulado de paquetes descartados.
+
+---
+
+## 9. Optimizaciones nativas C++/GLES2 y estabilidad VIO en UNO Q
+
+Además de `--floor-algorithm optimized` y V4L2 en Python, la rama incorpora optimizaciones en el puente nativo C++ (`anda_ar_linux`) y el runtime directo para evitar contención de CPU/IMU sin alterar la matemática V0.3.3:
+
+- **Mutex IMU dedicado (`g_imu.mtx`) + callbacks Carina mínimos:** el hilo IMU a 1000 Hz ya no se bloquea con GLES2 ni con la escena JSON, y `pose_cb`/`vsync_cb`/`stereo_cb` permanecen desactivados por defecto (usa `--vio-diag` si necesitas diagnóstico estéreo).
+- **UDP pose→core desacoplado a 30 Hz (`--udp-tx-hz 30`):** `anda_ar_linux` mantiene el polling Carina y la predicción de render a 60 Hz en C++, pero envía al núcleo Python a 30 Hz y omite la segunda consulta predictiva cuando no hay líneas visibles.
+- **Render GLES2 inteligente y visor limitado (`--dev-fps 6`):** tras 3 frames negros detiene `glClear`/`SDL_GL_SwapWindow` hasta que vuelvan las líneas (anulable con `--always-swap`), el bucle Python usa `select.select()` y el visor web limita la composición a `--dev-fps 6`.
+- **Afinidad de CPU (`--pin-cpus`):** asigna núcleos `0-2` a `libcarina_vio.so` + GLES2 y el núcleo `3` al núcleo espacial Python / visor web (`./scripts/anda-unoq run --eco --direct --pin-cpus`).
+- **Diagnóstico y reinicio VIO en vivo (`set reset-vio`):** `perf` y el visor web muestran `CPU@...MHz`, `vio_spd` (`pose_speed_mps`) y `vio_drift_suspect`. Si aparece deriva en reposo o tras pérdida de tracking, ejecuta `./scripts/anda-unoq set reset-vio`.

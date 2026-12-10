@@ -9,6 +9,7 @@ import dataclasses
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import struct
@@ -79,6 +80,7 @@ class DirectSpatialRuntime:
         record_dir: str = "",
         recordings_root: Optional[str | Path] = None,
         plan_period_s: float = 0.033,
+        dev_fps: float = 6.0,
         core_metrics_path: str = "",
         native_metrics_path: str = "",
         rgb_device: str = "",
@@ -112,12 +114,15 @@ class DirectSpatialRuntime:
         self._optimized = floor_algorithm == "optimized"
         self._pose_timeout_s = 0.20 if self._optimized else 0.45
         self._pose_packets_dropped = 0
+        self.dev_fps = max(1.0, float(dev_fps))
+        compute_rgb_vis = bool(enable_rgb or bool(rgb_device) or int(web_port) > 0 or bool(record_dir))
         self.spatial_core = SpatialFloorCore(
             self.calib,
             auto_calibrate_on_lock=bool(auto_calibrate),
             heading_mode=self.calib.spatial_dev.heading_mode,
             show_tile_grid=bool(show_tile_grid),
             batch_projection=self._optimized,
+            compute_rgb_visibility=compute_rgb_vis,
         )
 
         self._lock = threading.Lock()
@@ -291,6 +296,9 @@ class DirectSpatialRuntime:
         if cmd == "recenter":
             self._send_native_cmd({"cmd": "recenter"})
             self._record_event("RECENTER_CMD")
+        elif cmd == "reset_vio":
+            self._send_native_cmd({"cmd": "reset_vio"})
+            self._record_event("RESET_VIO_CMD")
         elif cmd == "toggle_record":
             with self._recorder_lock:
                 is_rec = self._recorder is not None
@@ -530,7 +538,7 @@ class DirectSpatialRuntime:
             except Exception:
                 continue
             self._udp_rx_count += 1
-            self.ingest_pose_packet(pkt, None if self._optimized else now_s)
+            self.ingest_pose_packet(pkt, None if self._optimized else time.monotonic())
 
     def step_once(self, now_s: Optional[float] = None) -> SpatialStatus:
         t_s = time.monotonic() if now_s is None else float(now_s)
@@ -606,12 +614,15 @@ class DirectSpatialRuntime:
         ms_arr = list(self._plan_ms_win)
         with self._lock:
             params = self.spatial_core.live_parameters()
+            latest = self.spatial_core.pose_buffer.latest
+            compute_rgb_vis = self.spatial_core.compute_rgb_visibility
         metrics = {
             "runtime": "direct",
             "floor_algorithm": self.floor_algorithm,
+            "compute_rgb_visibility": compute_rgb_vis,
             "pose_packets_dropped": self._pose_packets_dropped,
             "pose_age_ms": round(max(0.0, (now_s - latest.mono_ns * 1e-9) * 1000), 2)
-            if (latest := self.spatial_core.pose_buffer.latest) is not None else None,
+            if latest is not None else None,
             "params": params,
             "ts_wall": time.time(),
             "plan_hz": round((cur[0] - prev[0]) / dt, 2),
@@ -753,6 +764,8 @@ class DirectSpatialRuntime:
 
     def _render_loop(self) -> None:
         last_rec_rgb_ns = -1
+        last_web_render_tp = 0.0
+        min_render_dt = 1.0 / max(1.0, float(self.dev_fps))
         while not self._stop_evt.is_set():
             self._render_evt.wait(timeout=0.12)
             self._render_evt.clear()
@@ -762,6 +775,10 @@ class DirectSpatialRuntime:
             with self._video_lock:
                 rec_wanted = self._video_dir is not None
             if not (need_web or rec_wanted):
+                continue
+
+            now_m = time.monotonic()
+            if (not rec_wanted) and need_web and (now_m - last_web_render_tp) < min_render_dt:
                 continue
 
             if self._optimized:
@@ -798,6 +815,8 @@ class DirectSpatialRuntime:
             except Exception:
                 continue
             self._render_count += 1
+            if need_web:
+                last_web_render_tp = time.monotonic()
 
             if rec_wanted and snap.latest_rgb_mono_ns > 0 and snap.latest_rgb_mono_ns != last_rec_rgb_ns:
                 last_rec_rgb_ns = snap.latest_rgb_mono_ns
@@ -851,7 +870,13 @@ class DirectSpatialRuntime:
                 self.step_once(now_s)
                 while next_plan <= now_s:
                     next_plan += self.plan_period_s
-            time.sleep(0.005)
+                now_s = time.monotonic()
+            wait_s = max(0.0, min(0.02, next_plan - now_s))
+            if wait_s > 0.0:
+                try:
+                    select.select([self.rx_sock, self.ctrl_sock], [], [], wait_s)
+                except OSError:
+                    time.sleep(min(wait_s, 0.005))
 
     def close(self) -> None:
         self._stop_evt.set()
@@ -899,6 +924,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--rgb-device", default="", help="Dispositivo de cámara RGB V4L2")
     parser.add_argument("--floor-algorithm", choices=("original", "optimized"), default="original")
     parser.add_argument("--rgb-fps", type=int, default=15, help="Frecuencia solicitada a V4L2")
+    parser.add_argument("--dev-fps", type=float, default=6.0, help="Limite FPS de composicion del visor web")
     parser.add_argument("--web-port", type=int, default=0)
     parser.add_argument("--web-host", default="0.0.0.0")
     parser.add_argument("--record-dir", default="")
@@ -926,6 +952,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         ctrl_udp_port=args.ctrl_udp_port,
         status_udp_port=args.status_udp_port,
         enable_rgb=args.enable_rgb,
+        dev_fps=args.dev_fps,
         web_port=args.web_port,
         web_host=args.web_host,
         record_dir=args.record_dir,
