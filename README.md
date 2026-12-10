@@ -2,6 +2,22 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
+## VITURE Luma Ultra Hardware Bridge (`development/viture-hardware-bridge`)
+
+Puente nativo en C++ sobre el SDK oficial de VITURE (Carina **v2.4.3**) y paquete modular `anda_viture_bridge` para ROS 2 Jazzy + **Fast Pose Provider**.
+
+```bash
+./scripts/viture-diag --no-probe
+./scripts/viture-usb-map --watch
+make -C native/viture_bridge -j2
+./scripts/viture-6dof-eco --dof 6 --duration 15 --record-csv .viture-captures/eco_6dof_pose.csv
+./scripts/viture-monitor --duration 15 --record-csv .viture-captures/benchmark_01
+python3 scripts/viture-analyze-csv.py .viture-captures/benchmark_01_pose.csv --imu .viture-captures/benchmark_01_imu.csv
+./scripts/viture-stream
+```
+
+Consulta [la guía ANDA ECO y diagnóstico USB](docs/ANDA_ECO_Y_DIAGNOSTICO_USB.md), [la guía de puente hardware VITURE](docs/VITURE_HARDWARE_BRIDGE.md) y [el contrato de datos con Codex](docs/VITURE_CODEX_CONTRACT.md).
+
 ## ANDA V0.2.6 · Persistencia espacial, referencias transversales y corredor secundario
 
 La rama `development/v0.2.6` recupera la persistencia espacial por fila (`spacing_m=0.44`, `cantidad=6`, `min_length_m=0.18`), distingue dirección real de marcha frente a oscilaciones de cabeza, incorpora regularización de alabeo (`SE(3)` proactivo) para eliminar diagonales innecesarias, reduce la dependencia de parpadeos puntuales de SegFormer mediante memoria espacial confirmada y trata el corredor completo como secundario frente al suelo confiable delante del usuario.
