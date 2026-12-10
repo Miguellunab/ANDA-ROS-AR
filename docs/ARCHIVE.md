@@ -55,7 +55,9 @@ Respaldo adicional completo (todas las ramas y tags originales): `Backups/repo-r
 | `research/stereo-calibration-lab` | `7950abdc` | `lab/sensing-calibration` | test: make stereo calibration regression discoverable by pytest |
 | `research/uno-q-portability` | `ceb1e3b7` | `platform/hardware` | perf(uno-q): optimize native C++/GLES2 bridge, direct runtime event lo |
 
-## Versiones históricas (antes tags, ahora solo commit)
+## Versiones históricas (sin tag; solo commit)
+
+Incluye la generación Linux/Raspberry Pi (v0.1–v0.2.7, ROS 2 en Podman, lanzador `scripts/anda`), de la que solo se conservan las guías y estos commits.
 
 | Versión | Commit | Fecha |
 |---|---|---|

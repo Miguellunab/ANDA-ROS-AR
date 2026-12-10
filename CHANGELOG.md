@@ -39,9 +39,6 @@ Anclaje sin ArUco / pipeline ArUco completo.
 ## [0.1.0-preview] · 2026-12-09 · pre-release
 Port de macOS v0.3.3 a Linux ARM64: render GLES2, bucle directo, visor web, app GTK y diagnóstico de deriva VIO. Rama `platform/hardware`. Sin validación física registrada en este repositorio. Ver [nota](docs/releases/unoq-v0.1.0-preview.md).
 
-# Linux (`linux-v…`, generación histórica)
+# Linux (v0.1–v0.2.x, histórica, sin tags)
 
-## [0.2.6] · 2026-12-02
-Última versión de la generación Linux: anclaje sin marcadores, persistencia espacial, regularización de alabeo. Ver [nota](docs/releases/linux-v0.2.6.md).
-## [0.1] · 2026-12-01
-Primer pipeline completo con ArUco. Ver [docs/ANDA_V01.md](docs/ANDA_V01.md).
+Ver [docs/ARCHIVE.md](docs/ARCHIVE.md) y [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md).
