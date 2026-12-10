@@ -2,21 +2,19 @@
 
 Laboratorio de realidad aumentada para ANDA sobre ROS 2 Jazzy.
 
-## VITURE Luma Ultra Hardware Bridge (`development/viture-hardware-bridge`)
+## ANDA V0.3.1 · Núcleo espacial independiente de la IA (Carina 6DoF, modo controlado)
 
-Puente nativo en C++ sobre el SDK oficial de VITURE (Carina **v2.4.3**) y paquete modular `anda_viture_bridge` para ROS 2 Jazzy + **Fast Pose Provider**.
+La rama `development/v0.3.1` introduce un **núcleo espacial puro sin IA** (`anda_ar_v03.spatial_core`) sobre el 6DoF de las gafas **VITURE Luma Ultra** (conservando `V0.3.0` intacta): calibración explícita del plano del suelo (`C` de pie / `T` por toque / `+/-`/`[/]` altura), líneas transversales con identidad (`line_id`) y coordenadas mundiales inmutables (`0.000 mm` de deriva), rejilla de baldosas (`G`), separación sin lag entre orientación de cabeza y dirección real de movimiento, visor Mac permanente con FOV de gafas proyectado sobre RGB sincronizado y benchmark real (`anda-v031 benchmark`) que audita pose, timestamps, pérdidas de seguimiento y desapariciones.
+
+> **Advertencia**: el modo `spatial_dev` de V0.3.1 es **únicamente para desarrollo controlado** sobre suelo plano, despejado y conocido; no debe usarse como asistencia real en entornos desconocidos.
 
 ```bash
-./scripts/viture-diag --no-probe
-./scripts/viture-usb-map --watch
-make -C native/viture_bridge -j2
-./scripts/viture-6dof-eco --dof 6 --duration 15 --record-csv .viture-captures/eco_6dof_pose.csv
-./scripts/viture-monitor --duration 15 --record-csv .viture-captures/benchmark_01
-python3 scripts/viture-analyze-csv.py .viture-captures/benchmark_01_pose.csv --imu .viture-captures/benchmark_01_imu.csv
-./scripts/viture-stream
+/Volumes/HumanDev/ANDA-ROS-AR/scripts/anda-v031 build
+/Volumes/HumanDev/ANDA-ROS-AR/scripts/anda-v031 run --grid
+/Volumes/HumanDev/ANDA-ROS-AR/scripts/anda-v031 benchmark /Volumes/HumanDev/ANDA-V030-Recordings
 ```
 
-Consulta [la guía ANDA ECO y diagnóstico USB](docs/ANDA_ECO_Y_DIAGNOSTICO_USB.md), [la guía de puente hardware VITURE](docs/VITURE_HARDWARE_BRIDGE.md) y [el contrato de datos con Codex](docs/VITURE_CODEX_CONTRACT.md).
+Consulta [la guía de ANDA V0.3.1](docs/ANDA_V03_1.md) y [la guía de ANDA V0.3.0](docs/ANDA_V03_0.md).
 
 ## ANDA V0.2.6 · Persistencia espacial, referencias transversales y corredor secundario
 
@@ -59,18 +57,6 @@ python3 research/v024/evaluate_v024.py
 ```
 
 Consulta [la guía de ANDA V0.2.4](docs/ANDA_V02_4.md).
-
-### Orientación rápida experimental
-
-`fast_pose:=true` habilita la reproyección de líneas ya ancladas usando giro y pose visual reciente. Está desactivada por defecto. Para verificarla en ROS 2 Jazzy sin hardware:
-
-```bash
-./scripts/anda build
-mkdir -p .replay-lab
-./scripts/anda replay fast-pose --out .replay-lab/resultado-pose --bag .replay-lab/fast-pose
-```
-
-Consulta [la configuración de la ruta rápida, el replay y las limitaciones físicas](docs/FAST_POSE_PROVIDER.md).
 
 ## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y líneas estables
 
@@ -418,6 +404,17 @@ Consulta [Arquitectura](docs/ARCHITECTURE.md), [Coordinación](docs/COORDINATION
 
 El paquete `anda_ar_algorithm` reutiliza el corredor observado y el anclaje de Simulacion-ANDA. Recibe pose, ocupación y altura mediante interfaces Python y devuelve extremos 3D, IDs y opacidad. Para trabajar con el módulo aislado, consulta el [contrato y las pruebas de fase 2E](docs/PHASE_2E_ALGORITHM.md).
 
-### Banco Raspberry Pi 4 con USB y CSI
+## VITURE Luma Ultra
 
-La rama `development/pi4-hardware` integra Fast Pose como salida opcional sobre V0.2.6 y conserva la ejecución USB con el perfil `pi4`. El banco en el host captura USB y CSI de forma independiente o simultánea y permite calibrar, rectificar y medir profundidad offline en escenas estáticas. [Preparación, contratos y actualización](docs/PI4_HARDWARE.md)
+El proveedor frontal UVC y el visor óptico Wayland viven en `tools/viture`. El
+visor muestra los patrones verdes sobre negro. Desde la raíz del repositorio:
+
+```bash
+python3 tools/viture/camera.py probe
+python3 tools/viture/render.py --list
+python3 tools/viture/render.py --output HDMI-A-1 --pattern lines
+```
+
+Usa escritorio extendido y el conector que anuncie `--list`. **Espacio** oculta
+la imagen y **Esc** cierra. Consulta la [guía VITURE](docs/viture-camera-renderer.md)
+para el perfil RGB, los resultados USB, ROS 2 y el contrato de pose con AGY.

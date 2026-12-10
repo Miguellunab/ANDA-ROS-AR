@@ -1,0 +1,1603 @@
+"""Núcleo espacial puro (sin IA) para ANDA V0.3.1 en modo de desarrollo controlado."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import math
+from typing import Deque, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from anda_ar_v03.calibration import AndaCalibrationConfig, SpatialDevConfig
+from anda_ar_v03.motion_filter import MotionEstimate, RealtimeMotionFilter
+from anda_ar_v03.pose_buffer import (
+    PoseBuffer,
+    PoseSample,
+    batch_floor_visibility,
+    display_camera_transform_gl,
+    display_floor_near_bound_along_track,
+    gl_pose_to_ros,
+    head_forward_xy_from_quat,
+    project_world_points_to_display,
+    quad_visible_in_display,
+    quad_visible_in_rgb,
+    ros_point_to_gl,
+    ros_quat_to_ypr_deg,
+)
+
+
+def _normalize_2d(v: np.ndarray) -> np.ndarray:
+    arr = np.asarray(v, dtype=np.float64).reshape(2)
+    n = float(np.linalg.norm(arr))
+    if not math.isfinite(n) or n < 1e-9:
+        return np.array([1.0, 0.0], dtype=np.float64)
+    return arr / n
+
+
+def _signed_angle_deg(a: np.ndarray, b: np.ndarray) -> float:
+    ua = _normalize_2d(a)
+    ub = _normalize_2d(b)
+    cross = float(ua[0] * ub[1] - ua[1] * ub[0])
+    dot = float(np.clip(ua[0] * ub[0] + ua[1] * ub[1], -1.0, 1.0))
+    return math.degrees(math.atan2(cross, dot))
+
+
+def _point_to_segment_2d_dist(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom < 1e-12:
+        return float(np.linalg.norm(p - a))
+    t = float(np.clip(np.dot(p - a, ab) / denom, 0.0, 1.0))
+    proj = a + t * ab
+    return float(np.linalg.norm(p - proj))
+
+
+def _segments_intersect_2d(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> bool:
+    def ccw(p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> float:
+        return float((p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0]))
+
+    d1 = ccw(a0, a1, b0)
+    d2 = ccw(a0, a1, b1)
+    d3 = ccw(b0, b1, a0)
+    d4 = ccw(b0, b1, a1)
+    if ((d1 > 0.0 and d2 < 0.0) or (d1 < 0.0 and d2 > 0.0)) and (
+        (d3 > 0.0 and d4 < 0.0) or (d3 < 0.0 and d4 > 0.0)
+    ):
+        return True
+    eps = 1e-9
+    if abs(d1) <= eps and _point_to_segment_2d_dist(b0, a0, a1) <= eps:
+        return True
+    if abs(d2) <= eps and _point_to_segment_2d_dist(b1, a0, a1) <= eps:
+        return True
+    if abs(d3) <= eps and _point_to_segment_2d_dist(a0, b0, b1) <= eps:
+        return True
+    if abs(d4) <= eps and _point_to_segment_2d_dist(a1, b0, b1) <= eps:
+        return True
+    return False
+
+
+def segment_2d_distance(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> float:
+    """Distancia euclidiana mínima en el plano XY entre dos segmentos 2D (0.0 si se cruzan)."""
+    if _segments_intersect_2d(a0, a1, b0, b1):
+        return 0.0
+    return min(
+        _point_to_segment_2d_dist(a0, b0, b1),
+        _point_to_segment_2d_dist(a1, b0, b1),
+        _point_to_segment_2d_dist(b0, a0, a1),
+        _point_to_segment_2d_dist(b1, a0, a1),
+    )
+
+
+@dataclass
+class SpatialLine:
+    """Línea transversal fija en coordenadas métricas del plano Z = z_floor_m."""
+
+    line_id: int
+    track_id: int
+    row_index: int
+    center_xy: np.ndarray
+    tangent_xy: np.ndarray
+    normal_xy: np.ndarray
+    length_m: float
+    thickness_m: float
+    z_floor_m: float
+    created_s: float
+    opacity: float = 1.0
+    dist_along_track_m: float = 0.0
+    in_glasses_fov: bool = False
+    in_rgb_fov: bool = False
+    local_opacity: float = 1.0
+    is_retiring: bool = False
+    spawn_delay_s: float = 0.0
+    retire_duration_s: float = 0.65
+
+    def endpoints_xy(self) -> Tuple[np.ndarray, np.ndarray]:
+        half_l = 0.5 * self.length_m
+        return (
+            self.center_xy - half_l * self.tangent_xy,
+            self.center_xy + half_l * self.tangent_xy,
+        )
+
+    def corners_xy(self) -> np.ndarray:
+        """Devuelve las 4 esquinas (4, 2) en orden perimetral sobre el plano del suelo."""
+        half_l = 0.5 * self.length_m
+        half_t = 0.5 * self.thickness_m
+        p_left = self.center_xy - half_l * self.tangent_xy
+        p_right = self.center_xy + half_l * self.tangent_xy
+        t_vec = half_t * self.normal_xy
+        return np.array(
+            [
+                p_left - t_vec,
+                p_right - t_vec,
+                p_right + t_vec,
+                p_left + t_vec,
+            ],
+            dtype=np.float64,
+        )
+
+    def corners_world(self) -> np.ndarray:
+        """Devuelve las 4 esquinas (4, 3) en mundo ROS REP-103."""
+        c_xy = self.corners_xy()
+        return np.column_stack([c_xy, np.full(4, float(self.z_floor_m), dtype=np.float64)])
+
+    def to_gl_quad(self) -> List[float]:
+        """Serializa el quad en coordenadas Carina OpenGL (13 floats: 4 vértices + opacidad)."""
+        flat: List[float] = []
+        z_fl = float(self.z_floor_m)
+        for xy in self.corners_xy():
+            gx, gy, gz = ros_point_to_gl((float(xy[0]), float(xy[1]), z_fl))
+            flat.extend([round(gx, 4), round(gy, 4), round(gz, 4)])
+        flat.append(round(float(self.opacity), 3))
+        return flat
+
+
+@dataclass
+class SpatialTrack:
+    """Sistema local de fila longitudinal fijo en el plano del suelo."""
+
+    track_id: int
+    origin_xy: np.ndarray
+    heading_xy: np.ndarray
+    tangent_xy: np.ndarray  # vector derecho (+hy, -hx) en ROS XY
+    phase_offset_m: float = 0.0
+    lines_by_row: Dict[int, SpatialLine] = field(default_factory=dict)
+
+    @classmethod
+    def create(
+        cls,
+        track_id: int,
+        origin_xy: np.ndarray,
+        heading_xy: np.ndarray,
+        phase_offset_m: float = 0.0,
+    ) -> "SpatialTrack":
+        h = _normalize_2d(heading_xy)
+        t = np.array([h[1], -h[0]], dtype=np.float64)
+        return cls(
+            track_id=int(track_id),
+            origin_xy=np.asarray(origin_xy, dtype=np.float64).reshape(2).copy(),
+            heading_xy=h,
+            tangent_xy=t,
+            phase_offset_m=float(phase_offset_m),
+        )
+
+    def world_to_local(self, xy: np.ndarray) -> Tuple[float, float]:
+        rel = np.asarray(xy, dtype=np.float64).reshape(2) - self.origin_xy
+        return float(np.dot(rel, self.heading_xy)), float(np.dot(rel, self.tangent_xy))
+
+    def local_to_world(self, s_m: float, u_m: float) -> np.ndarray:
+        return self.origin_xy + float(s_m) * self.heading_xy + float(u_m) * self.tangent_xy
+
+
+class SpatialHeadingTracker:
+    """Separa orientación instantánea de cabeza frente a dirección real de desplazamiento."""
+
+    def __init__(self, cfg: SpatialDevConfig) -> None:
+        self.cfg = cfg
+        self._history: Deque[Tuple[float, np.ndarray]] = deque()
+        self.head_fwd_xy: np.ndarray = np.array([1.0, 0.0], dtype=np.float64)
+        self.move_dir_xy: Optional[np.ndarray] = None
+        self.is_moving: bool = False
+        self.speed_mps: float = 0.0
+        self.head_vs_move_deg: Optional[float] = None
+        self.head_vs_track_deg: float = 0.0
+        self._turn_accum_disp_m: float = 0.0
+        self._prev_pos_xy: Optional[np.ndarray] = None
+        self._turn_sign: int = 0
+        self._anticipate_anchor_xy: Optional[np.ndarray] = None
+        self._anticipate_last_t_s: Optional[float] = None
+        self._anticipate_hold_s: float = 0.0
+        self._last_anticipate_s: float = -10.0
+        self.anticipate_progress: float = 0.0
+        self.last_realign_reason: str = "MOVE"
+        self._short_yaw_hist: Deque[Tuple[float, float]] = deque()
+        self._short_last_raw_yaw: Optional[float] = None
+        self._short_unwrapped_yaw: float = 0.0
+
+    def reset(self, initial_head_xy: Optional[np.ndarray] = None) -> None:
+        self._history.clear()
+        self.head_fwd_xy = _normalize_2d(initial_head_xy) if initial_head_xy is not None else np.array([1.0, 0.0])
+        self.move_dir_xy = None
+        self.is_moving = False
+        self.speed_mps = 0.0
+        self.head_vs_move_deg = None
+        self.head_vs_track_deg = 0.0
+        self._turn_accum_disp_m = 0.0
+        self._prev_pos_xy = None
+        self._turn_sign = 0
+        self._anticipate_anchor_xy = None
+        self._anticipate_last_t_s = None
+        self._anticipate_hold_s = 0.0
+        self.anticipate_progress = 0.0
+        self.last_realign_reason = "MOVE"
+        self._short_yaw_hist.clear()
+        self._short_last_raw_yaw = None
+        self._short_unwrapped_yaw = 0.0
+
+    def _reset_anticipation(self) -> None:
+        self._anticipate_anchor_xy = None
+        self._anticipate_last_t_s = None
+        self._anticipate_hold_s = 0.0
+        self.anticipate_progress = 0.0
+
+    def _check_move_realign(
+        self,
+        move_dir: np.ndarray,
+        step_dist: float,
+        track_heading_xy: np.ndarray,
+    ) -> Optional[np.ndarray]:
+        if self.cfg.heading_mode not in ("move_aligned", "hybrid_preview"):
+            self._turn_accum_disp_m = 0.0
+            self._turn_sign = 0
+            return None
+        diff_track = _signed_angle_deg(track_heading_xy, move_dir)
+        if abs(diff_track) >= self.cfg.turn_realign_deg:
+            sgn = 1 if diff_track >= 0.0 else -1
+            if sgn != self._turn_sign:
+                self._turn_sign = sgn
+                self._turn_accum_disp_m = 0.0
+            self._turn_accum_disp_m += step_dist
+            req_disp = (
+                min(self.cfg.turn_realign_disp_m, 0.10)
+                if abs(diff_track) >= 50.0
+                else self.cfg.turn_realign_disp_m
+            )
+            if self._turn_accum_disp_m >= req_disp:
+                self._turn_accum_disp_m = 0.0
+                self._turn_sign = 0
+                self.last_realign_reason = "MOVE"
+                return move_dir.copy()
+        else:
+            self._turn_accum_disp_m = 0.0
+            self._turn_sign = 0
+        return None
+
+    def update(
+        self,
+        pos_xy: np.ndarray,
+        quat_ros_xyzw: np.ndarray,
+        track_heading_xy: np.ndarray,
+        now_s: float,
+        motion: Optional[MotionEstimate] = None,
+        pitch_deg: Optional[float] = None,
+    ) -> Optional[np.ndarray]:
+        """Actualiza cabeza y movimiento; devuelve nuevo rumbo de pista si hay giro sostenido o anticipación."""
+        self.head_fwd_xy = head_forward_xy_from_quat(quat_ros_xyzw)
+        self.head_vs_track_deg = _signed_angle_deg(track_heading_xy, self.head_fwd_xy)
+        raw_yaw_rad = math.atan2(float(self.head_fwd_xy[1]), float(self.head_fwd_xy[0]))
+
+        xy = np.asarray(pos_xy, dtype=np.float64).reshape(2).copy()
+        t_now = float(now_s)
+        if self._history and (t_now < self._history[-1][0] or (t_now - self._history[-1][0]) > 1.2):
+            self._history.clear()
+            self._short_yaw_hist.clear()
+            self._short_last_raw_yaw = None
+            self._short_unwrapped_yaw = 0.0
+            self._prev_pos_xy = None
+            self._turn_accum_disp_m = 0.0
+            self._reset_anticipation()
+        if not self._history or t_now > self._history[-1][0]:
+            self._history.append((t_now, xy))
+
+        if self._short_last_raw_yaw is None:
+            self._short_unwrapped_yaw = raw_yaw_rad
+        else:
+            dyaw = raw_yaw_rad - self._short_last_raw_yaw
+            while dyaw > math.pi:
+                dyaw -= 2.0 * math.pi
+            while dyaw < -math.pi:
+                dyaw += 2.0 * math.pi
+            self._short_unwrapped_yaw += dyaw
+        self._short_last_raw_yaw = raw_yaw_rad
+        if not self._short_yaw_hist or t_now > self._short_yaw_hist[-1][0]:
+            self._short_yaw_hist.append((t_now, self._short_unwrapped_yaw))
+        while len(self._short_yaw_hist) > 1 and (t_now - self._short_yaw_hist[0][0]) > 0.18:
+            self._short_yaw_hist.popleft()
+        omega_short = None
+        if len(self._short_yaw_hist) >= 2:
+            dt_short = t_now - self._short_yaw_hist[0][0]
+            if dt_short >= 0.08:
+                omega_short = abs(self._short_unwrapped_yaw - self._short_yaw_hist[0][1]) / dt_short
+
+        win_s = max(0.35, float(self.cfg.move_window_s))
+        keep_s = max(1.0, win_s)
+        while len(self._history) > 1 and (t_now - self._history[0][0]) > keep_s:
+            self._history.popleft()
+
+        step_dist = 0.0
+        if self._prev_pos_xy is not None:
+            step_dist = float(np.linalg.norm(xy - self._prev_pos_xy))
+        self._prev_pos_xy = xy
+
+        if motion is not None:
+            self.is_moving = bool(motion.is_walking)
+            self.speed_mps = float(motion.v_comp_mps)
+            self.move_dir_xy = motion.move_dir_xy
+            self.head_vs_move_deg = (
+                _signed_angle_deg(self.move_dir_xy, self.head_fwd_xy)
+                if self.move_dir_xy is not None
+                else None
+            )
+
+            if motion.is_handling:
+                self._turn_accum_disp_m = 0.0
+                self._turn_sign = 0
+                self._reset_anticipation()
+                return None
+
+            if motion.is_walking and motion.move_dir_xy is not None:
+                self._reset_anticipation()
+                return self._check_move_realign(motion.move_dir_xy, step_dist, track_heading_xy)
+
+            self._turn_accum_disp_m = 0.0
+            self._turn_sign = 0
+
+            pause_min = float(self.cfg.gaze_anticipate_pause_min_s)
+            cone_limit = float(self.cfg.gaze_anticipate_cone_deg)
+            max_gyr = float(self.cfg.gaze_anticipate_max_gyr_rms)
+            omega_val = (
+                omega_short
+                if (bool(self.cfg.gaze_anticipate_use_short_omega) and omega_short is not None)
+                else float(motion.omega_yaw_rads)
+            )
+            pitch_ok = (
+                (not bool(self.cfg.gaze_anticipate_require_down_gaze))
+                or (not bool(self.cfg.down_gaze_enabled))
+                or (pitch_deg is None)
+                or (float(pitch_deg) >= float(self.cfg.down_gaze_exit_deg))
+            )
+
+            # En pausa (modo experimental hybrid_preview): mirada sostenida y quieta anticipa la siguiente dirección
+            if (
+                self.cfg.heading_mode == "hybrid_preview"
+                and motion.pause_duration_s >= pause_min
+                and (t_now - self._last_anticipate_s) >= float(self.cfg.gaze_anticipate_cooldown_s)
+                and abs(self.head_vs_track_deg) >= float(self.cfg.gaze_anticipate_deg)
+                and omega_val <= float(self.cfg.gaze_anticipate_max_omega_rads)
+                and motion.gyr_rms <= max_gyr
+                and pitch_ok
+            ):
+                if self._anticipate_anchor_xy is None:
+                    self._anticipate_anchor_xy = self.head_fwd_xy.copy()
+                    self._anticipate_last_t_s = t_now
+                    self._anticipate_hold_s = 0.0
+                else:
+                    cone = abs(_signed_angle_deg(self._anticipate_anchor_xy, self.head_fwd_xy))
+                    if cone <= cone_limit and self._anticipate_last_t_s is not None:
+                        dt_hold = max(0.0, min(0.25, t_now - self._anticipate_last_t_s))
+                        self._anticipate_hold_s += dt_hold
+                    else:
+                        self._anticipate_anchor_xy = self.head_fwd_xy.copy()
+                        self._anticipate_hold_s = 0.0
+                    self._anticipate_last_t_s = t_now
+
+                req_hold = max(0.15, float(self.cfg.gaze_anticipate_hold_s))
+                self.anticipate_progress = min(1.0, self._anticipate_hold_s / req_hold)
+                if self._anticipate_hold_s >= req_hold:
+                    new_dir = self.head_fwd_xy.copy()
+                    self._reset_anticipation()
+                    self._last_anticipate_s = t_now
+                    self.last_realign_reason = "GAZE"
+                    return new_dir
+            else:
+                decay_rate = float(self.cfg.gaze_anticipate_soft_decay_rate)
+                if (
+                    decay_rate > 0.0
+                    and self._anticipate_anchor_xy is not None
+                    and abs(self.head_vs_track_deg) >= float(self.cfg.gaze_anticipate_deg)
+                    and pitch_ok
+                ):
+                    cone = abs(_signed_angle_deg(self._anticipate_anchor_xy, self.head_fwd_xy))
+                    if cone <= cone_limit and self._anticipate_last_t_s is not None:
+                        dt_decay = max(0.0, min(0.25, t_now - self._anticipate_last_t_s))
+                        self._anticipate_hold_s = max(0.0, self._anticipate_hold_s - decay_rate * dt_decay)
+                        self._anticipate_last_t_s = t_now
+                        req_hold = max(0.15, float(self.cfg.gaze_anticipate_hold_s))
+                        self.anticipate_progress = min(1.0, self._anticipate_hold_s / req_hold)
+                        if self._anticipate_hold_s <= 1e-4:
+                            self._reset_anticipation()
+                    else:
+                        self._reset_anticipation()
+                else:
+                    self._reset_anticipation()
+            return None
+
+        # Ruta legacy sin MotionEstimate (compatibilidad con llamadas externas directas)
+        best_dir: Optional[np.ndarray] = None
+        best_speed = 0.0
+        for t_old, p_old in reversed(self._history):
+            dt = t_now - t_old
+            if dt < 0.08:
+                continue
+            if dt > win_s:
+                break
+            disp = xy - p_old
+            dist = float(np.linalg.norm(disp))
+            spd = dist / dt
+            if dist >= self.cfg.move_min_disp_m and spd >= self.cfg.move_min_speed_mps:
+                best_dir = disp / dist
+                best_speed = spd
+                break
+
+        if best_dir is not None:
+            self.is_moving = True
+            self.speed_mps = best_speed
+            self.move_dir_xy = best_dir
+            self.head_vs_move_deg = _signed_angle_deg(best_dir, self.head_fwd_xy)
+            return self._check_move_realign(best_dir, step_dist, track_heading_xy)
+
+        self.is_moving = False
+        self.speed_mps = 0.0
+        self.head_vs_move_deg = (
+            _signed_angle_deg(self.move_dir_xy, self.head_fwd_xy)
+            if self.move_dir_xy is not None
+            else None
+        )
+        self._turn_accum_disp_m = 0.0
+        self._turn_sign = 0
+        return None
+
+
+@dataclass(frozen=True)
+class SpatialEvent:
+    """Evento cronológico de ciclo de vida del núcleo espacial."""
+
+    t_s: float
+    kind: str
+    detail: str
+
+
+@dataclass
+class SpatialStatus:
+    """Estado completo instantáneo del núcleo espacial V0.3.1 / V0.3.2 Preview."""
+
+    state_code: str  # "ACTIVE_VISIBLE" | "ACTIVE_OUT_OF_FOV" | "ACTIVE_GAZE_HIDDEN" | "WAIT_FLOOR_CALIB" | "TRACKING_LOST"
+    visibility_reason: str
+    floor_calib_state: str  # "UNSET" | "PROVISIONAL" | "CALIBRATED_STANDING" | "CALIBRATED_TOUCH"
+    heading_mode: str
+    recenter_gen: int
+    pose_status: int
+    pos_ros: Tuple[float, float, float]
+    ypr_deg: Tuple[float, float, float]
+    head_yaw_deg: float
+    move_heading_deg: Optional[float]
+    track_heading_deg: float
+    head_vs_move_deg: Optional[float]
+    head_vs_track_deg: float
+    is_moving: bool
+    speed_mps: float
+    eye_height_m: float
+    z_floor_m: Optional[float]
+    current_height_above_floor_m: Optional[float]
+    total_distance_m: float
+    world_lines: int
+    glasses_visible_lines: int
+    rgb_visible_lines: int
+    show_tile_grid: bool
+    quads_gl: List[List[float]]
+    grid_lines_gl: List[List[float]]
+    lines_snapshot: List[SpatialLine]
+    recent_events: List[SpatialEvent]
+    motion_state: str = "PAUSE"
+    v_comp_mps: float = 0.0
+    az_rms: float = 0.0
+    gaze_gate_enabled: bool = False
+    gaze_down_active: bool = True
+    gaze_opacity: float = 1.0
+    down_gaze_enter_deg: float = 42.0
+    anticipate_progress: float = 0.0
+    step_spacing_m: float = 0.50
+    line_length_m: float = 0.72
+    thickness_cm: float = 3.5
+    max_lines: int = 10
+    retiring_lines: int = 0
+    progressive_transition: bool = False
+    near_proximity_enabled: bool = False
+    first_visible_dist_m: Optional[float] = None
+    first_visible_euclid_m: Optional[float] = None
+    first_visible_oled_v_norm: Optional[float] = None
+    oled_near_bound_m: Optional[float] = None
+    wasted_near_m: Optional[float] = None
+    wasted_near_oled_pct: Optional[float] = None
+    down_gaze_exit_deg: float = 36.0
+    near_min_dist_m: float = 0.12
+    start_dist_m: float = 0.25
+    effective_motion_hz: float = 0.0
+    motion_biquad_fs_hz: float = 60.0
+    motion_filter_rate_mode: str = "legacy_60hz"
+
+
+class SpatialFloorCore:
+    """Núcleo espacial independiente de IA sobre Carina 6DoF en plano conocido."""
+
+    def __init__(
+        self,
+        calib: AndaCalibrationConfig,
+        auto_calibrate_on_lock: Optional[bool] = None,
+        heading_mode: Optional[str] = None,
+        show_tile_grid: bool = False,
+        batch_projection: bool = False,
+        compute_rgb_visibility: bool = True,
+    ) -> None:
+        self.calib = calib
+        self.cfg = calib.spatial_dev
+        self.auto_calibrate_on_lock = (
+            bool(self.cfg.auto_calibrate_on_lock)
+            if auto_calibrate_on_lock is None
+            else bool(auto_calibrate_on_lock)
+        )
+        if heading_mode is not None:
+            self.cfg.heading_mode = str(heading_mode)
+        self.show_tile_grid = bool(show_tile_grid)
+        self.batch_projection = batch_projection
+        self.compute_rgb_visibility = bool(compute_rgb_visibility)
+
+        self.pose_buffer = PoseBuffer(max_age_s=2.5, max_samples=360)
+        self.motion_filter = RealtimeMotionFilter(
+            move_window_s=self.cfg.move_window_s,
+            move_min_disp_m=self.cfg.move_min_disp_m,
+            move_min_speed_mps=self.cfg.move_min_speed_mps,
+            neck_lever_arm_m=self.cfg.neck_lever_arm_m,
+            handling_jerk_thresh=self.cfg.handling_jerk_thresh,
+            biquad_fs_hz=self.cfg.motion_filter_fs_hz,
+            rate_mode=self.cfg.motion_filter_rate_mode,
+        )
+        self.heading_tracker = SpatialHeadingTracker(self.cfg)
+
+        self.eye_height_m: float = float(calib.gait.eye_height_m)
+        self.z_floor_m: Optional[float] = None
+        self.floor_calib_state: str = "UNSET"
+        self.calib_origin_xy: Optional[np.ndarray] = None
+        self.recenter_gen: int = 0
+
+        self.track: Optional[SpatialTrack] = None
+        self._next_track_id: int = 1
+        self._next_line_id: int = 1
+        self._retiring_lines: List[SpatialLine] = []
+        self._track_transition_s: float = -10.0
+
+        self._latest_pose_wall_s: float = 0.0
+        self._last_pose_status: Optional[int] = None
+        self._last_vis_state: Optional[bool] = None
+        self._last_step_s: Optional[float] = None
+        self._last_motion: Optional[MotionEstimate] = None
+
+        self._gaze_down_active: bool = not bool(self.cfg.down_gaze_enabled)
+        self._gaze_opacity: float = 0.0 if self.cfg.down_gaze_enabled else 1.0
+
+        self.latest_rgb_bgr: Optional[np.ndarray] = None
+        self.latest_rgb_mono_ns: int = 0
+
+        self.trail_xy: Deque[np.ndarray] = deque(maxlen=240)
+        self.total_distance_m: float = 0.0
+        self._last_trail_xy: Optional[np.ndarray] = None
+        self._last_dist_xy: Optional[np.ndarray] = None
+
+        self.events: Deque[SpatialEvent] = deque(maxlen=64)
+        self._pending_log_events: Deque[SpatialEvent] = deque(maxlen=256)
+
+    def _log_event(self, now_s: float, kind: str, detail: str) -> None:
+        ev = SpatialEvent(t_s=float(now_s), kind=kind, detail=detail)
+        self.events.append(ev)
+        self._pending_log_events.append(ev)
+
+    def drain_logged_events(self) -> List[SpatialEvent]:
+        """Devuelve y limpia los eventos generados desde el último drenaje."""
+        items = list(self._pending_log_events)
+        self._pending_log_events.clear()
+        return items
+
+    def _recent_stable_pos_and_head(self, expected_gen: int) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        latest = self.pose_buffer.latest
+        if latest is None:
+            return None
+        min_ns = latest.mono_ns - 100_000_000  # solo últimos 100 ms para no mezclar posturas previas
+        samples = [
+            s
+            for s in self.pose_buffer._samples
+            if s.status == 0 and s.recenter_gen == expected_gen and s.mono_ns >= min_ns
+        ]
+        if not samples:
+            return None
+        tail = samples[-5:]
+        pos_mean = np.mean([s.pos_ros for s in tail], axis=0)
+        head_xy = head_forward_xy_from_quat(tail[-1].quat_ros_xyzw)
+        return pos_mean, head_xy
+
+    def _compute_track_phase(self, heading_xy: np.ndarray) -> float:
+        spacing = max(0.20, float(self.cfg.step_spacing_m))
+        if not bool(self.cfg.near_proximity_enabled):
+            return 0.5 * spacing
+        d_min = max(0.05, float(self.cfg.near_min_dist_m))
+        d_target = d_min
+        latest = self.pose_buffer.latest
+        if latest is not None and self.z_floor_m is not None:
+            d_lo, _ = display_floor_near_bound_along_track(
+                latest.pos_ros,
+                latest.quat_ros_xyzw,
+                float(self.z_floor_m),
+                heading_xy,
+                self.calib.display_optics,
+                bottom_margin_frac=float(self.cfg.near_display_margin_frac),
+            )
+            if d_lo is not None and d_lo <= (float(self.cfg.max_range_m) - spacing):
+                d_target = max(d_min, float(d_lo))
+        return float(d_target % spacing)
+
+    def _reset_track(self, origin_xy: np.ndarray, heading_xy: np.ndarray) -> None:
+        phase = self._compute_track_phase(heading_xy)
+        self.track = SpatialTrack.create(self._next_track_id, origin_xy, heading_xy, phase_offset_m=phase)
+        self._next_track_id += 1
+        self._retiring_lines.clear()
+        self._track_transition_s = -10.0
+
+    def _transition_track(self, origin_xy: np.ndarray, heading_xy: np.ndarray, now_s: float) -> None:
+        """Cambia el rumbo de la pista conservando líneas previas en retirada progresiva sin girarlas."""
+        if not self.cfg.progressive_transition or self.track is None:
+            self._reset_track(origin_xy, heading_xy)
+            return
+
+        phase = self._compute_track_phase(heading_xy)
+        new_track = SpatialTrack.create(self._next_track_id, origin_xy, heading_xy, phase_offset_m=phase)
+        self._next_track_id += 1
+
+        candidates: List[Tuple[float, SpatialLine]] = []
+        behind_thr = float(self.cfg.behind_retire_m)
+        near_dur = max(0.08, float(self.cfg.retire_fade_near_s))
+        far_dur = max(0.08, float(self.cfg.retire_fade_far_s))
+
+        existing_pool = list(self.track.lines_by_row.values()) + list(self._retiring_lines)
+        for ln in existing_pool:
+            if ln.local_opacity <= 0.02:
+                continue
+            s_new, u_new = new_track.world_to_local(ln.center_xy)
+            s_self = float(np.dot(ln.center_xy - origin_xy, ln.normal_xy))
+            d_user = float(np.linalg.norm(ln.center_xy - origin_xy))
+
+            if s_new < behind_thr or s_self < behind_thr:
+                dur = min(0.28, far_dur)
+            elif d_user <= 1.80 and abs(u_new) <= 0.70 and s_new >= -0.10:
+                dur = near_dur
+            elif d_user > 2.50:
+                dur = min(far_dur, 0.45)
+            else:
+                dur = far_dur
+
+            if ln.is_retiring:
+                ln.retire_duration_s = min(ln.retire_duration_s, dur)
+            else:
+                ln.is_retiring = True
+                ln.retire_duration_s = dur
+
+            score = (0.0 if (s_new >= behind_thr and s_self >= behind_thr) else 10.0) + d_user - 0.5 * ln.local_opacity
+            candidates.append((score, ln))
+
+        candidates.sort(key=lambda item: item[0])
+        max_ret = max(0, int(self.cfg.retire_max_lines))
+        self._retiring_lines = [item[1] for item in candidates[:max_ret]]
+        self.track = new_track
+        self._track_transition_s = float(now_s)
+
+    def calibrate_standing(self, now_s: float, eye_height_m: Optional[float] = None) -> bool:
+        """Calibra el plano del suelo usando la altura ocular de pie y alinea la pista actual."""
+        if eye_height_m is not None:
+            self.eye_height_m = float(np.clip(eye_height_m, 0.40, 2.60))
+        latest = self.pose_buffer.latest
+        if latest is None or latest.status != 0:
+            self._log_event(now_s, "CALIB_FAILED", "6DoF no estable")
+            return False
+
+        avg = self._recent_stable_pos_and_head(latest.recenter_gen)
+        pos_ref, head_xy = avg if avg is not None else (latest.pos_ros, head_forward_xy_from_quat(latest.quat_ros_xyzw))
+
+        self.z_floor_m = float(pos_ref[2]) - self.eye_height_m
+        self.floor_calib_state = "CALIBRATED_STANDING"
+        self.calib_origin_xy = pos_ref[:2].copy()
+        self.recenter_gen = int(latest.recenter_gen)
+        self._reset_track(pos_ref[:2], head_xy)
+        self.heading_tracker.reset(head_xy)
+        self.motion_filter.reset()
+        self.calib.gait.eye_height_m = self.eye_height_m
+        self.calib.gait.eye_height_calibrated = True
+        self._log_event(
+            now_s,
+            "FLOOR_CALIBRATED",
+            f"standing H={self.eye_height_m:.2f}m z_floor={self.z_floor_m:+.3f}m",
+        )
+        return True
+
+    def calibrate_floor_touch(self, now_s: float, touch_offset_m: Optional[float] = None) -> bool:
+        """Calibra Z del suelo apoyando las gafas directamente sobre el pavimento."""
+        latest = self.pose_buffer.latest
+        if latest is None or latest.status != 0:
+            self._log_event(now_s, "CALIB_FAILED", "6DoF no estable en toque de suelo")
+            return False
+        offset = float(self.cfg.touch_offset_m if touch_offset_m is None else touch_offset_m)
+        avg = self._recent_stable_pos_and_head(latest.recenter_gen)
+        pos_ref, head_xy = avg if avg is not None else (latest.pos_ros, head_forward_xy_from_quat(latest.quat_ros_xyzw))
+
+        self.z_floor_m = float(pos_ref[2]) - offset
+        self.floor_calib_state = "CALIBRATED_TOUCH"
+        self.calib_origin_xy = pos_ref[:2].copy()
+        self.recenter_gen = int(latest.recenter_gen)
+        self._reset_track(pos_ref[:2], head_xy)
+        self.heading_tracker.reset(head_xy)
+        self.motion_filter.reset()
+        self.calib.gait.eye_height_calibrated = True
+        self._log_event(
+            now_s,
+            "FLOOR_CALIBRATED_TOUCH",
+            f"touch offset={offset:.2f}m z_floor={self.z_floor_m:+.3f}m",
+        )
+        return True
+
+    def adjust_floor_height(self, delta_eye_height_m: float, now_s: float = 0.0) -> None:
+        """Ajusta altura ocular (+ sube ojo / baja plano Z del suelo)."""
+        new_h = float(np.clip(self.eye_height_m + float(delta_eye_height_m), 0.40, 2.60))
+        delta = new_h - self.eye_height_m
+        self.eye_height_m = new_h
+        self.calib.gait.eye_height_m = new_h
+        if self.z_floor_m is not None:
+            self.z_floor_m -= delta
+            if self.track is not None:
+                for line in self.track.lines_by_row.values():
+                    line.z_floor_m = float(self.z_floor_m)
+            for line in self._retiring_lines:
+                line.z_floor_m = float(self.z_floor_m)
+        self._log_event(now_s, "HEIGHT_ADJUST", f"H={new_h:.2f}m")
+
+    def toggle_heading_mode(self, now_s: float = 0.0) -> str:
+        """Alterna entre rumbo alineado al movimiento y rumbo bloqueado en la pista."""
+        self.cfg.heading_mode = "locked" if self.cfg.heading_mode == "move_aligned" else "move_aligned"
+        self._log_event(now_s, "HEADING_MODE", self.cfg.heading_mode)
+        return self.cfg.heading_mode
+
+    def cycle_heading_mode(self, now_s: float = 0.0) -> str:
+        """Rota entre move_aligned (Estable) -> hybrid_preview (Experimental) -> locked (Bloqueado)."""
+        order = ("move_aligned", "hybrid_preview", "locked")
+        cur = self.cfg.heading_mode if self.cfg.heading_mode in order else "move_aligned"
+        nxt = order[(order.index(cur) + 1) % len(order)]
+        self.cfg.heading_mode = nxt
+        self.heading_tracker._reset_anticipation()
+        self._log_event(now_s, "HEADING_MODE", nxt)
+        return nxt
+
+    def toggle_stable_hybrid(self, now_s: float = 0.0) -> str:
+        """Alterna directamente entre modo Estable (move_aligned) e Híbrido (hybrid_preview)."""
+        nxt = "move_aligned" if self.cfg.heading_mode == "hybrid_preview" else "hybrid_preview"
+        self.cfg.heading_mode = nxt
+        self.heading_tracker._reset_anticipation()
+        self._log_event(now_s, "HEADING_MODE", nxt)
+        return nxt
+
+    def toggle_tile_grid(self, now_s: float = 0.0) -> bool:
+        self.show_tile_grid = not self.show_tile_grid
+        self._log_event(now_s, "TILE_GRID", "ON" if self.show_tile_grid else "OFF")
+        return self.show_tile_grid
+
+    def toggle_down_gaze(self, now_s: float = 0.0) -> bool:
+        self.cfg.down_gaze_enabled = not bool(self.cfg.down_gaze_enabled)
+        if not self.cfg.down_gaze_enabled:
+            self._gaze_down_active = True
+            self._gaze_opacity = 1.0
+        else:
+            self._gaze_down_active = False
+            self._gaze_opacity = 0.0
+        self._log_event(now_s, "DOWN_GAZE_GATE", "ON" if self.cfg.down_gaze_enabled else "OFF")
+        return self.cfg.down_gaze_enabled
+
+    def toggle_near_proximity(self, now_s: float = 0.0) -> bool:
+        self.cfg.near_proximity_enabled = not bool(self.cfg.near_proximity_enabled)
+        if self.track is not None:
+            self.track.phase_offset_m = self._compute_track_phase(self.track.heading_xy)
+            self.track.lines_by_row.clear()
+        self._retiring_lines.clear()
+        self._log_event(now_s, "NEAR_PROXIMITY", "ON" if self.cfg.near_proximity_enabled else "OFF")
+        return bool(self.cfg.near_proximity_enabled)
+
+    def set_min_dist_m(self, new_m: float, now_s: float = 0.0) -> float:
+        if bool(self.cfg.near_proximity_enabled):
+            val = round(float(np.clip(new_m, 0.06, 1.00)), 3)
+            self.cfg.near_min_dist_m = val
+        else:
+            val = round(float(np.clip(new_m, 0.06, 1.20)), 3)
+            self.cfg.start_dist_m = val
+        if self.track is not None:
+            self.track.phase_offset_m = self._compute_track_phase(self.track.heading_xy)
+            self.track.lines_by_row.clear()
+        self._retiring_lines.clear()
+        self._log_event(now_s, "PARAM_MIN_DIST", f"{val:.2f}m")
+        return val
+
+    def toggle_motion_filter_mode(self, now_s: float = 0.0) -> str:
+        """Alterna el filtro causal entre adaptación a frecuencia real ('adaptive') y 'legacy_60hz'."""
+        nxt = "legacy_60hz" if self.motion_filter.rate_mode != "legacy_60hz" else "adaptive"
+        self.cfg.motion_filter_rate_mode = nxt
+        self.motion_filter.set_rate_mode(nxt, fs_hz=self.cfg.motion_filter_fs_hz)
+        self._log_event(now_s, "MOTION_FILTER_MODE", f"{nxt} fs={self.motion_filter._biquad.fs:.1f}Hz")
+        return nxt
+
+    def set_line_spacing(self, new_m: float, now_s: float = 0.0) -> float:
+        val = round(float(np.clip(new_m, 0.20, 1.20)), 3)
+        self.cfg.step_spacing_m = val
+        if self.track is not None:
+            self.track.lines_by_row.clear()
+            self.track.phase_offset_m = self._compute_track_phase(self.track.heading_xy)
+        self._retiring_lines.clear()
+        self._log_event(now_s, "PARAM_SPACING", f"{val:.2f}m")
+        return val
+
+    def set_line_length(self, new_m: float, now_s: float = 0.0) -> float:
+        val = round(float(np.clip(new_m, 0.20, 1.60)), 3)
+        self.cfg.line_length_m = val
+        if self.track is not None:
+            for ln in self.track.lines_by_row.values():
+                ln.length_m = val
+        self._log_event(now_s, "PARAM_WIDTH", f"{val:.2f}m")
+        return val
+
+    def set_line_thickness_cm(self, new_cm: float, now_s: float = 0.0) -> float:
+        val = round(float(np.clip(new_cm, 0.5, 12.0)), 2)
+        self.cfg.thickness_cm = val
+        thick_m = val / 100.0
+        if self.track is not None:
+            for ln in self.track.lines_by_row.values():
+                ln.thickness_m = thick_m
+        self._log_event(now_s, "PARAM_THICKNESS", f"{val:.1f}cm")
+        return val
+
+    def set_max_lines(self, new_n: int, now_s: float = 0.0) -> int:
+        val = int(np.clip(int(new_n), 3, 24))
+        self.cfg.max_lines = val
+        self._log_event(now_s, "PARAM_MAX_LINES", f"{val}")
+        return val
+
+    def set_down_gaze_enter_deg(self, new_deg: float, now_s: float = 0.0) -> float:
+        gap = max(2.0, float(self.cfg.down_gaze_enter_deg) - float(self.cfg.down_gaze_exit_deg))
+        val = round(float(np.clip(new_deg, 16.0, 75.0)), 1)
+        self.cfg.down_gaze_enter_deg = val
+        self.cfg.down_gaze_exit_deg = round(max(10.0, min(val - 2.0, val - gap)), 1)
+        self._log_event(now_s, "PARAM_GAZE_DEG", f"{val:.0f}deg")
+        return val
+
+    def set_down_gaze_exit_deg(self, new_deg: float, now_s: float = 0.0) -> float:
+        max_exit = max(10.0, float(self.cfg.down_gaze_enter_deg) - 2.0)
+        val = round(float(np.clip(new_deg, 10.0, max_exit)), 1)
+        self.cfg.down_gaze_exit_deg = val
+        self._log_event(now_s, "PARAM_GAZE_EXIT_DEG", f"{val:.0f}deg")
+        return val
+
+    def ingest_imu_agg(
+        self,
+        acc_mean_imu_3: List[float],
+        gyr_rms: float,
+        jerk_max: float,
+        n_samples: int,
+        now_s: float,
+    ) -> None:
+        self.motion_filter.ingest_imu_agg(acc_mean_imu_3, gyr_rms, jerk_max, n_samples, now_s)
+
+    def ingest_imu_sample(self, imu_6: List[float], now_s: float) -> None:
+        self.motion_filter.ingest_imu_sample(imu_6, now_s)
+
+    def ingest_rgb_frame(self, bgr: np.ndarray, capture_mono_ns: int) -> None:
+        self.latest_rgb_bgr = bgr
+        self.latest_rgb_mono_ns = int(capture_mono_ns)
+
+    def reset_motion_after_pose_gap(self) -> None:
+        """Reinicia la estimación de movimiento conservando el plano calibrado."""
+        self.pose_buffer.clear()
+        self.motion_filter.reset()
+        self.heading_tracker.reset(self.heading_tracker.head_fwd_xy)
+        self._last_motion = None
+        self._last_dist_xy = None
+        self._last_trail_xy = None
+
+    def ingest_gl_pose(
+        self,
+        pose_gl_7: List[float],
+        mono_ns: int,
+        recenter_gen: int,
+        status: int,
+        now_s: float,
+    ) -> PoseSample:
+        pos_ros, quat_ros = gl_pose_to_ros(pose_gl_7)
+        sample = PoseSample(
+            mono_ns=int(mono_ns),
+            recenter_gen=int(recenter_gen),
+            status=int(status),
+            pos_ros=pos_ros,
+            quat_ros_xyzw=quat_ros,
+        )
+        self.pose_buffer.push(sample)
+        self._latest_pose_wall_s = float(now_s)
+
+        if self._last_pose_status != int(status):
+            if int(status) != 0 and self._last_pose_status == 0:
+                self._log_event(now_s, "TRACKING_LOST", f"status={status} gen={recenter_gen}")
+            elif int(status) == 0 and self._last_pose_status is not None and self._last_pose_status != 0:
+                self._log_event(now_s, "TRACKING_RECOVERED", f"gen={recenter_gen}")
+            self._last_pose_status = int(status)
+
+        if int(status) == 0:
+            xy = pos_ros[:2].copy()
+            if self._last_trail_xy is None:
+                self._last_trail_xy = xy
+                self.trail_xy.append(xy)
+            else:
+                step = float(np.linalg.norm(xy - self._last_trail_xy))
+                if step >= 0.04:
+                    self._last_trail_xy = xy
+                    self.trail_xy.append(xy)
+
+            gen_changed = (self.recenter_gen != 0 and int(recenter_gen) != self.recenter_gen)
+            if gen_changed:
+                self.recenter_gen = int(recenter_gen)
+                head_xy = head_forward_xy_from_quat(quat_ros)
+                self.z_floor_m = float(pos_ros[2]) - self.eye_height_m
+                self.calib_origin_xy = xy.copy()
+                self._reset_track(xy, head_xy)
+                self.heading_tracker.reset(head_xy)
+                self.motion_filter.reset()
+                self._last_dist_xy = xy.copy()
+                if self.floor_calib_state == "UNSET":
+                    self.floor_calib_state = "PROVISIONAL"
+                self._log_event(now_s, "RECENTER_RESET", f"gen={recenter_gen}")
+            elif self.z_floor_m is None and self.auto_calibrate_on_lock:
+                self.recenter_gen = int(recenter_gen)
+                head_xy = head_forward_xy_from_quat(quat_ros)
+                self.z_floor_m = float(pos_ros[2]) - self.eye_height_m
+                self.floor_calib_state = "PROVISIONAL"
+                self.calib_origin_xy = xy.copy()
+                self._reset_track(xy, head_xy)
+                self.heading_tracker.reset(head_xy)
+                self.motion_filter.reset()
+                self._last_dist_xy = xy.copy()
+                self._log_event(now_s, "FLOOR_PROVISIONAL", f"H={self.eye_height_m:.2f}m z_floor={self.z_floor_m:+.3f}m")
+
+        return sample
+
+    def _build_tile_grid_gl(self, pos_xy: np.ndarray) -> List[List[float]]:
+        if not self.show_tile_grid or self.z_floor_m is None or self.track is None:
+            return []
+        step = max(0.25, float(self.cfg.tile_grid_spacing_m))
+        s_cam, u_cam = self.track.world_to_local(pos_xy)
+        s0 = math.floor((s_cam - 0.6) / step) * step
+        s1 = math.ceil((s_cam + self.cfg.max_range_m + 0.6) / step) * step
+        u0 = math.floor((u_cam - 1.8) / step) * step
+        u1 = math.ceil((u_cam + 1.8) / step) * step
+        z_fl = float(self.z_floor_m)
+
+        segs: List[List[float]] = []
+        s_val = s0
+        while s_val <= s1 + 1e-6:
+            pa = self.track.local_to_world(s_val, u0)
+            pb = self.track.local_to_world(s_val, u1)
+            ga = ros_point_to_gl((float(pa[0]), float(pa[1]), z_fl))
+            gb = ros_point_to_gl((float(pb[0]), float(pb[1]), z_fl))
+            segs.append([round(ga[0], 4), round(ga[1], 4), round(ga[2], 4), round(gb[0], 4), round(gb[1], 4), round(gb[2], 4)])
+            s_val += step
+
+        u_val = u0
+        while u_val <= u1 + 1e-6:
+            pa = self.track.local_to_world(s0, u_val)
+            pb = self.track.local_to_world(s1, u_val)
+            ga = ros_point_to_gl((float(pa[0]), float(pa[1]), z_fl))
+            gb = ros_point_to_gl((float(pb[0]), float(pb[1]), z_fl))
+            segs.append([round(ga[0], 4), round(ga[1], 4), round(ga[2], 4), round(gb[0], 4), round(gb[1], 4), round(gb[2], 4)])
+            u_val += step
+        return segs
+
+    def _update_track_rows(
+        self, pos_xy: np.ndarray, now_s: float, dt_step: Optional[float] = None
+    ) -> List[SpatialLine]:
+        assert self.track is not None and self.z_floor_m is not None
+        spacing = max(0.20, float(self.cfg.step_spacing_m))
+        s_user, u_user = self.track.world_to_local(pos_xy)
+
+        # Retirar filas que ya quedaron atrás o muy lejos lateralmente
+        for r_idx in list(self.track.lines_by_row.keys()):
+            ln = self.track.lines_by_row[r_idx]
+            s_ln, u_ln = self.track.world_to_local(ln.center_xy)
+            if (s_ln - s_user) < self.cfg.behind_retire_m:
+                del self.track.lines_by_row[r_idx]
+                self._log_event(now_s, "LINE_RETIRED_PASSED", f"id={ln.line_id} row={r_idx}")
+            elif abs(u_ln - u_user) > self.cfg.lateral_retire_m:
+                del self.track.lines_by_row[r_idx]
+                self._log_event(now_s, "LINE_RETIRED_LATERAL", f"id={ln.line_id} row={r_idx}")
+
+        near_on = bool(self.cfg.near_proximity_enabled)
+        phase = float(self.track.phase_offset_m) if near_on else (0.5 * spacing)
+        d_spawn_min = max(0.05, float(self.cfg.near_min_dist_m)) if near_on else float(self.cfg.start_dist_m)
+        first_row = int(math.ceil((s_user + d_spawn_min - phase) / spacing - 1e-6))
+        last_row = int(math.floor((s_user + self.cfg.max_range_m - phase) / spacing + 1e-6))
+        thick_m = float(np.clip(self.cfg.thickness_cm, 0.5, 12.0)) / 100.0
+        len_m = float(np.clip(self.cfg.line_length_m, 0.20, 2.00))
+        z_fl = float(self.z_floor_m)
+
+        # Conservar existentes dentro de rango (hasta behind_retire_m) y crear nuevas filas adelante
+        for r_idx in list(self.track.lines_by_row.keys()):
+            if r_idx > last_row:
+                del self.track.lines_by_row[r_idx]
+
+        progressive = bool(self.cfg.progressive_transition)
+        if not progressive:
+            active_count = len(self.track.lines_by_row)
+            for r_idx in range(first_row, last_row + 1):
+                s_k = phase + float(r_idx) * spacing
+                if r_idx in self.track.lines_by_row:
+                    ln = self.track.lines_by_row[r_idx]
+                    ln.z_floor_m = z_fl
+                    ln.dist_along_track_m = s_k - s_user
+                    ln.local_opacity = 1.0
+                    continue
+                if active_count >= int(self.cfg.max_lines):
+                    break
+                center_xy = self.track.local_to_world(s_k, u_user)
+                ln = SpatialLine(
+                    line_id=self._next_line_id,
+                    track_id=self.track.track_id,
+                    row_index=r_idx,
+                    center_xy=center_xy,
+                    tangent_xy=self.track.tangent_xy.copy(),
+                    normal_xy=self.track.heading_xy.copy(),
+                    length_m=len_m,
+                    thickness_m=thick_m,
+                    z_floor_m=z_fl,
+                    created_s=float(now_s),
+                    opacity=1.0,
+                    dist_along_track_m=s_k - s_user,
+                )
+                self._next_line_id += 1
+                self.track.lines_by_row[r_idx] = ln
+                active_count += 1
+                self._log_event(now_s, "LINE_SPAWNED", f"id={ln.line_id} row={r_idx} d={s_k - s_user:.2f}m")
+            return [self.track.lines_by_row[k] for k in sorted(self.track.lines_by_row)]
+
+        dt_eff = float(dt_step) if (dt_step is not None and 0.0 < dt_step <= 0.5) else (1.0 / 60.0)
+        fade_in_s = float(self.cfg.line_fade_in_s)
+        in_turn_wave = (self._track_transition_s >= 0.0) and ((float(now_s) - self._track_transition_s) <= 0.35)
+        is_initial_fill = (len(self.track.lines_by_row) == 0) and (not self._retiring_lines) and (self._track_transition_s < 0.0)
+        behind_thr = float(self.cfg.behind_retire_m)
+
+        d_lo_cur: Optional[float] = None
+        if near_on and in_turn_wave:
+            latest = self.pose_buffer.latest
+            if latest is not None:
+                d_lo_cur, _ = display_floor_near_bound_along_track(
+                    latest.pos_ros,
+                    latest.quat_ros_xyzw,
+                    z_fl,
+                    self.track.heading_xy,
+                    self.calib.display_optics,
+                    bottom_margin_frac=0.0,
+                )
+
+        active_count = len(self.track.lines_by_row)
+        spawn_order = 0
+        for r_idx in range(first_row, last_row + 1):
+            s_k = phase + float(r_idx) * spacing
+            d_rel = s_k - s_user
+            if r_idx in self.track.lines_by_row:
+                ln = self.track.lines_by_row[r_idx]
+                ln.z_floor_m = z_fl
+                ln.dist_along_track_m = d_rel
+            else:
+                if active_count >= int(self.cfg.max_lines):
+                    break
+                center_xy = self.track.local_to_world(s_k, u_user)
+                in_vis_range = (not near_on) or (d_lo_cur is None) or (d_rel >= d_lo_cur - 0.05)
+                delay_s = float(spawn_order) * float(self.cfg.line_spawn_stagger_s) if (in_turn_wave and in_vis_range) else 0.0
+                init_op = 1.0 if (is_initial_fill or fade_in_s <= 0.02) else 0.0
+                ln = SpatialLine(
+                    line_id=self._next_line_id,
+                    track_id=self.track.track_id,
+                    row_index=r_idx,
+                    center_xy=center_xy,
+                    tangent_xy=self.track.tangent_xy.copy(),
+                    normal_xy=self.track.heading_xy.copy(),
+                    length_m=len_m,
+                    thickness_m=thick_m,
+                    z_floor_m=z_fl,
+                    created_s=float(now_s),
+                    opacity=init_op,
+                    dist_along_track_m=d_rel,
+                    local_opacity=init_op,
+                    is_retiring=False,
+                    spawn_delay_s=delay_s,
+                )
+                self._next_line_id += 1
+                self.track.lines_by_row[r_idx] = ln
+                active_count += 1
+                if in_vis_range:
+                    spawn_order += 1
+                self._log_event(now_s, "LINE_SPAWNED", f"id={ln.line_id} row={r_idx} d={d_rel:.2f}m")
+
+            tail_cap = 1.0
+            if d_rel < 0.05:
+                tail_span = max(0.05, 0.05 - behind_thr)
+                tail_cap = max(0.0, min(1.0, (d_rel - behind_thr) / tail_span))
+
+            if (float(now_s) - ln.created_s) >= ln.spawn_delay_s:
+                if fade_in_s > 0.02:
+                    ln.local_opacity = min(tail_cap, ln.local_opacity + dt_eff / fade_in_s)
+                else:
+                    ln.local_opacity = tail_cap
+            else:
+                ln.local_opacity = 0.0
+
+        # También avanzar opacidad de filas activas previas que quedaron entre behind_retire_m y d_spawn_min
+        for r_idx, ln in self.track.lines_by_row.items():
+            if r_idx < first_row:
+                s_ln, _ = self.track.world_to_local(ln.center_xy)
+                d_rel = s_ln - s_user
+                ln.z_floor_m = z_fl
+                ln.dist_along_track_m = d_rel
+                tail_span = max(0.05, 0.05 - behind_thr)
+                tail_cap = 1.0 if d_rel >= 0.05 else max(0.0, min(1.0, (d_rel - behind_thr) / tail_span))
+                if (float(now_s) - ln.created_s) >= ln.spawn_delay_s:
+                    if fade_in_s > 0.02:
+                        ln.local_opacity = min(tail_cap, ln.local_opacity + dt_eff / fade_in_s)
+                    else:
+                        ln.local_opacity = tail_cap
+                else:
+                    ln.local_opacity = 0.0
+
+        active_sorted = [self.track.lines_by_row[k] for k in sorted(self.track.lines_by_row)]
+        active_segs = [
+            ln.endpoints_xy()
+            for ln in active_sorted
+            if (ln.local_opacity > 0.05 or (float(now_s) - ln.created_s) >= (ln.spawn_delay_s - 0.12))
+        ]
+        overlap_dist = float(self.cfg.retire_overlap_dist_m)
+        overlap_dur = max(0.06, float(self.cfg.retire_fade_overlap_s))
+
+        kept_retiring: List[SpatialLine] = []
+        for rln in self._retiring_lines:
+            rln.z_floor_m = z_fl
+            s_self = float(np.dot(rln.center_xy - pos_xy, rln.normal_xy))
+            rln.dist_along_track_m = s_self
+            if s_self < behind_thr:
+                rln.retire_duration_s = min(rln.retire_duration_s, 0.25)
+
+            if active_segs:
+                ra, rb = rln.endpoints_xy()
+                for aa, ab in active_segs:
+                    if segment_2d_distance(ra, rb, aa, ab) <= overlap_dist:
+                        rln.retire_duration_s = min(rln.retire_duration_s, overlap_dur)
+                        break
+
+            rln.local_opacity = max(0.0, rln.local_opacity - dt_eff / max(0.05, rln.retire_duration_s))
+            if rln.local_opacity > 0.015:
+                kept_retiring.append(rln)
+            else:
+                self._log_event(now_s, "LINE_RETIRED_FADED", f"id={rln.line_id} track={rln.track_id}")
+        self._retiring_lines = kept_retiring
+
+        visible_active = [ln for ln in active_sorted if ln.local_opacity > 0.015]
+        return visible_active + self._retiring_lines
+
+    def live_parameters(self) -> dict[str, str]:
+        """Current controls shown by the development and desktop viewers."""
+        min_d = (
+            self.cfg.near_min_dist_m
+            if self.cfg.near_proximity_enabled
+            else self.cfg.start_dist_m
+        )
+        return {
+            "spacing": f"{self.cfg.step_spacing_m:.2f}",
+            "width": f"{self.cfg.line_length_m:.2f}",
+            "thickness": f"{self.cfg.thickness_cm:.1f}",
+            "max_lines": f"{self.cfg.max_lines}",
+            "min_dist": f"{min_d:.2f}",
+            "gaze_enter": f"{self.cfg.down_gaze_enter_deg:.0f}",
+            "gaze_exit": f"{self.cfg.down_gaze_exit_deg:.0f}",
+            "eye_height": f"{self.eye_height_m:.2f}",
+            "pitch_offset": f"{self.calib.display_optics.pitch_offset_deg:+.1f}",
+            "hfov": f"{self.calib.display_optics.hfov_deg:.1f}",
+        }
+
+    def step(self, now_s: float, pose_stale_timeout_s: float = 0.45) -> SpatialStatus:
+        """Actualiza estado espacial determinista a partir de la pose Carina 6DoF."""
+        t_now = float(now_s)
+        dt_step = (t_now - self._last_step_s) if (self._last_step_s is not None and t_now >= self._last_step_s) else None
+        self._last_step_s = t_now
+
+        latest = self.pose_buffer.latest
+        pose_fresh = latest is not None and (t_now - self._latest_pose_wall_s) <= pose_stale_timeout_s
+
+        if not pose_fresh or latest is None or latest.status != 0:
+            reason = "POSE CADUCADA" if (latest is not None and latest.status == 0 and not pose_fresh) else "TRACKING PERDIDO"
+            pos_t = tuple(float(v) for v in latest.pos_ros) if latest is not None else (0.0, 0.0, 0.0)
+            ypr_t = ros_quat_to_ypr_deg(latest.quat_ros_xyzw) if latest is not None else (0.0, 0.0, 0.0)
+            head_yaw = math.degrees(math.atan2(float(self.heading_tracker.head_fwd_xy[1]), float(self.heading_tracker.head_fwd_xy[0])))
+            track_yaw = (
+                math.degrees(math.atan2(float(self.track.heading_xy[1]), float(self.track.heading_xy[0])))
+                if self.track is not None
+                else head_yaw
+            )
+            move_yaw = (
+                math.degrees(math.atan2(float(self.heading_tracker.move_dir_xy[1]), float(self.heading_tracker.move_dir_xy[0])))
+                if self.heading_tracker.move_dir_xy is not None
+                else None
+            )
+            return SpatialStatus(
+                state_code="TRACKING_LOST",
+                visibility_reason=reason,
+                floor_calib_state=self.floor_calib_state,
+                heading_mode=self.cfg.heading_mode,
+                recenter_gen=self.recenter_gen,
+                pose_status=latest.status if latest is not None else 1,
+                pos_ros=pos_t,
+                ypr_deg=ypr_t,
+                head_yaw_deg=head_yaw,
+                move_heading_deg=move_yaw,
+                track_heading_deg=track_yaw,
+                head_vs_move_deg=self.heading_tracker.head_vs_move_deg,
+                head_vs_track_deg=self.heading_tracker.head_vs_track_deg,
+                is_moving=False,
+                speed_mps=0.0,
+                eye_height_m=self.eye_height_m,
+                z_floor_m=self.z_floor_m,
+                current_height_above_floor_m=(float(pos_t[2]) - float(self.z_floor_m)) if self.z_floor_m is not None else None,
+                total_distance_m=self.total_distance_m,
+                world_lines=0,
+                glasses_visible_lines=0,
+                rgb_visible_lines=0,
+                show_tile_grid=self.show_tile_grid,
+                quads_gl=[],
+                grid_lines_gl=[],
+                lines_snapshot=[],
+                recent_events=list(self.events)[-6:],
+                motion_state="PAUSE",
+                v_comp_mps=0.0,
+                az_rms=0.0,
+                gaze_gate_enabled=bool(self.cfg.down_gaze_enabled),
+                gaze_down_active=self._gaze_down_active,
+                gaze_opacity=self._gaze_opacity,
+                down_gaze_enter_deg=float(self.cfg.down_gaze_enter_deg),
+                anticipate_progress=0.0,
+                step_spacing_m=float(self.cfg.step_spacing_m),
+                line_length_m=float(self.cfg.line_length_m),
+                thickness_cm=float(self.cfg.thickness_cm),
+                max_lines=int(self.cfg.max_lines),
+                progressive_transition=bool(self.cfg.progressive_transition),
+                near_proximity_enabled=bool(self.cfg.near_proximity_enabled),
+                down_gaze_exit_deg=float(self.cfg.down_gaze_exit_deg),
+                near_min_dist_m=float(self.cfg.near_min_dist_m),
+                start_dist_m=float(self.cfg.start_dist_m),
+                effective_motion_hz=float(self._last_motion.effective_hz) if self._last_motion is not None else 0.0,
+                motion_biquad_fs_hz=float(self.motion_filter._biquad.fs),
+                motion_filter_rate_mode=self.motion_filter.rate_mode,
+            )
+
+        ypr = ros_quat_to_ypr_deg(latest.quat_ros_xyzw)
+        head_xy = head_forward_xy_from_quat(latest.quat_ros_xyzw)
+        head_yaw = math.degrees(math.atan2(float(head_xy[1]), float(head_xy[0])))
+
+        if self.z_floor_m is None or self.track is None:
+            return SpatialStatus(
+                state_code="WAIT_FLOOR_CALIB",
+                visibility_reason="SIN CALIBRAR SUELO (pulsa C de pie o T en suelo)",
+                floor_calib_state=self.floor_calib_state,
+                heading_mode=self.cfg.heading_mode,
+                recenter_gen=self.recenter_gen or int(latest.recenter_gen),
+                pose_status=latest.status,
+                pos_ros=tuple(float(v) for v in latest.pos_ros),
+                ypr_deg=ypr,
+                head_yaw_deg=head_yaw,
+                move_heading_deg=None,
+                track_heading_deg=head_yaw,
+                head_vs_move_deg=None,
+                head_vs_track_deg=0.0,
+                is_moving=False,
+                speed_mps=0.0,
+                eye_height_m=self.eye_height_m,
+                z_floor_m=None,
+                current_height_above_floor_m=None,
+                total_distance_m=self.total_distance_m,
+                world_lines=0,
+                glasses_visible_lines=0,
+                rgb_visible_lines=0,
+                show_tile_grid=self.show_tile_grid,
+                quads_gl=[],
+                grid_lines_gl=[],
+                lines_snapshot=[],
+                recent_events=list(self.events)[-6:],
+                motion_state="PAUSE",
+                v_comp_mps=0.0,
+                az_rms=0.0,
+                gaze_gate_enabled=bool(self.cfg.down_gaze_enabled),
+                gaze_down_active=self._gaze_down_active,
+                gaze_opacity=self._gaze_opacity,
+                down_gaze_enter_deg=float(self.cfg.down_gaze_enter_deg),
+                anticipate_progress=0.0,
+                step_spacing_m=float(self.cfg.step_spacing_m),
+                line_length_m=float(self.cfg.line_length_m),
+                thickness_cm=float(self.cfg.thickness_cm),
+                max_lines=int(self.cfg.max_lines),
+                progressive_transition=bool(self.cfg.progressive_transition),
+                near_proximity_enabled=bool(self.cfg.near_proximity_enabled),
+                down_gaze_exit_deg=float(self.cfg.down_gaze_exit_deg),
+                near_min_dist_m=float(self.cfg.near_min_dist_m),
+                start_dist_m=float(self.cfg.start_dist_m),
+                effective_motion_hz=float(self._last_motion.effective_hz) if self._last_motion is not None else 0.0,
+                motion_biquad_fs_hz=float(self.motion_filter._biquad.fs),
+                motion_filter_rate_mode=self.motion_filter.rate_mode,
+            )
+
+        motion = self.motion_filter.update(latest.pos_ros[:2], latest.quat_ros_xyzw, head_xy, t_now)
+        self._last_motion = motion
+
+        # Acumular distancia caminada únicamente durante marcha real (inmune a arcos de cuello)
+        if self._last_dist_xy is None:
+            self._last_dist_xy = latest.pos_ros[:2].copy()
+        else:
+            d_step = float(np.linalg.norm(latest.pos_ros[:2] - self._last_dist_xy))
+            if motion.is_walking or (not motion.imu_active and motion.v_comp_mps >= 0.08):
+                if d_step >= 0.01:
+                    self.total_distance_m += d_step
+                    self._last_dist_xy = latest.pos_ros[:2].copy()
+            elif not motion.is_handling:
+                self._last_dist_xy = latest.pos_ros[:2].copy()
+
+        pitch_deg = float(ypr[1])
+        new_track_heading = self.heading_tracker.update(
+            latest.pos_ros[:2],
+            latest.quat_ros_xyzw,
+            self.track.heading_xy,
+            t_now,
+            motion=motion,
+            pitch_deg=pitch_deg,
+        )
+        if new_track_heading is not None:
+            self._transition_track(latest.pos_ros[:2], new_track_heading, t_now)
+            ev_kind = (
+                "TRACK_ANTICIPATED_GAZE"
+                if self.heading_tracker.last_realign_reason == "GAZE"
+                else "TRACK_REALIGNED_TO_MOVE"
+            )
+            self._log_event(
+                t_now,
+                ev_kind,
+                f"track={self.track.track_id} hdg={math.degrees(math.atan2(new_track_heading[1], new_track_heading[0])):+.1f}deg",
+            )
+
+        lines = self._update_track_rows(latest.pos_ros[:2], t_now, dt_step=dt_step)
+
+        # Compuerta de mirada hacia abajo con histéresis y rampa de opacidad
+        if self.cfg.down_gaze_enabled:
+            if not self._gaze_down_active and pitch_deg >= float(self.cfg.down_gaze_enter_deg):
+                self._gaze_down_active = True
+                self._log_event(t_now, "GAZE_DOWN_ENTER", f"pitch={pitch_deg:+.1f}deg")
+            elif self._gaze_down_active and pitch_deg <= float(self.cfg.down_gaze_exit_deg):
+                self._gaze_down_active = False
+                self._log_event(t_now, "GAZE_DOWN_EXIT", f"pitch={pitch_deg:+.1f}deg")
+
+            target_op = 1.0 if self._gaze_down_active else 0.0
+            fade_s = float(self.cfg.down_gaze_fade_s)
+            if fade_s <= 0.0 or dt_step is None or dt_step > 0.5:
+                self._gaze_opacity = target_op
+            else:
+                max_step = dt_step / max(0.02, fade_s)
+                if self._gaze_opacity < target_op:
+                    self._gaze_opacity = min(target_op, self._gaze_opacity + max_step)
+                elif self._gaze_opacity > target_op:
+                    self._gaze_opacity = max(target_op, self._gaze_opacity - max_step)
+        else:
+            self._gaze_down_active = True
+            self._gaze_opacity = 1.0
+
+        gaze_hidden = bool(self.cfg.down_gaze_enabled) and (self._gaze_opacity <= 0.01)
+
+        cam_tf = display_camera_transform_gl(latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics)
+        if self.batch_projection:
+            glasses_vis = rgb_vis = 0
+            if lines:
+                corners = np.stack([ln.corners_world() for ln in lines])
+                in_display, in_rgb = batch_floor_visibility(
+                    corners,
+                    latest.pos_ros,
+                    latest.quat_ros_xyzw,
+                    self.calib,
+                    compute_rgb=self.compute_rgb_visibility,
+                    cam_transform=cam_tf,
+                )
+                for ln, display_visible, rgb_visible in zip(lines, in_display, in_rgb):
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    ln.in_glasses_fov = bool(display_visible) and ln.opacity > 0.015
+                    ln.in_rgb_fov = bool(rgb_visible)
+                    glasses_vis += int(ln.in_glasses_fov)
+                    rgb_vis += int(ln.in_rgb_fov)
+        else:
+            # Evaluar visibilidad real en FOV gafas y opcionalmente en cámara RGB
+            glasses_vis = 0
+            rgb_vis = 0
+            if self.compute_rgb_visibility:
+                K_rgb, D_rgb = self.calib.rgb_camera.intrinsics_for_size(640, 360)
+                t_gr = self.calib.rgb_extrinsic.translation_m
+                r_gr = self.calib.rgb_extrinsic.rotation_matrix()
+                for ln in lines:
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    pts_w = ln.corners_world()
+                    in_disp = quad_visible_in_display(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                    )
+                    ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
+                    ln.in_rgb_fov = quad_visible_in_rgb(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, t_gr, r_gr, K_rgb, D_rgb, 640, 360
+                    )
+                    if ln.in_glasses_fov:
+                        glasses_vis += 1
+                    if ln.in_rgb_fov:
+                        rgb_vis += 1
+            else:
+                for ln in lines:
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    pts_w = ln.corners_world()
+                    in_disp = quad_visible_in_display(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                    )
+                    ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
+                    ln.in_rgb_fov = False
+                    if ln.in_glasses_fov:
+                        glasses_vis += 1
+
+        if self._last_vis_state is not None and (glasses_vis > 0) != self._last_vis_state:
+            if glasses_vis > 0:
+                self._log_event(t_now, "LINES_IN_GLASSES_FOV", f"vis={glasses_vis}/{len(lines)}")
+            else:
+                self._log_event(t_now, "LINES_OUT_OF_GLASSES_FOV", f"pitch={pitch_deg:+.1f} d_yaw={self.heading_tracker.head_vs_track_deg:+.1f}")
+        self._last_vis_state = glasses_vis > 0
+
+        if gaze_hidden:
+            state_code = "ACTIVE_GAZE_HIDDEN"
+            vis_reason = f"OCULTO MIRADA AL FRENTE (pitch={pitch_deg:+.1f} < {self.cfg.down_gaze_enter_deg:.0f} deg)"
+            quads_gl: List[List[float]] = []
+        elif glasses_vis > 0:
+            state_code = "ACTIVE_VISIBLE"
+            vis_reason = "OK (en campo visual gafas)"
+            quads_gl = [ln.to_gl_quad() for ln in lines]
+        else:
+            state_code = "ACTIVE_OUT_OF_FOV"
+            if pitch_deg < 15.0:
+                vis_reason = f"MIRANDO ARRIBA (pitch={pitch_deg:+.1f} deg)"
+            elif abs(self.heading_tracker.head_vs_track_deg) > 22.0:
+                vis_reason = f"MIRANDO A UN LADO (desvio={self.heading_tracker.head_vs_track_deg:+.1f} deg)"
+            else:
+                vis_reason = f"FUERA DE FOV GAFAS (pitch={pitch_deg:+.1f} deg)"
+            quads_gl = [ln.to_gl_quad() for ln in lines]
+
+        oled_near_bound_m, _ = display_floor_near_bound_along_track(
+            latest.pos_ros,
+            latest.quat_ros_xyzw,
+            float(self.z_floor_m),
+            self.track.heading_xy,
+            self.calib.display_optics,
+            bottom_margin_frac=0.0,
+            cam_transform=cam_tf,
+        )
+        first_visible_dist_m: Optional[float] = None
+        first_visible_euclid_m: Optional[float] = None
+        first_visible_oled_v_norm: Optional[float] = None
+        wasted_near_m: Optional[float] = None
+        wasted_near_oled_pct: Optional[float] = None
+
+        active_vis = [
+            ln
+            for ln in lines
+            if (not ln.is_retiring) and ln.in_glasses_fov and (not gaze_hidden) and ln.opacity > 0.05
+        ]
+        if active_vis:
+            pts_ctr = np.array(
+                [[float(ln.center_xy[0]), float(ln.center_xy[1]), float(ln.z_floor_m)] for ln in active_vis],
+                dtype=np.float64,
+            )
+            uv_disp, front_disp = project_world_points_to_display(
+                pts_ctr,
+                latest.pos_ros,
+                latest.quat_ros_xyzw,
+                self.calib.display_optics,
+                width=1920,
+                height=1200,
+                cam_transform=cam_tf,
+            )
+            valid_idx = [i for i in range(len(active_vis)) if front_disp[i] and np.isfinite(uv_disp[i, 1])]
+            if valid_idx:
+                best_i = min(valid_idx, key=lambda i: uv_disp[i, 1])
+                first_ln = active_vis[best_i]
+                v_norm = float(np.clip(uv_disp[best_i, 1] / 1200.0, 0.0, 1.0))
+                first_visible_oled_v_norm = v_norm
+                wasted_near_oled_pct = 100.0 * v_norm
+            else:
+                first_ln = min(active_vis, key=lambda ln: ln.dist_along_track_m)
+            first_visible_dist_m = float(first_ln.dist_along_track_m)
+            first_visible_euclid_m = float(np.linalg.norm(first_ln.center_xy - latest.pos_ros[:2]))
+            if oled_near_bound_m is not None:
+                eff_near = max(float(self.cfg.near_min_dist_m), float(oled_near_bound_m))
+                wasted_near_m = max(0.0, first_visible_dist_m - eff_near)
+
+        grid_lines_gl = self._build_tile_grid_gl(latest.pos_ros[:2])
+        track_yaw = math.degrees(math.atan2(float(self.track.heading_xy[1]), float(self.track.heading_xy[0])))
+        move_yaw = (
+            math.degrees(math.atan2(float(self.heading_tracker.move_dir_xy[1]), float(self.heading_tracker.move_dir_xy[0])))
+            if self.heading_tracker.move_dir_xy is not None
+            else None
+        )
+
+        return SpatialStatus(
+            state_code=state_code,
+            visibility_reason=vis_reason,
+            floor_calib_state=self.floor_calib_state,
+            heading_mode=self.cfg.heading_mode,
+            recenter_gen=self.recenter_gen,
+            pose_status=latest.status,
+            pos_ros=tuple(float(v) for v in latest.pos_ros),
+            ypr_deg=ypr,
+            head_yaw_deg=head_yaw,
+            move_heading_deg=move_yaw,
+            track_heading_deg=track_yaw,
+            head_vs_move_deg=self.heading_tracker.head_vs_move_deg,
+            head_vs_track_deg=self.heading_tracker.head_vs_track_deg,
+            is_moving=self.heading_tracker.is_moving,
+            speed_mps=self.heading_tracker.speed_mps,
+            eye_height_m=self.eye_height_m,
+            z_floor_m=self.z_floor_m,
+            current_height_above_floor_m=float(latest.pos_ros[2]) - float(self.z_floor_m),
+            total_distance_m=self.total_distance_m,
+            world_lines=len(lines),
+            glasses_visible_lines=glasses_vis,
+            rgb_visible_lines=rgb_vis,
+            show_tile_grid=self.show_tile_grid,
+            quads_gl=quads_gl,
+            grid_lines_gl=grid_lines_gl,
+            lines_snapshot=list(lines),
+            recent_events=list(self.events)[-6:],
+            motion_state=motion.state,
+            v_comp_mps=motion.v_comp_mps,
+            az_rms=motion.az_rms,
+            gaze_gate_enabled=bool(self.cfg.down_gaze_enabled),
+            gaze_down_active=self._gaze_down_active,
+            gaze_opacity=self._gaze_opacity,
+            down_gaze_enter_deg=float(self.cfg.down_gaze_enter_deg),
+            anticipate_progress=self.heading_tracker.anticipate_progress,
+            step_spacing_m=float(self.cfg.step_spacing_m),
+            line_length_m=float(self.cfg.line_length_m),
+            thickness_cm=float(self.cfg.thickness_cm),
+            max_lines=int(self.cfg.max_lines),
+            retiring_lines=len(self._retiring_lines),
+            progressive_transition=bool(self.cfg.progressive_transition),
+            near_proximity_enabled=bool(self.cfg.near_proximity_enabled),
+            first_visible_dist_m=first_visible_dist_m,
+            first_visible_euclid_m=first_visible_euclid_m,
+            first_visible_oled_v_norm=first_visible_oled_v_norm,
+            oled_near_bound_m=oled_near_bound_m,
+            wasted_near_m=wasted_near_m,
+            wasted_near_oled_pct=wasted_near_oled_pct,
+            down_gaze_exit_deg=float(self.cfg.down_gaze_exit_deg),
+            near_min_dist_m=float(self.cfg.near_min_dist_m),
+            start_dist_m=float(self.cfg.start_dist_m),
+            effective_motion_hz=float(motion.effective_hz),
+            motion_biquad_fs_hz=float(motion.biquad_fs_hz),
+            motion_filter_rate_mode=motion.rate_mode,
+        )

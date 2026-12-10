@@ -148,6 +148,7 @@ class PerceptionNode(Node):
         self._frame_lock = threading.Lock()
         self._frame_event = threading.Event()
         self._latest_msg: Optional[Image] = None
+        self._latest_rx_mono: float = 0.0
         self._latest_seq = 0
         self._received_count = 0
         self._processed_count = 0
@@ -242,8 +243,10 @@ class PerceptionNode(Node):
                 self._undistort_maps = None
 
     def _on_image(self, msg: Image) -> None:
+        now_mono = time.monotonic()
         with self._frame_lock:
             self._latest_msg = msg
+            self._latest_rx_mono = now_mono
             self._latest_seq += 1
             self._received_count += 1
             self._frame_event.set()
@@ -295,6 +298,7 @@ class PerceptionNode(Node):
 
             with self._frame_lock:
                 msg = self._latest_msg
+                rx_mono = self._latest_rx_mono
                 seq = self._latest_seq
                 self._frame_event.clear()
 
@@ -303,6 +307,7 @@ class PerceptionNode(Node):
 
             last_seq_seen = seq
             last_proc_mono = time.monotonic()
+            queue_wait_ms = max(0.0, (last_proc_mono - rx_mono) * 1000.0) if rx_mono > 0.0 else 0.0
 
             try:
                 frame_rgb = self.bridge.imgmsg_to_cv2(msg, desired_encoding="rgb8")
@@ -368,6 +373,7 @@ class PerceptionNode(Node):
             mask_msg = self.bridge.cv2_to_imgmsg(result.mask, encoding="mono8")
             mask_msg.header = msg.header
             self.pub_mask.publish(mask_msg)
+            pub_latency_ms = max(0.0, (time.monotonic() - rx_mono) * 1000.0) if rx_mono > 0.0 else result.total_ms
 
             stamp_sec = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
             stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
@@ -385,6 +391,8 @@ class PerceptionNode(Node):
                 "preprocess_ms": round(result.preprocess_ms, 2),
                 "postprocess_ms": round(result.postprocess_ms, 2),
                 "total_ms": round(result.total_ms, 2),
+                "queue_wait_ms": round(queue_wait_ms, 2),
+                "pub_latency_ms": round(pub_latency_ms, 2),
                 "fps": round(self._fps_ema, 2),
                 "dropped_frames": dropped,
                 "cpu_pct": round(cpu_pct, 1),

@@ -277,6 +277,28 @@ BUILTIN_MODEL_SPECS: Dict[str, PerceptionModelSpec] = {
         postprocess_defaults=_DEFAULT_POSTPROCESS,
         license_note="Apache-2.0 en PaddleSeg; repo origen sin licencia explícita (ADE20K)",
     ),
+    "segnext_tiny_fp32": PerceptionModelSpec(
+        model_id="segnext_tiny_fp32",
+        display_name="SegNeXt-Tiny FP32",
+        architecture="segnext_tiny",
+        precision="fp32",
+        dynamic_input=False,
+        default_width=256,
+        default_height=192,
+        supported_resolutions=((256, 192), (320, 256), (384, 288)),
+        output_stride=8,
+        filename_template="segnext_tiny_{width}x{height}_fp32.onnx",
+        preprocess=PreprocessConfig(
+            color_order="rgb",
+            resize_interpolation="linear",
+            scale=1.0 / 255.0,
+            mean=IMAGENET_MEAN,
+            std=IMAGENET_STD,
+            normalization="imagenet",
+        ),
+        postprocess_defaults=_DEFAULT_POSTPROCESS,
+        license_note="Apache-2.0 (SegNeXt/MMSegmentation; pesos entrenados en ADE20K)",
+    ),
 }
 
 
@@ -318,6 +340,9 @@ def infer_model_spec_from_path(model_path: str | Path) -> Optional[PerceptionMod
     if "seaformer_tiny" in name or "seaformer-tiny" in name:
         if "fp32" in name:
             return BUILTIN_MODEL_SPECS["seaformer_tiny_fp32"]
+    if "segnext_tiny" in name or "segnext-tiny" in name or "segnext" in name:
+        if "fp32" in name:
+            return BUILTIN_MODEL_SPECS["segnext_tiny_fp32"]
     return None
 
 

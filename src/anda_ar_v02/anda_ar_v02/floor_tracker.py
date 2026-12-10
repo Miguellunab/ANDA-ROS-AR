@@ -639,7 +639,11 @@ class FloorTracker:
         eff_scale: float,
         precomputed_seed_mask: Optional[np.ndarray] = None,
     ) -> Optional[TrackingSnapshot]:
-        if precomputed_seed_mask is not None and precomputed_seed_mask.shape[:2] == (full_h, full_w):
+        if (
+            precomputed_seed_mask is not None
+            and precomputed_seed_mask.shape[:2] == (full_h, full_w)
+            and int(np.count_nonzero(precomputed_seed_mask)) >= 180
+        ):
             seed_mask = precomputed_seed_mask
         else:
             seed_mask, _ = self._build_floor_seed_mask(semantic_mask, full_w, full_h)
@@ -729,7 +733,11 @@ class FloorTracker:
     ) -> Optional[TrackingSnapshot]:
         if not self._keyframes or (semantic_mask is None and precomputed_seed_mask is None):
             return None
-        if precomputed_seed_mask is not None and precomputed_seed_mask.shape[:2] == (full_h, full_w):
+        if (
+            precomputed_seed_mask is not None
+            and precomputed_seed_mask.shape[:2] == (full_h, full_w)
+            and int(np.count_nonzero(precomputed_seed_mask)) >= 180
+        ):
             seed_mask = precomputed_seed_mask
         else:
             seed_mask, _ = self._build_floor_seed_mask(semantic_mask, full_w, full_h)
@@ -1091,7 +1099,11 @@ class FloorTracker:
 
         # Reposición progresiva de características sobre suelo confirmado
         seed_mask = None
-        if precomputed_seed_mask is not None and precomputed_seed_mask.shape[:2] == (full_h, full_w):
+        if (
+            precomputed_seed_mask is not None
+            and precomputed_seed_mask.shape[:2] == (full_h, full_w)
+            and int(np.count_nonzero(precomputed_seed_mask)) >= 180
+        ):
             seed_mask = precomputed_seed_mask
         seed_source = warped_mask_for_filter if warped_mask_for_filter is not None else semantic_mask_for_seed
 

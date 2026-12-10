@@ -80,6 +80,7 @@ class TestPerceptionTaxonomyAndSegmenter(unittest.TestCase):
             "topformer_small_int8_qdq",
             "topformer_small_fp32",
             "seaformer_tiny_fp32",
+            "segnext_tiny_fp32",
         }
         self.assertEqual(set(list_model_ids()), expected_ids)
 
@@ -95,7 +96,7 @@ class TestPerceptionTaxonomyAndSegmenter(unittest.TestCase):
         self.assertEqual(sea.preprocess.mean, PADDLESEG_MEAN)
         self.assertEqual(sea.preprocess.std, PADDLESEG_STD)
 
-        for mid in ("segformer_b0_int8", "segformer_b0_fp32", "topformer_small_int8_qdq", "topformer_small_fp32"):
+        for mid in ("segformer_b0_int8", "segformer_b0_fp32", "topformer_small_int8_qdq", "topformer_small_fp32", "segnext_tiny_fp32"):
             spec = BUILTIN_MODEL_SPECS[mid]
             self.assertEqual(spec.preprocess.normalization, "imagenet")
             self.assertEqual(spec.preprocess.mean, IMAGENET_MEAN)
@@ -372,6 +373,20 @@ class TestPerceptionTaxonomyAndSegmenter(unittest.TestCase):
         res = segmenter.segment(portrait_rgb)
         self.assertEqual(res.mask.shape, (640, 360))
         self.assertEqual((res.input_width, res.input_height), (192, 256))
+
+    def test_segnext_preset_resolution(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        preset = repo_root / "config" / "perception" / "segnext_tiny_fp32_256x192.yaml"
+        if not preset.is_file():
+            self.skipTest("Preset segnext_tiny_fp32_256x192.yaml no encontrado.")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "segnext_tiny_256x192_fp32.onnx").write_bytes(b"dummy")
+            cfg = resolve_perception_config(config_file=preset, models_dir=str(tmp))
+            self.assertEqual(cfg.spec.model_id, "segnext_tiny_fp32")
+            self.assertEqual((cfg.input_width, cfg.input_height), (256, 192))
+            self.assertEqual(cfg.target_fps, 0.0)
+            self.assertEqual(cfg.preprocess.normalization, "imagenet")
 
 
 if __name__ == "__main__":

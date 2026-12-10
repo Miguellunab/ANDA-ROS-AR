@@ -50,3 +50,5 @@ id_ed25519 export-ignore
 /pi4-sessions export-ignore
 /research/dataset_lab export-ignore
 /research/outputs export-ignore
+/.v027-lab export-ignore
+/calibration/webcam.yaml export-ignore
