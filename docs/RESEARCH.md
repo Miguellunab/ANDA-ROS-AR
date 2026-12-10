@@ -1,6 +1,6 @@
 # Investigación realizada
 
-Cada línea de investigación vive en un área (rama) y deja sus resultados en `docs/` e `research/` de esa rama. Los hallazgos están resumidos aquí; para el detalle, abre el documento en la rama indicada (`git show <rama>:<ruta>`). Las ramas originales se recuperan con `archive/<nombre>`.
+Cada línea de investigación vive en un área (rama) y deja sus resultados en `docs/` e `research/` de esa rama. Los hallazgos están resumidos aquí; para el detalle, abre el documento en la rama indicada (`git show <rama>:<ruta>`). Las ramas originales se recuperan según [ARCHIVE.md](ARCHIVE.md).
 
 > Las cifras son las publicadas en cada informe, en las condiciones allí descritas. Ninguna es validación clínica.
 
@@ -52,4 +52,4 @@ Los resultados están en `main`/`develop` porque entraron en la línea principal
 
 1. Trabaja en `lab/<área>` (rama temporal `agent/<agente>/<tema>` si es largo).
 2. Documenta en `docs/` o `research/<tema>/` con comandos de reproducción y datos de entorno.
-3. Etiqueta el hito `lab/<área>/AAAAMMDD-<tema>` y añade una fila aquí (en `main`/`develop`).
+3. Añade una fila aquí (en `main`/`develop`). Las investigaciones no llevan tag.
