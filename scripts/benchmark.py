@@ -31,16 +31,23 @@ class StreamSamples:
             self.ages_ms.append(age_ns / 1e6)
 
     def report(self):
-        count = len(self.arrivals)
-        elapsed = self.arrivals[-1] - self.arrivals[0] if count > 1 else 0
-        ages = sorted(self.ages_ms)
-        return {
-            "frames": count,
-            "fps": round((count - 1) / elapsed, 2) if elapsed else None,
-            "latency_samples": len(ages),
-            "latency_p50_ms": round(statistics.median(ages), 2) if ages else None,
-            "latency_p95_ms": round(ages[math.ceil(0.95 * len(ages)) - 1], 2) if ages else None,
-        }
+        return stream_report(self.arrivals, self.ages_ms)
+
+
+def percentile95(samples):
+    return sorted(samples)[math.ceil(0.95 * len(samples)) - 1] if samples else None
+
+
+def stream_report(arrivals, ages_ms):
+    count = len(arrivals)
+    elapsed = arrivals[-1] - arrivals[0] if count > 1 else 0
+    return {
+        "frames": count,
+        "fps": round((count - 1) / elapsed, 2) if elapsed else None,
+        "latency_samples": len(ages_ms),
+        "latency_p50_ms": round(statistics.median(ages_ms), 2) if ages_ms else None,
+        "latency_p95_ms": round(percentile95(ages_ms), 2) if ages_ms else None,
+    }
 
 
 def main():

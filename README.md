@@ -29,6 +29,21 @@ Usa `--no-gui` para pruebas sin visor o `--gui --debug` para abrir también el d
 - [Decisiones y verificaciones de portabilidad](docs/PORTABILITY.md)
 - [Cambios de seguimiento, memoria y planificación en V0.2.1](docs/ANDA_V02_1.md)
 
+## ANDA Replay Lab · Comparación sin webcam
+
+Con el workspace compilado y el modelo INT8 disponible:
+
+```bash
+mkdir -p .replay-lab
+./scripts/anda replay synthetic .replay-lab/fija --scene static
+./scripts/anda replay compare .replay-lab/fija --out .replay-lab/resultados
+```
+
+La comparación ejecuta `pc`, `pi4` y `quality` sobre el mismo bag y exporta
+CSV, Markdown y, con `--video`, un AVI por perfil. La guía incluye captura de
+cámara, reproducción manual y un contrato de tópicos para incorporar VITURE.
+[Guía de Replay Lab](docs/REPLAY_LAB.md).
+
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 
 Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.

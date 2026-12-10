@@ -498,6 +498,13 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- \
             ros2 run camera_calibration cameracalibrator "${args[@]}"
         ;;
+    replay)
+        shift
+        exec podman run --rm --network=none --security-opt label=disable \
+            -e "ANDA_REPLAY_GIT_COMMIT=$(git -C "$root" rev-parse HEAD)" \
+            -e "ANDA_REPLAY_GIT_CHANGES=$(git -C "$root" status --short --untracked-files=no)" \
+            -v "$root:/workspace" "$image" bash -ec "$setup" -- /workspace/scripts/replay-lab "$@"
+        ;;
     benchmark)
         shift
         exec podman exec "$container" bash -ec "$setup" -- python3 /workspace/scripts/benchmark.py "$@"
@@ -519,7 +526,7 @@ case "${1:-}" in
         exec podman exec "$container" bash -ec "$setup" -- "$@"
         ;;
     *)
-        echo 'Uso: scripts/anda {image|build|verify|download-model [fp32|int8|all]|cameras|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|occupancy [argumentos ROS]|occupancy-pipeline [argumentos ROS]|v0.1 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.1-node [argumentos ROS]|v0.1-monitor|v0.1-reset|v0.2|v0.2.1|v0.2.2 [--mirror] [--debug] [--gui|--no-gui] [argumentos ROS]|v0.2-node|v0.2.1-node|v0.2.2-node [argumentos ROS]|v0.2-monitor|v0.2.1-monitor|v0.2.2-monitor|v0.2-reset|v0.2.1-reset|v0.2.2-reset|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|occupancy-monitor|occupancy-reset|benchmark [--seconds N]|stats|stop|exec COMANDO}' >&2
+        echo 'Uso: scripts/anda {image|build|verify|download-model [fp32|int8|all]|cameras|inspect|camera [--gui] [argumentos ROS]|viewer [topico]|calibrate [argumentos]|pose [argumentos ROS]|lines [argumentos ROS]|ar [argumentos ROS]|perception [argumentos ROS]|floor [argumentos ROS]|floor-pipeline [argumentos ROS]|occupancy [argumentos ROS]|occupancy-pipeline [argumentos ROS]|v0.1 [--mirror] [--debug] [--no-gui] [argumentos ROS]|v0.1-node [argumentos ROS]|v0.1-monitor|v0.1-reset|v0.2|v0.2.1|v0.2.2 [--mirror] [--debug] [--gui|--no-gui] [argumentos ROS]|v0.2-node|v0.2.1-node|v0.2.2-node [argumentos ROS]|v0.2-monitor|v0.2.1-monitor|v0.2.2-monitor|v0.2-reset|v0.2.1-reset|v0.2.2-reset|monitor [argumentos]|perception-monitor|floor-monitor|floor-reset|occupancy-monitor|occupancy-reset|benchmark [--seconds N]|replay COMANDO|stats|stop|exec COMANDO}' >&2
         exit 2
         ;;
 esac

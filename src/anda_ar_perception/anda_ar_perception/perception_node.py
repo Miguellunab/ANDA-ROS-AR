@@ -329,6 +329,7 @@ class PerceptionNode(Node):
                 "undistort": undistorted_applied,
                 "mirror": mirror,
                 "stamp_sec": round(stamp_sec, 6),
+                "stamp_ns": msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec,
             }
             metrics_msg = String()
             metrics_msg.data = json.dumps(payload, separators=(",", ":"))

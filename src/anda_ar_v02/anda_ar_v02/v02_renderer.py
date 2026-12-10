@@ -138,6 +138,7 @@ def render_v02_augmented_frame(
     status_detail: str = "",
     tracking_snap: Optional[TrackingSnapshot] = None,
     free_area_m2: float = 0.0,
+    visible_boxes: Optional[list[Tuple[int, int, int, int]]] = None,
 ) -> Tuple[np.ndarray, int]:
     """Dibuja las líneas ancladas recortadas estrictamente al suelo seguro y aplica HUD."""
     canvas = bgr.copy()
@@ -207,6 +208,12 @@ def render_v02_augmented_frame(
                 continue
 
             visible_count += 1
+            if visible_boxes is not None:
+                left, top, box_w, box_h = cv2.boundingRect(roi_mask)
+                left += x0
+                if mirror:
+                    left = w - left - box_w
+                visible_boxes.append((left, top + y0, box_w, box_h))
             alpha = base_alpha * float(np.clip(line.opacity, 0.0, 1.0))
             roi_canvas = canvas[y0:y1, x0:x1]
             fill_mask = roi_mask > 0
