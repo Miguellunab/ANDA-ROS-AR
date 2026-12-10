@@ -1,0 +1,47 @@
+{
+  "opencv": "4.6.0",
+  "numpy": "1.26.4",
+  "altura_camara_m": 1.6,
+  "sensibilidad_distancia": [
+    {
+      "distancia_m": 1.0,
+      "error_por_altura_mas_5_cm_en_cm": 3.13,
+      "error_inclinacion_mas_1_grado_cm": -3.84
+    },
+    {
+      "distancia_m": 2.0,
+      "error_por_altura_mas_5_cm_en_cm": 6.25,
+      "error_inclinacion_mas_1_grado_cm": -7.0
+    },
+    {
+      "distancia_m": 3.0,
+      "error_por_altura_mas_5_cm_en_cm": 9.38,
+      "error_inclinacion_mas_1_grado_cm": -12.21
+    },
+    {
+      "distancia_m": 5.0,
+      "error_por_altura_mas_5_cm_en_cm": 15.62,
+      "error_inclinacion_mas_1_grado_cm": -28.51
+    }
+  ],
+  "anclaje_planar": {
+    "solo_suelo": {
+      "pistas_validas": 261,
+      "inliers": 253,
+      "error_mediano_extremos_px": 0.037,
+      "error_p95_extremos_px": 0.062
+    },
+    "segundo_plano_sin_mascara": {
+      "pistas_validas": 269,
+      "inliers": 259,
+      "error_mediano_extremos_px": 20.981,
+      "error_p95_extremos_px": 25.93
+    },
+    "segundo_plano_con_mascara_suelo": {
+      "pistas_validas": 156,
+      "inliers": 146,
+      "error_mediano_extremos_px": 0.013,
+      "error_p95_extremos_px": 0.02
+    }
+  }
+}
