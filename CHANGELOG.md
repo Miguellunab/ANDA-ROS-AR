@@ -36,6 +36,19 @@ Anclaje sin ArUco / pipeline ArUco completo.
 
 # Arduino UNO Q (`unoq-v…`)
 
+## [0.2.0-preview] · 2026-12-10 · pre-release
+Base: macOS v0.3.6-rc.1 (`main` `cf30e4c`). Rama `platform/hardware`.
+### Añadido
+* Núcleo v0.3.6 en el runtime directo: rumbo robusto, salud del tracker con recuperación sin recalibrar, alturas por estatura (`--estatura`, `--estimator`, `--salud`).
+* Puente nativo Linux: guardia de divergencia VIO, recuperación Carina Nivel 1/2, latido `status=1` ante errores del SDK, recentrado solo con tracking, log nativo (`--log-file`).
+* `scripts/anda-unoq`: perfil v036, `version`, `update` desde GitHub, `test` completo y `verify` de equivalencia con macOS (`config/uno_q/v036_mac_baseline.json`).
+* Auditoría de rendimiento de v0.3.3 en UNO Q ([docs](docs/UNOQ_PERFORMANCE_AUDIT.md)).
+### Cambiado
+* Audio y cámara RGB desactivados por ahora (flags de audio aceptados e ignorados).
+### Verificación
+* 101 pruebas en el Mac; equivalencia sintética con macOS. **Sin prueba física ni compilación con SDK registradas** al crear esta nota.
+Ver [nota de release](docs/releases/unoq-v0.2.0-preview.md).
+
 ## [0.1.0-preview] · 2026-12-09 · pre-release
 Port de macOS v0.3.3 a Linux ARM64: render GLES2, bucle directo, visor web, app GTK y diagnóstico de deriva VIO. Rama `platform/hardware`. Sin validación física registrada en este repositorio. Ver [nota](docs/releases/unoq-v0.1.0-preview.md).
 
