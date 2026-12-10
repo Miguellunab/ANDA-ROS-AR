@@ -5,6 +5,30 @@
 **Script de instalación:** `./scripts/setup_uno_q.sh`  
 **Perfil de calibración conservado:** `config/v033/viture_v033_profile.yaml`
 
+## Aplicación de escritorio
+
+En el UNO Q, abre **ANDA UNO Q** desde el menú de aplicaciones o el acceso directo
+del escritorio. Desde una terminal de la sesión gráfica también puedes ejecutar
+`/usr/bin/python3 -B desktop/main.py` desde la raíz del repositorio. La ventana
+usa GTK 3 y llama a `scripts/anda-unoq` con la configuración local del repositorio.
+
+- **Sesión** permite iniciar en ECO o DEV, grabar desde el arranque y abrir la
+  carpeta de grabaciones. **Gafas VITURE · DisplayPort** envía las líneas a la
+  pantalla física con KMSDRM, también cuando el panel se usa por escritorio
+  remoto. **Escritorio · Ventana de prueba** dibuja en la sesión de escritorio.
+  **Demostración** genera una pose sintética y abre una ventana de prueba.
+  En DEV con motor Directo, el campo **Cámara V4L2** vacío detecta la cámara
+  de las Luma Ultra por USB y usa la entrada de vídeo de Linux.
+  El panel GTK usa el motor Directo. El lanzador admite ROS 2 desde la
+  terminal si el entorno está configurado y el workspace está compilado.
+- **Rendimiento** muestra el estado de la placa y del motor. La medición de
+  30 segundos guarda las muestras y el resumen en un archivo JSON.
+- **Calibración** muestra los valores actuales y permite cambiar el rumbo, los
+  parámetros y las reglas en vivo. **Visor** muestra la cámara y el mapa de
+  desplazamiento en las sesiones DEV.
+- **Diagnóstico** permite compilar, ejecutar las pruebas y la verificación
+  sintética, y abrir los registros del núcleo.
+
 ---
 
 ## 1. Análisis de Portabilidad (Mac → Arduino UNO Q)
@@ -82,6 +106,11 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
   ```bash
   ./scripts/anda-unoq run --dev
   ```
+  Si el SDK devuelve `Access denied` al abrir la cámara frontal, comprueba la ruta con `v4l2-ctl --list-devices`. En modo directo puedes usar el nodo de captura de esa misma cámara con `--rgb-device`. Usa el enlace `video-index0` en `/dev/v4l/by-id/` si está disponible, ya que la numeración de `/dev/video*` puede cambiar al reconectar las gafas.
+  ```bash
+    ./scripts/anda-unoq run --dev --direct --video-driver kmsdrm --rgb-device /dev/video0
+  ```
+  Con V4L2, `rgb_rx_hz` en las métricas del núcleo mide los fotogramas recibidos. El puente nativo deja de contar fotogramas RGB porque la captura se realiza desde Python. La marca temporal corresponde a la lectura del fotograma en Linux.
 - **Comparar ROS 2 vs Runtime Directo (sin ROS 2):**
   ```bash
   ./scripts/anda-unoq run --eco --ros2
@@ -170,3 +199,28 @@ Dado que el código se preparó y verificó en el MacBook Air M2 sin acceso fís
    ./scripts/anda-unoq perf --duration 30 --out .runtime/logs/perf_unoq_eco_direct.json
    ```
    *(Repite cambiando `--direct` por `--ros2` y `--eco` por `--dev` para obtener la comparativa real completa).*
+
+## Comparar los algoritmos de suelo
+
+En **ANDA UNO Q → Sesión → Algoritmos** elige **Original** u **Optimizado**
+antes de iniciar ECO, DEV o una grabación. Para cambiar de algoritmo, detén
+la sesión, selecciona el otro e inicia con el mismo perfil. Original queda
+seleccionado al abrir la aplicación. El lanzador directo acepta
+`--floor-algorithm original` y `--floor-algorithm optimized`.
+
+Ambas opciones calculan un plano de suelo a partir de la pose 6DoF y la altura
+calibrada. La cámara RGB sirve para el visor y la grabación. Optimizado proyecta
+las líneas por lotes y decodifica el último cuadro disponible cuando lo usa el
+visor o la grabación compuesta. Si el compositor se retrasa, se salta cuadros
+intermedios en la vista y el MP4 compuesto. La grabación de la sesión conserva
+el MJPEG de entrada.
+
+El algoritmo optimizado descarta poses duplicadas, fuera de orden o con más de
+200 ms de antigüedad. Tras una interrupción reinicia el historial de movimiento
+y conserva la calibración del suelo.
+
+Para comparar CPU y cadencia, mide 30 s por algoritmo en DEV con la misma cámara,
+la misma escena y el visor en el mismo estado. Los JSON incluyen el identificador
+del algoritmo, CPU de ANDA, frecuencia de planificación, p95 del tiempo de
+planificación y recepción RGB. Las muestras incluyen la antigüedad de pose y el
+contador acumulado de paquetes descartados.

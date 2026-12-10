@@ -89,6 +89,8 @@ class AsyncVideoRecorder:
             return False
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
         for name, enc_args in self.ENCODERS:
+            if name == "h264_videotoolbox" and sys.platform != "darwin":
+                continue
             cmd: List[str] = [
                 ff, "-hide_banner", "-loglevel", "error", "-y",
                 "-use_wallclock_as_timestamps", "1",

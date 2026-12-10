@@ -190,10 +190,14 @@ def read_anda_tree_proc(
     proc_root: Path = Path("/proc"),
 ) -> Tuple[int, float, int]:
     """Devuelve (num_procs, rss_mb, total_cpu_ticks) para el árbol de PIDs de ANDA."""
-    if pid_file is None or not pid_file.is_file() or not proc_root.is_dir():
+    if pid_file is None or not proc_root.is_dir():
+        return 0, 0.0, 0
+    try:
+        pid_lines = pid_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
         return 0, 0.0, 0
     roots: List[int] = []
-    for line in pid_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for line in pid_lines:
         s = line.strip()
         if s.isdigit():
             roots.append(int(s))
@@ -335,6 +339,7 @@ def print_sample(s: Dict[str, Any]) -> None:
     print(
         f"  Core[{core.get('runtime', 'N/A')}]: plan={_fmt_val(core.get('plan_hz'), 'Hz')} "
         f"({_fmt_val(core.get('plan_ms_med'), 'ms')} p95={_fmt_val(core.get('plan_ms_p95'), 'ms')}) "
+        f"rgb_rx={_fmt_val(core.get('rgb_rx_hz'), 'Hz')} "
         f"modo={core.get('heading_mode', 'N/A')} est={core.get('state_code', 'N/A')}/{core.get('motion_state', 'N/A')} "
         f"lin={core.get('visible_lines', 'N/A')}/{core.get('world_lines', 'N/A')}"
     )
@@ -362,6 +367,9 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
     tmp_vals = [float(s["temp_max_c"]) for s in samples if s.get("temp_max_c") is not None]
     fps_vals = [float(s["native"]["render_fps"]) for s in samples if s.get("native", {}).get("render_fps") is not None]
     plan_vals = [float(s["core"]["plan_hz"]) for s in samples if s.get("core", {}).get("plan_hz") is not None]
+    plan_p95_vals = [float(s["core"]["plan_ms_p95"]) for s in samples
+                     if s.get("core", {}).get("plan_ms_p95") is not None]
+    rgb_vals = [float(s["core"]["rgb_rx_hz"]) for s in samples if s.get("core", {}).get("rgb_rx_hz") is not None]
     lat_vals = [
         float(s["native"]["pose_to_render_ms"])
         for s in samples
@@ -369,6 +377,8 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
     ]
     return {
         "samples": len(samples),
+        "floor_algorithm": next((s["core"]["floor_algorithm"] for s in reversed(samples)
+                                 if s.get("core", {}).get("floor_algorithm")), None),
         "cpu_total_avg_pct": _avg(cpu_vals),
         "anda_cpu_avg_pct": _avg(acpu_vals),
         "anda_rss_max_mb": _max(rss_vals),
@@ -377,6 +387,8 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
         "temp_max_c": _max(tmp_vals),
         "render_fps_avg": _avg(fps_vals),
         "plan_hz_avg": _avg(plan_vals),
+        "plan_ms_p95_max": _max(plan_p95_vals),
+        "rgb_rx_hz_avg": _avg(rgb_vals),
         "pose_to_render_avg_ms": _avg(lat_vals),
     }
 
