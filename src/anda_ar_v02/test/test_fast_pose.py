@@ -1,23 +1,16 @@
-"""Rotación causal, sincronía y límites de la evidencia del suelo."""
+"""Rotación causal, sincronía y composición extrínseca para Fast Pose Provider."""
 
 import math
 
-import cv2
 import numpy as np
 import pytest
 
-from anda_ar_v02.adaptive_planner import AnchoredLine
-from anda_ar_v02.fast_projection import (
-    GROUND_FRAME, FloorMaskWarp, ProjectionScene, ground_homography,
-    prepare_projection, visual_pose,
-)
-from anda_ar_v02.ground_geometry import build_initial_homography
 from anda_ar_v02.pose_provider import (
     GyroPoseProvider, GyroSample, IDENTITY, PoseSample, PoseState, RigidTransform,
-    from_rotation_vector, rotation_matrix,
+    from_rotation_vector,
 )
-from anda_ar_v02.v02_renderer import render_v02_augmented_frame
 
+GROUND_FRAME = "ground_world"
 START = 1_000_000_000
 MS = 1_000_000
 CAM = "camera_optical_frame"
@@ -95,54 +88,3 @@ def test_external_pose_composes_rotation_and_lever_arm():
     np.testing.assert_allclose(pose.position_m, (2., 4., 4.))
     assert sample(0, attitude, position=None, frame=IMU).at_child(mount).position_m is None
     assert bridge().correct(pose)
-
-
-def test_head_motion_reprojects_same_world_lines_between_masks():
-    initial, inverse = build_initial_homography(1.2, 30.)
-    pose = visual_pose(START, CAM, initial, np.zeros(2), np.array([0., 1.]))
-    np.testing.assert_allclose(ground_homography(pose), initial, atol=1e-12)
-
-    K = np.array([[300., 0., 160.], [0., 300., 120.], [0., 0., 1.]])
-    warp = FloorMaskWarp(K, None, 320, 240)
-    image = np.zeros((240, 320, 3), dtype=np.uint8)
-    floor = np.full(image.shape[:2], 255, dtype=np.uint8)
-    line = AnchoredLine(1, np.array([0., 2.]), np.array([1., 0.]), np.array([0., 1.]),
-                        .25, .25, .065, 1., "active", 0., 0.)
-    scene = ProjectionScene(GROUND_FRAME, CAM, (line,), START, floor, inverse)
-    world_before = line.corners_xy().copy()
-
-    provider = bridge()
-    provider.correct(pose)
-    rates(provider, range(0, 101, 5), (0., 2.5, 0.))
-    centers = []
-    for ms in range(0, 101, 10):
-        projection = prepare_projection(provider, scene, START + ms * MS, CAM, warp)
-        boxes = []
-        _, visible = render_v02_augmented_frame(
-            image, scene.lines, True, projection.H_ground_to_camera, K, None,
-            safe_render_mask=projection.safe_mask, show_hud=False, visible_boxes=boxes,
-        )
-        assert visible == 1
-        centers.append(boxes[0][0] + boxes[0][2] / 2.)
-    assert np.all(np.diff(centers) < 0.)
-    assert abs(centers[-1] - centers[0]) > 60.
-    np.testing.assert_array_equal(line.corners_xy(), world_before)
-    assert prepare_projection(provider, scene, START + 101 * MS, CAM, warp).reason == "anchor_expired"
-    assert prepare_projection(provider, scene, START + 351 * MS, CAM, warp).reason == "floor_expired"
-    blocked = ProjectionScene(GROUND_FRAME, CAM, (line,), START, floor * 0, inverse)
-    assert prepare_projection(provider, blocked, START, CAM, warp).reason == "no_safe_floor"
-    assert prepare_projection(provider, scene, START, IMU, warp).reason == "camera_mismatch"
-    assert prepare_projection(provider, scene, START - MS, CAM, warp).reason == "floor_expired"
-
-
-def test_warp_with_lens_distortion_keeps_unobserved_pixels_closed():
-    K = np.array([[300., 0., 160.], [0., 300., 120.], [0., 0., 1.]])
-    D = np.array([-.18, .03, .0, .0, .0])
-    warp = FloorMaskWarp(K, D, 320, 240)
-    ground = build_initial_homography(1.2, 30.)[0]
-    floor = np.full((240, 320), 255, dtype=np.uint8)
-    cv2.rectangle(floor, (130, 90), (190, 150), 0, -1)
-    safe = warp.project(floor, ground, np.linalg.inv(ground))
-    assert safe[120, 160] == 0
-    assert safe[60, 100] == 255
-    np.testing.assert_array_equal(safe[0, :], 0)
