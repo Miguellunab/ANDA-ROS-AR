@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ANDA Perception Configuration",
+  "description": "Esquema versionado para configurar modelos intercambiables de segmentación en anda_ar_perception y experimentos automatizados (Codex Optimization Lab / Replay Lab).",
+  "type": "object",
+  "required": ["schema_version", "model_id"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Versión del esquema de configuración."
+    },
+    "description": {
+      "type": "string",
+      "description": "Resumen legible del propósito del preset."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Notas técnicas o experimentales."
+    },
+    "model_id": {
+      "type": "string",
+      "enum": [
+        "segformer_b0_int8",
+        "segformer_b0_fp32",
+        "topformer_small_int8_qdq",
+        "topformer_small_fp32",
+        "seaformer_tiny_fp32"
+      ],
+      "description": "Identificador canónico del modelo en BUILTIN_MODEL_SPECS."
+    },
+    "model_path": {
+      "type": "string",
+      "description": "Ruta explícita opcional al archivo ONNX. Si se omite, se resuelve por models_dir / ANDA_MODELS_DIR / rutas estándar."
+    },
+    "models_dir": {
+      "type": "string",
+      "description": "Directorio base opcional para resolver el archivo ONNX correspondiente a model_id y resolución."
+    },
+    "input_width": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 1024,
+      "multipleOf": 32,
+      "description": "Ancho de entrada al modelo ONNX."
+    },
+    "input_height": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 1024,
+      "multipleOf": 32,
+      "description": "Alto de entrada al modelo ONNX."
+    },
+    "intra_op_threads": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "description": "Número de hilos intra-op de ONNX Runtime CPU."
+    },
+    "target_fps": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 60.0,
+      "description": "Frecuencia objetivo de inferencia en Hz (0 = sin límite artificial)."
+    },
+    "preprocess": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color_order": {
+          "type": "string",
+          "enum": ["rgb", "bgr"]
+        },
+        "resize_interpolation": {
+          "type": "string",
+          "enum": ["linear", "area", "nearest"]
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0.0
+        },
+        "mean": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "std": {
+          "type": "array",
+          "items": {"type": "number", "exclusiveMinimum": 0.0},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "normalization": {
+          "type": "string",
+          "enum": ["imagenet", "paddleseg", "custom"]
+        }
+      }
+    },
+    "postprocess": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "num_model_classes": {
+          "type": "integer",
+          "const": 150,
+          "description": "Solo modelos completos ADE20K de 150 clases."
+        },
+        "taxonomy": {
+          "type": "string",
+          "const": "ade20k_5class"
+        },
+        "max_prob_width": {
+          "type": "integer",
+          "minimum": 32,
+          "maximum": 1024
+        },
+        "max_prob_height": {
+          "type": "integer",
+          "minimum": 32,
+          "maximum": 1024
+        },
+        "confidence_threshold": {
+          "type": "number",
+          "minimum": 0.0,
+          "exclusiveMaximum": 1.0
+        },
+        "floor_confidence_threshold": {
+          "type": "number",
+          "minimum": 0.0,
+          "exclusiveMaximum": 1.0,
+          "description": "Umbral asimétrico específico para aceptar píxeles como suelo (0 = usar confidence_threshold)."
+        },
+        "temporal_alpha": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 0.9
+        }
+      }
+    }
+  }
+}

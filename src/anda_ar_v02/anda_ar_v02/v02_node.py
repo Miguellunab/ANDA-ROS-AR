@@ -839,7 +839,10 @@ class AndaV02Node(Node):
             self._last_log_state = state_pair
 
     def _publish_metrics(
-        self, stamp_ns: int, fps: float, summ: Dict[str, float],
+        self,
+        stamp_ns: int,
+        fps: float,
+        summ: Dict[str, float],
         visible_boxes: List[Tuple[int, int, int, int]],
         visible_geometry: Optional[list[dict]],
     ) -> None:

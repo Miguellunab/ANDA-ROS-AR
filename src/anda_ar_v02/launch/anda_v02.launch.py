@@ -24,12 +24,33 @@ _PROFILE_OVERRIDES = {
 
 
 def profile_default(name, default):
-    if not any(name in values for values in _PROFILE_OVERRIDES.values()):
-        return default
-    return PythonExpression([
-        repr(_PROFILE_OVERRIDES), "['", LaunchConfiguration("profile"), "'].get(",
-        repr(name), ", ", repr(default), ")",
-    ])
+    base_expr = default
+    if any(name in values for values in _PROFILE_OVERRIDES.values()):
+        base_expr = PythonExpression([
+            repr(_PROFILE_OVERRIDES), "['", LaunchConfiguration("profile"), "'].get(",
+            repr(name), ", ", repr(default), ")",
+        ])
+    return base_expr
+
+
+def _config_or_profile_default(name, default, sentinel, *, also_on_model=False):
+    profile_expr = profile_default(name, default)
+    if isinstance(profile_expr, PythonExpression):
+        profile_part = profile_expr.expression
+    else:
+        profile_part = [repr(profile_expr)]
+
+    if also_on_model:
+        cond_prefix = [
+            repr(sentinel),
+            " if ('", LaunchConfiguration("perception_config_file"), "' or '", LaunchConfiguration("perception_model"), "') else (",
+        ]
+    else:
+        cond_prefix = [
+            repr(sentinel),
+            " if '", LaunchConfiguration("perception_config_file"), "' else (",
+        ]
+    return PythonExpression([*cond_prefix, *profile_part, ")"])
 
 
 def generate_launch_description():
@@ -57,12 +78,21 @@ def generate_launch_description():
         "min_floor_ratio": "0.06",
         "strict_mask_clip": "true",
         "subdivide_edges": "4",
-        "perception_target_fps": "10.0",
-        "perception_input_width": "256",
-        "perception_input_height": "192",
-        "perception_threads": "2",
         "debug_fps": "8.0",
-        "model_path": "/workspace/models/segformer-b0-ade20k-int8.onnx",
+        "perception_model": "",
+        "perception_config_file": "",
+        "models_dir": "/workspace/models",
+    }
+
+    perception_adaptive = {
+        "perception_target_fps": ("10.0", "-1.0", False),
+        "perception_input_width": ("256", "0", True),
+        "perception_input_height": ("192", "0", True),
+        "perception_threads": ("2", "0", False),
+        "perception_confidence_threshold": ("0.50", "-1.0", False),
+        "perception_floor_confidence_threshold": ("0.0", "-1.0", False),
+        "perception_temporal_alpha": ("0.0", "-1.0", False),
+        "model_path": ("/workspace/models/segformer-b0-ade20k-int8.onnx", "", True),
     }
 
     camera_launch = IncludeLaunchDescription(
@@ -85,10 +115,16 @@ def generate_launch_description():
         ),
         launch_arguments={
             "mirror": LaunchConfiguration("mirror"),
+            "model_id": LaunchConfiguration("perception_model"),
+            "perception_config_file": LaunchConfiguration("perception_config_file"),
+            "models_dir": LaunchConfiguration("models_dir"),
             "target_fps": LaunchConfiguration("perception_target_fps"),
             "input_width": LaunchConfiguration("perception_input_width"),
             "input_height": LaunchConfiguration("perception_input_height"),
             "intra_op_threads": LaunchConfiguration("perception_threads"),
+            "confidence_threshold": LaunchConfiguration("perception_confidence_threshold"),
+            "floor_confidence_threshold": LaunchConfiguration("perception_floor_confidence_threshold"),
+            "temporal_alpha": LaunchConfiguration("perception_temporal_alpha"),
             "model_path": LaunchConfiguration("model_path"),
         }.items(),
     )
@@ -99,6 +135,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             "mirror": LaunchConfiguration("mirror"),
+            "reference_geometry": LaunchConfiguration("reference_geometry"),
             "show_hud": LaunchConfiguration("show_hud"),
             "reference_geometry": LaunchConfiguration("reference_geometry"),
             "debug_fps": LaunchConfiguration("debug_fps"),
@@ -149,6 +186,11 @@ def generate_launch_description():
         DeclareLaunchArgument("profile", default_value="pc", choices=list(_PROFILE_OVERRIDES)),
         *(DeclareLaunchArgument(name, default_value=profile_default(name, default))
           for name, default in defaults.items()),
+        *(DeclareLaunchArgument(
+            name,
+            default_value=_config_or_profile_default(name, default, sentinel, also_on_model=on_model),
+          )
+          for name, (default, sentinel, on_model) in perception_adaptive.items()),
         camera_launch,
         perception_launch,
         v02_launch,

@@ -1,4 +1,4 @@
-"""Motor de segmentación semántica local sobre ONNX Runtime CPU (sin dependencia de ROS)."""
+"""Motor de segmentación semántica multi-modelo sobre ONNX Runtime CPU (sin dependencia de ROS)."""
 
 from __future__ import annotations
 
@@ -11,9 +11,19 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
+from anda_ar_perception.model_registry import (
+    BUILTIN_MODEL_SPECS,
+    DEFAULT_MODEL_ID,
+    PerceptionModelSpec,
+    PerceptionRuntimeConfig,
+    PostprocessConfig,
+    PreprocessConfig,
+    infer_model_spec_from_path,
+)
 from anda_ar_perception.taxonomy import (
     CLASS_COLORS_BGR,
     CLASS_COLORS_RGB,
+    CLASS_FLOOR,
     CLASS_KEYS,
     CLASS_LABELS_ES,
     CLASS_UNKNOWN,
@@ -23,8 +33,12 @@ from anda_ar_perception.taxonomy import (
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-_NORM_SCALE = (1.0 / (255.0 * IMAGENET_STD)).astype(np.float32)
-_NORM_BIAS = (IMAGENET_MEAN / IMAGENET_STD).astype(np.float32)
+
+_INTERP_FLAGS = {
+    "linear": cv2.INTER_LINEAR,
+    "area": cv2.INTER_AREA,
+    "nearest": cv2.INTER_NEAREST,
+}
 
 
 @dataclass(frozen=True)
@@ -38,6 +52,11 @@ class SegmentationResult:
     inference_ms: float
     postprocess_ms: float
     total_ms: float
+    model_id: str = ""
+    architecture: str = ""
+    precision: str = ""
+    input_width: int = 0
+    input_height: int = 0
 
 
 def aggregate_logits_to_superclass_probs(
@@ -70,8 +89,9 @@ def probs_to_mask(
     target_size_wh: Tuple[int, int],
     confidence_threshold: float,
     max_prob_size: Tuple[int, int] = (160, 120),
+    floor_confidence_threshold: float = 0.0,
 ) -> Tuple[np.ndarray, float]:
-    """Reescala probabilidades [5, h, w] a (w, h) y aplica umbral de confianza."""
+    """Reescala probabilidades [5, h, w] a (w, h) y aplica umbrales de confianza global y de suelo."""
     target_w, target_h = int(target_size_wh[0]), int(target_size_wh[1])
     hwc = np.transpose(probs_5, (1, 2, 0))
     prob_w = min(target_w, int(max_prob_size[0]))
@@ -82,8 +102,19 @@ def probs_to_mask(
 
     best_conf = np.max(hwc, axis=2)
     mask_small = np.argmax(hwc, axis=2).astype(np.uint8)
-    if confidence_threshold > 0.0:
-        mask_small = np.where(best_conf < confidence_threshold, np.uint8(CLASS_UNKNOWN), mask_small)
+    conf_thr = float(confidence_threshold)
+    if conf_thr > 0.0:
+        mask_small = np.where(best_conf < conf_thr, np.uint8(CLASS_UNKNOWN), mask_small)
+
+    floor_thr = float(floor_confidence_threshold)
+    if floor_thr > 0.0 and floor_thr > conf_thr:
+        floor_probs = hwc[:, :, CLASS_FLOOR]
+        mask_small = np.where(
+            (mask_small == CLASS_FLOOR) & (floor_probs < floor_thr),
+            np.uint8(CLASS_UNKNOWN),
+            mask_small,
+        )
+
     mean_conf = float(np.mean(best_conf))
 
     if (prob_w, prob_h) != (target_w, target_h):
@@ -130,7 +161,7 @@ def render_segmentation_rgb(
     h_img, w_img = vis_bgr.shape[:2]
 
     if show_hud and hud_lines:
-        box_w = min(w_img - 16, 360)
+        box_w = min(w_img - 16, 390)
         box_h = 18 + 18 * len(hud_lines)
         panel = vis_bgr[8 : 8 + box_h, 8 : 8 + box_w]
         dark = np.zeros_like(panel)
@@ -141,7 +172,7 @@ def render_segmentation_rgb(
                 line,
                 (16, 26 + i * 18),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
+                0.46,
                 (245, 245, 245),
                 1,
                 cv2.LINE_AA,
@@ -174,26 +205,53 @@ def render_segmentation_rgb(
     return cv2.cvtColor(vis_bgr, cv2.COLOR_BGR2RGB)
 
 
-class SegFormerSegmenter:
-    """Segmentador SegFormer/ADE20K sobre ONNX Runtime CPU con agregación de 5 clases."""
+class OnnxSemanticSegmenter:
+    """Segmentador semántico configurable multi-arquitectura sobre ONNX Runtime CPU."""
 
     def __init__(
         self,
-        model_path: str | Path,
-        input_width: int = 320,
-        input_height: int = 256,
+        model_path: Optional[str | Path] = None,
+        input_width: int = 0,
+        input_height: int = 0,
         intra_op_threads: int = 4,
+        *,
+        config: Optional[PerceptionRuntimeConfig] = None,
+        spec: Optional[PerceptionModelSpec] = None,
+        preprocess: Optional[PreprocessConfig] = None,
+        postprocess: Optional[PostprocessConfig] = None,
     ) -> None:
-        self.model_path = Path(model_path)
+        if config is not None:
+            self.spec = config.spec
+            self.model_path = Path(config.model_path)
+            self.input_width = int(config.input_width)
+            self.input_height = int(config.input_height)
+            self.intra_op_threads = int(config.intra_op_threads)
+            self.preprocess_cfg = config.preprocess
+            self.postprocess_cfg = config.postprocess
+        else:
+            if model_path is None:
+                raise ValueError("Debes proporcionar 'config' o 'model_path'.")
+            self.model_path = Path(model_path)
+            inferred = spec or infer_model_spec_from_path(self.model_path) or BUILTIN_MODEL_SPECS[DEFAULT_MODEL_ID]
+            self.spec = inferred
+            self.input_width = int(input_width) if int(input_width) > 0 else inferred.default_width
+            self.input_height = int(input_height) if int(input_height) > 0 else inferred.default_height
+            self.intra_op_threads = int(intra_op_threads)
+            self.preprocess_cfg = preprocess or inferred.preprocess
+            self.postprocess_cfg = postprocess or inferred.postprocess_defaults
+
         if not self.model_path.is_file():
             raise FileNotFoundError(
-                f"No se encontró el modelo ONNX en {self.model_path}. Ejecuta './scripts/anda download-model'."
+                f"No se encontró el modelo ONNX en {self.model_path}. Ejecuta './scripts/anda download-model' "
+                "o configura 'models_dir' / 'ANDA_MODELS_DIR'."
             )
 
-        self.input_width = int(input_width)
-        self.input_height = int(input_height)
-        self.intra_op_threads = int(intra_op_threads)
         self._ema_probs: Optional[np.ndarray] = None
+        mean = np.asarray(self.preprocess_cfg.mean, dtype=np.float32)
+        std = np.asarray(self.preprocess_cfg.std, dtype=np.float32)
+        self._norm_scale = (float(self.preprocess_cfg.scale) / std).astype(np.float32)
+        self._norm_bias = (mean / std).astype(np.float32)
+        self._interp_flag = _INTERP_FLAGS[self.preprocess_cfg.resize_interpolation]
 
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -211,36 +269,80 @@ class SegFormerSegmenter:
             sess_options=opts,
             providers=["CPUExecutionProvider"],
         )
-        self.input_name = self.session.get_inputs()[0].name
-        self.output_name = self.session.get_outputs()[0].name
+        input_meta = self.session.get_inputs()[0]
+        output_meta = self.session.get_outputs()[0]
+        self.input_name = input_meta.name
+        self.output_name = output_meta.name
+
+        self._validate_onnx_io(input_meta.shape, output_meta.shape)
+
+    def _validate_onnx_io(self, in_shape: list, out_shape: list) -> None:
+        if len(in_shape) == 4:
+            onnx_c, onnx_h, onnx_w = in_shape[1], in_shape[2], in_shape[3]
+            if isinstance(onnx_c, int) and onnx_c != 3:
+                raise ValueError(f"El modelo ONNX espera {onnx_c} canales de entrada; se requieren 3 (RGB/BGR).")
+            if isinstance(onnx_h, int) and isinstance(onnx_w, int):
+                if (onnx_w, onnx_h) != (self.input_width, self.input_height):
+                    raise ValueError(
+                        f"El modelo estático '{self.model_path.name}' espera entrada {onnx_w}x{onnx_h}, "
+                        f"pero se configuró {self.input_width}x{self.input_height}."
+                    )
+        if len(out_shape) == 4:
+            onnx_classes = out_shape[1]
+            expected_classes = self.postprocess_cfg.num_model_classes
+            if isinstance(onnx_classes, int) and onnx_classes != expected_classes:
+                raise ValueError(
+                    f"El modelo '{self.model_path.name}' produce {onnx_classes} clases, pero se requieren "
+                    f"{expected_classes} (ADE20K completo; cabezas reducidas no habilitadas)."
+                )
 
     def reset_temporal_state(self) -> None:
         self._ema_probs = None
 
     def preprocess(self, frame_rgb: np.ndarray) -> np.ndarray:
-        """Preprocesa imagen RGB uint8 a tensor NCHW float32 normalizado."""
+        """Preprocesa imagen RGB uint8 según la configuración de la arquitectura a NCHW float32."""
         if (frame_rgb.shape[1], frame_rgb.shape[0]) != (self.input_width, self.input_height):
             resized = cv2.resize(
                 frame_rgb,
                 (self.input_width, self.input_height),
-                interpolation=cv2.INTER_LINEAR,
+                interpolation=self._interp_flag,
             )
         else:
             resized = frame_rgb
 
+        if self.preprocess_cfg.color_order == "bgr":
+            resized = resized[..., ::-1]
+
         arr = resized.astype(np.float32)
-        arr *= _NORM_SCALE
-        arr -= _NORM_BIAS
+        arr *= self._norm_scale
+        arr -= self._norm_bias
         nchw = np.transpose(arr, (2, 0, 1))[None, ...]
         return np.ascontiguousarray(nchw, dtype=np.float32)
 
     def segment(
         self,
         frame_rgb: np.ndarray,
-        confidence_threshold: float = 0.50,
-        temporal_alpha: float = 0.0,
+        confidence_threshold: Optional[float] = None,
+        temporal_alpha: Optional[float] = None,
+        floor_confidence_threshold: Optional[float] = None,
     ) -> SegmentationResult:
         """Ejecuta segmentación completa y devuelve máscara 0..4 al tamaño original del frame."""
+        conf_thr = (
+            float(self.postprocess_cfg.confidence_threshold)
+            if confidence_threshold is None
+            else float(confidence_threshold)
+        )
+        floor_thr = (
+            float(self.postprocess_cfg.floor_confidence_threshold)
+            if floor_confidence_threshold is None
+            else float(floor_confidence_threshold)
+        )
+        raw_alpha = (
+            float(self.postprocess_cfg.temporal_alpha)
+            if temporal_alpha is None
+            else float(temporal_alpha)
+        )
+
         t0 = time.perf_counter()
         tensor = self.preprocess(frame_rgb)
         t1 = time.perf_counter()
@@ -249,7 +351,7 @@ class SegFormerSegmenter:
         t2 = time.perf_counter()
 
         probs_5 = aggregate_logits_to_superclass_probs(logits)
-        alpha = float(np.clip(temporal_alpha, 0.0, 0.9))
+        alpha = float(np.clip(raw_alpha, 0.0, 0.9))
         if alpha > 0.0 and self._ema_probs is not None and self._ema_probs.shape == probs_5.shape:
             probs_5 = alpha * self._ema_probs + (1.0 - alpha) * probs_5
         if alpha > 0.0:
@@ -258,7 +360,13 @@ class SegFormerSegmenter:
             self._ema_probs = None
 
         orig_h, orig_w = frame_rgb.shape[:2]
-        mask, mean_conf = probs_to_mask(probs_5, (orig_w, orig_h), float(confidence_threshold))
+        mask, mean_conf = probs_to_mask(
+            probs_5,
+            (orig_w, orig_h),
+            conf_thr,
+            max_prob_size=(self.postprocess_cfg.max_prob_width, self.postprocess_cfg.max_prob_height),
+            floor_confidence_threshold=floor_thr,
+        )
         ratio_src = mask[::4, ::4] if orig_w > 160 and orig_h > 120 else mask
         ratios = compute_class_ratios(ratio_src)
         t3 = time.perf_counter()
@@ -271,4 +379,27 @@ class SegFormerSegmenter:
             inference_ms=(t2 - t1) * 1000.0,
             postprocess_ms=(t3 - t2) * 1000.0,
             total_ms=(t3 - t0) * 1000.0,
+            model_id=self.spec.model_id,
+            architecture=self.spec.architecture,
+            precision=self.spec.precision,
+            input_width=self.input_width,
+            input_height=self.input_height,
+        )
+
+
+class SegFormerSegmenter(OnnxSemanticSegmenter):
+    """Alias retrocompatible de OnnxSemanticSegmenter para scripts y pruebas existentes."""
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        input_width: int = 320,
+        input_height: int = 256,
+        intra_op_threads: int = 4,
+    ) -> None:
+        super().__init__(
+            model_path=model_path,
+            input_width=input_width,
+            input_height=input_height,
+            intra_op_threads=intra_op_threads,
         )

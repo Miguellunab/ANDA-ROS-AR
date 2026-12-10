@@ -1,0 +1,23 @@
+schema_version: 1
+description: "SegFormer-B0 INT8 referencia con umbral asimétrico de suelo 0.60 (seguridad en obstáculos)"
+notes: "Conserva la referencia V0.2.2 reduciendo posible invasión sobre obstáculos en tum-walking de 15.2% a 2.87% y falsos positivos en escritorio eth-light."
+model_id: segformer_b0_int8
+input_width: 256
+input_height: 192
+intra_op_threads: 2
+target_fps: 10.0
+preprocess:
+  color_order: rgb
+  resize_interpolation: linear
+  scale: 0.00392156862745098
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  normalization: imagenet
+postprocess:
+  num_model_classes: 150
+  taxonomy: ade20k_5class
+  max_prob_width: 160
+  max_prob_height: 120
+  confidence_threshold: 0.50
+  floor_confidence_threshold: 0.60
+  temporal_alpha: 0.0
