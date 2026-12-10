@@ -140,6 +140,8 @@ class AndaV02Node(Node):
         self.declare_parameter("color", "#28dc28")
         self.declare_parameter("opacidad_pct", 72.0, _float_desc("Opacidad de líneas en %", 0.0, 100.0))
         self.declare_parameter("mirror", False)
+        self.declare_parameter("reference_geometry", False)
+        self.reference_geometry = bool(self.get_parameter("reference_geometry").value)
         self.declare_parameter("show_hud", True)
         self.declare_parameter("z_near_m", 0.08, _float_desc("Plano cercano mínimo en m", 0.02, 0.5))
         self.declare_parameter("subdivide_edges", 4, _int_desc("Subdivisiones por borde", 1, 24))
@@ -779,6 +781,7 @@ class AndaV02Node(Node):
             frustum = self._frustum_bounds
 
         visible_boxes = []
+        visible_geometry = [] if self.reference_geometry else None
         t_ren0 = time.perf_counter()
         aug_bgr, visible_count = render_v02_augmented_frame(
             bgr=bgr,
@@ -800,6 +803,7 @@ class AndaV02Node(Node):
             tracking_snap=self._last_snap,
             free_area_m2=float(summ["free_area_m2"]),
             visible_boxes=visible_boxes,
+            visible_geometry=visible_geometry,
         )
 
         aug_rgb = cv2.cvtColor(aug_bgr, cv2.COLOR_BGR2RGB)
@@ -820,7 +824,7 @@ class AndaV02Node(Node):
             if span > 1e-6:
                 fps = (len(self._frame_times) - 1) / span
 
-        self._publish_metrics(stamp_ns, fps, summ, visible_boxes)
+        self._publish_metrics(stamp_ns, fps, summ, visible_boxes, visible_geometry)
 
         state_pair = (self._last_status_code, self._last_status_detail)
         if state_pair != self._last_log_state:
@@ -837,6 +841,7 @@ class AndaV02Node(Node):
     def _publish_metrics(
         self, stamp_ns: int, fps: float, summ: Dict[str, float],
         visible_boxes: List[Tuple[int, int, int, int]],
+        visible_geometry: Optional[list[dict]],
     ) -> None:
         cpu_pct = float(self.process.cpu_percent(interval=None))
         rss_mb = float(self.process.memory_info().rss) / (1024.0 * 1024.0)
@@ -891,6 +896,8 @@ class AndaV02Node(Node):
             "stamp_sec": round(float(stamp_ns) * 1e-9, 6),
             "stamp_ns": stamp_ns,
         }
+        if visible_geometry is not None:
+            payload["visible_line_geometry"] = visible_geometry
         m_msg = String()
         m_msg.data = json.dumps(payload, separators=(",", ":"))
         self.metrics_pub.publish(m_msg)

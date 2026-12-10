@@ -44,6 +44,19 @@ CSV, Markdown y, con `--video`, un AVI por perfil. La guía incluye captura de
 cámara, reproducción manual y un contrato de tópicos para incorporar VITURE.
 [Guía de Replay Lab](docs/REPLAY_LAB.md).
 
+## ANDA Dataset Lab · Evaluación de vídeo real
+
+Dataset Lab importa MP4 y RGB indexado con profundidad, pose o IMU opcionales.
+Ejecuta los tres perfiles sobre secuencias públicas sin acceder a una cámara.
+
+```bash
+./scripts/dataset-lab prepare tum-floor
+./scripts/dataset-lab run --label suelo --video tum-floor
+```
+
+[Guía de Dataset Lab](docs/DATASET_LAB.md) ·
+[Resultados reproducibles](research/dataset_lab/RESULTS.md).
+
 ## ANDA V0.2 · Anclaje visual natural sobre el suelo (experimental, sin ArUco)
 
 Versión experimental independiente en la rama `anda-v0.2` (`src/anda_ar_v02`) que prescinde del marcador ArUco. Combina segmentación semántica (`SegFormer-B0 INT8` a `~6 Hz`), flujo óptico piramidal con homografía directa, keyframes ORB, memoria espacial 2D y recorte semántico sincronizado a frecuencia completa de cámara (`30 FPS`), adaptando longitud (`~0.25–0.80 m`), grosor (`3–5 cm`) y cantidad al espacio disponible.

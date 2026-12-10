@@ -1,0 +1,4 @@
+case,profile,mode,augmented_fps,augmented_missing_pct,v02_coverage_pct,visible_lines_pct,visible_toggle_pct,tracking_lost_pct,line_drift_m_p95,line_step_m_p95,camera_horizontal_error_m_p95,occluded_pixel_pct,depth_checked_pixels,loss_events,recoveries,recovery_p95_s,censored_losses
+tum-floor,pc,metric_reference,1.95,79.29,36.43,56.86,26.09,27.45,0.171,0.06,0.327,2.1,13380,11,0,,11
+tum-floor,pi4,metric_reference,6.33,37.86,72.14,76.24,6.67,5.94,0.204,0.028,1.021,0.87,29235,4,0,,4
+tum-floor,quality,metric_reference,4.97,51.43,55.0,48.05,3.77,25.97,0.054,0.014,0.915,1.39,12092,10,0,,10

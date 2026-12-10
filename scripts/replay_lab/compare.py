@@ -101,6 +101,8 @@ def run_profile(args, topics, profile, model, info, environment, fps):
         "ros2", "launch", "anda_ar_v02", "anda_v02.launch.py", f"profile:={profile}",
         "start_camera:=false", "gui:=false", f"model_path:={model}", *args.launch_arg,
     ]
+    if args.reference_geometry:
+        command.append("reference_geometry:=true")
     result = {
         "label": profile, "profile": profile, "command": command, "build": info, "summary": {},
     }
@@ -146,11 +148,12 @@ def compare(args, topics):
         raise ValueError("Indica cada perfil una sola vez.")
     for override in args.launch_arg:
         name, separator, _ = override.partition(":=")
-        if not separator or not name or name in {"profile", "gui", "start_camera", "model_path"}:
+        if not separator or not name or name in {"profile", "gui", "start_camera", "model_path", "reference_geometry"}:
             raise ValueError(f"Argumento de launch no permitido: {override}")
     model = args.model.resolve()
     info = {
         **build_info(), "model_sha256": file_hash(model), "video": args.video, "drain_s": args.drain,
+        "reference_geometry": args.reference_geometry,
     }
     os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     environment = {**os.environ, "ROS_DOMAIN_ID": str(args.domain)}
