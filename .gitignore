@@ -20,3 +20,6 @@ __pycache__/
 /research/ai_lab/weights/
 /research/ai_lab/onnx/
 /research/ai_lab/cache/
+/.optimization-lab/
+/.multi-model-lab/
+/.v023-lab/

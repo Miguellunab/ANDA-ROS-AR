@@ -21,11 +21,17 @@ from anda_ar_perception.model_registry import (
     infer_model_spec_from_path,
 )
 from anda_ar_perception.taxonomy import (
+    ADE20K_ELEVATED_SURFACE_INDEX,
+    ADE20K_ROCK_MOUNTAIN_INDEX,
+    ADE20K_SAND_EARTH_INDEX,
+    ADE20K_SAND_ID,
+    ADE20K_WATER_INDEX,
     CLASS_COLORS_BGR,
     CLASS_COLORS_RGB,
     CLASS_FLOOR,
     CLASS_KEYS,
     CLASS_LABELS_ES,
+    CLASS_OBSTACLE,
     CLASS_UNKNOWN,
     NUM_ANDA_CLASSES,
     SUPERCLASS_MATRIX,
@@ -59,11 +65,11 @@ class SegmentationResult:
     input_height: int = 0
 
 
-def aggregate_logits_to_superclass_probs(
+def aggregate_logits_with_safety_probs(
     logits: np.ndarray,
     superclass_matrix: np.ndarray = SUPERCLASS_MATRIX,
-) -> np.ndarray:
-    """Convierte logits [C_ade, h, w] (o [1, C_ade, h, w]) en probabilidades [5, h, w]."""
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Convierte logits [C_ade, h, w] en (probs_5, water, elevated, sand, sand_earth, rock_mtn)."""
     if logits.ndim == 4:
         logits = logits[0]
     if logits.ndim != 3:
@@ -80,8 +86,33 @@ def aggregate_logits_to_superclass_probs(
     shifted = logits_2d - max_logits
     np.exp(shifted, out=shifted)
     shifted /= np.sum(shifted, axis=0, keepdims=True)
-    probs_5 = superclass_matrix @ shifted
-    return probs_5.reshape(NUM_ANDA_CLASSES, h_out, w_out)
+    probs_5 = (superclass_matrix @ shifted).reshape(NUM_ANDA_CLASSES, h_out, w_out)
+    water_probs = np.sum(shifted[ADE20K_WATER_INDEX, :], axis=0).reshape(h_out, w_out)
+    elevated_probs = np.sum(shifted[ADE20K_ELEVATED_SURFACE_INDEX, :], axis=0).reshape(h_out, w_out)
+    sand_probs = shifted[ADE20K_SAND_ID, :].reshape(h_out, w_out)
+    sand_earth_probs = np.sum(shifted[ADE20K_SAND_EARTH_INDEX, :], axis=0).reshape(h_out, w_out)
+    rock_mtn_probs = np.sum(shifted[ADE20K_ROCK_MOUNTAIN_INDEX, :], axis=0).reshape(h_out, w_out)
+    return probs_5, water_probs, elevated_probs, sand_probs, sand_earth_probs, rock_mtn_probs
+
+
+def aggregate_logits_with_veto_probs(
+    logits: np.ndarray,
+    superclass_matrix: np.ndarray = SUPERCLASS_MATRIX,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Convierte logits [C_ade, h, w] en (probs_5, water_probs, elevated_surface_probs)."""
+    probs_5, water_probs, elevated_probs, _, _, _ = aggregate_logits_with_safety_probs(
+        logits, superclass_matrix=superclass_matrix
+    )
+    return probs_5, water_probs, elevated_probs
+
+
+def aggregate_logits_to_superclass_probs(
+    logits: np.ndarray,
+    superclass_matrix: np.ndarray = SUPERCLASS_MATRIX,
+) -> np.ndarray:
+    """Convierte logits [C_ade, h, w] (o [1, C_ade, h, w]) en probabilidades [5, h, w]."""
+    probs_5, _, _, _, _, _ = aggregate_logits_with_safety_probs(logits, superclass_matrix=superclass_matrix)
+    return probs_5
 
 
 def probs_to_mask(
@@ -90,8 +121,17 @@ def probs_to_mask(
     confidence_threshold: float,
     max_prob_size: Tuple[int, int] = (160, 120),
     floor_confidence_threshold: float = 0.0,
+    water_probs: Optional[np.ndarray] = None,
+    elevated_probs: Optional[np.ndarray] = None,
+    frame_luma_u8: Optional[np.ndarray] = None,
+    water_veto_threshold: float = 0.24,
+    elevated_veto_threshold: float = 0.22,
+    min_floor_luma: int = 16,
+    sand_probs: Optional[np.ndarray] = None,
+    sand_earth_probs: Optional[np.ndarray] = None,
+    rock_mtn_probs: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, float]:
-    """Reescala probabilidades [5, h, w] a (w, h) y aplica umbrales de confianza global y de suelo."""
+    """Reescala probabilidades [5, h, w] a (w, h) y aplica umbrales y vetos de seguridad de suelo."""
     target_w, target_h = int(target_size_wh[0]), int(target_size_wh[1])
     hwc = np.transpose(probs_5, (1, 2, 0))
     prob_w = min(target_w, int(max_prob_size[0]))
@@ -111,6 +151,57 @@ def probs_to_mask(
         floor_probs = hwc[:, :, CLASS_FLOOR]
         mask_small = np.where(
             (mask_small == CLASS_FLOOR) & (floor_probs < floor_thr),
+            np.uint8(CLASS_UNKNOWN),
+            mask_small,
+        )
+
+    wp = None
+    if water_probs is not None and float(water_veto_threshold) > 0.0:
+        wp = (
+            cv2.resize(water_probs, (prob_w, prob_h), interpolation=cv2.INTER_LINEAR)
+            if (water_probs.shape[1], water_probs.shape[0]) != (prob_w, prob_h)
+            else water_probs
+        )
+        mask_small = np.where(
+            (mask_small == CLASS_FLOOR) & (wp >= float(water_veto_threshold)),
+            np.uint8(CLASS_UNKNOWN),
+            mask_small,
+        )
+
+    if sand_earth_probs is not None:
+        sep = (
+            cv2.resize(sand_earth_probs, (prob_w, prob_h), interpolation=cv2.INTER_LINEAR)
+            if (sand_earth_probs.shape[1], sand_earth_probs.shape[0]) != (prob_w, prob_h)
+            else sand_earth_probs
+        )
+        has_water_ctx = wp is not None and float(np.mean(wp)) >= 0.020
+        if has_water_ctx:
+            mask_small = np.where(
+                (mask_small == CLASS_FLOOR) & (sep >= 0.22),
+                np.uint8(CLASS_UNKNOWN),
+                mask_small,
+            )
+
+    if elevated_probs is not None and float(elevated_veto_threshold) > 0.0:
+        ep = (
+            cv2.resize(elevated_probs, (prob_w, prob_h), interpolation=cv2.INTER_LINEAR)
+            if (elevated_probs.shape[1], elevated_probs.shape[0]) != (prob_w, prob_h)
+            else elevated_probs
+        )
+        mask_small = np.where(
+            (mask_small == CLASS_FLOOR) & (ep >= float(elevated_veto_threshold)),
+            np.uint8(CLASS_OBSTACLE),
+            mask_small,
+        )
+
+    if frame_luma_u8 is not None and int(min_floor_luma) > 0:
+        luma = (
+            cv2.resize(frame_luma_u8, (prob_w, prob_h), interpolation=cv2.INTER_AREA)
+            if (frame_luma_u8.shape[1], frame_luma_u8.shape[0]) != (prob_w, prob_h)
+            else frame_luma_u8
+        )
+        mask_small = np.where(
+            (mask_small == CLASS_FLOOR) & (luma < int(min_floor_luma)),
             np.uint8(CLASS_UNKNOWN),
             mask_small,
         )
@@ -350,7 +441,9 @@ class OnnxSemanticSegmenter:
         logits = self.session.run([self.output_name], {self.input_name: tensor})[0]
         t2 = time.perf_counter()
 
-        probs_5 = aggregate_logits_to_superclass_probs(logits)
+        probs_5, water_probs, elevated_probs, sand_probs, sand_earth_probs, rock_mtn_probs = (
+            aggregate_logits_with_safety_probs(logits)
+        )
         alpha = float(np.clip(raw_alpha, 0.0, 0.9))
         if alpha > 0.0 and self._ema_probs is not None and self._ema_probs.shape == probs_5.shape:
             probs_5 = alpha * self._ema_probs + (1.0 - alpha) * probs_5
@@ -360,12 +453,19 @@ class OnnxSemanticSegmenter:
             self._ema_probs = None
 
         orig_h, orig_w = frame_rgb.shape[:2]
+        frame_luma_u8 = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2GRAY) if frame_rgb.ndim == 3 else frame_rgb
         mask, mean_conf = probs_to_mask(
             probs_5,
             (orig_w, orig_h),
             conf_thr,
             max_prob_size=(self.postprocess_cfg.max_prob_width, self.postprocess_cfg.max_prob_height),
             floor_confidence_threshold=floor_thr,
+            water_probs=water_probs,
+            elevated_probs=elevated_probs,
+            frame_luma_u8=frame_luma_u8,
+            sand_probs=sand_probs,
+            sand_earth_probs=sand_earth_probs,
+            rock_mtn_probs=rock_mtn_probs,
         )
         ratio_src = mask[::4, ::4] if orig_w > 160 and orig_h > 120 else mask
         ratios = compute_class_ratios(ratio_src)

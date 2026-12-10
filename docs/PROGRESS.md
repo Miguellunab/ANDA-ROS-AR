@@ -199,3 +199,13 @@ podman stats --no-stream anda-ros-ar
   - Detención limpia con `./scripts/anda stop` y liberación confirmada de `/dev/video0` (`fuser -v /dev/video0`).
 
 Consulta [ANDA_V01.md](ANDA_V01.md) para los comandos de ejecución y las limitaciones conocidas de esta versión experimental.
+
+## ANDA V0.2.3 · Anclaje geométrico, trayecto conectado y estabilidad visual
+
+**Objetivo.** Sustituir las franjas inestables de V0.2.2 por un trayecto virtual conectado (`GroundTrajectory`), reforzar el seguimiento visual LK/ORB en `SE(3)`, añadir vetos semánticos frente a agua/superficies elevadas y validar cuantitativa y visualmente con vídeo real V0.2.2 vs V0.2.3.
+
+- **Mejora matemática y geométrica (`anda_ar_v02`):** estimación automática de `pitch`, seguimiento LK `4x3` con rescate ORB inmediato, cálculo seguro de frustum ante distorsión, memoria de corredor ampliada (`200x200`, `6.0 m`), planificación por programación dinámica con fase longitudinal fija, histéresis de giro y recorte anti-astillas.
+- **Percepción segura y multimodelo (`anda_ar_perception`):** vetos de agua/barro/superficies elevadas/oscuridad en `probs_to_mask` y selección experimental de `segformer_b0_int8_safety.yaml` (`floor_confidence_threshold=0.58`) frente a `seaformer_384` y `topformer_fp32`.
+- **Validación en 10 escenas reales:** mejora de visibilidad útil en `riverside-path` (`81.08 % -> 90.27 %`), `citec-lobby` (`27.33 % -> 49.37 %`), `zurich-alley` (`39.85 % -> 60.98 %`), `metro-light` (`14.96 % -> 33.33 %`) y `tum-people` (`51.85 % -> 66.92 %`), con `0.0 %` de líneas falsas en `water-only` y `rock-face` y `0.054 m` de deriva P95 en `tum-moving-floor`.
+
+Consulta [ANDA_V02_3.md](ANDA_V02_3.md) y [research/v023/REPORT.md](../research/v023/REPORT.md) para tablas completas, comandos y limitaciones conocidas.

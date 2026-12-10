@@ -101,6 +101,32 @@ ADE20K_PERSON_IDS = frozenset({
     12,   # person
 })
 
+# Subconjuntos de riesgo para veto previo a la aceptación de suelo transitable
+ADE20K_WATER_IDS = frozenset({
+    21,   # water
+    26,   # sea
+    60,   # river
+    109,  # swimming pool
+    113,  # waterfall
+    128,  # lake
+})
+
+ADE20K_ELEVATED_SURFACE_IDS = frozenset({
+    15,   # table
+    33,   # desk
+    45,   # counter
+    56,   # workbench
+    64,   # coffee table
+    70,   # countertop
+    77,   # pool table
+})
+
+ADE20K_WATER_INDEX = np.array(sorted(ADE20K_WATER_IDS), dtype=np.int64)
+ADE20K_ELEVATED_SURFACE_INDEX = np.array(sorted(ADE20K_ELEVATED_SURFACE_IDS), dtype=np.int64)
+ADE20K_SAND_ID = 46
+ADE20K_SAND_EARTH_INDEX = np.array([13, 46], dtype=np.int64)      # earth, sand
+ADE20K_ROCK_MOUNTAIN_INDEX = np.array([16, 34], dtype=np.int64)  # mountain, rock
+
 
 def build_ade20k_to_anda_lut() -> np.ndarray:
     """Construye la tabla de búsqueda (150,) mapeando todas las clases ADE20K (0..149) a 0..4."""

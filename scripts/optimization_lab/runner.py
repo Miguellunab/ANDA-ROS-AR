@@ -82,8 +82,16 @@ class LabSamples(Samples):
 
 def identify_artifacts(config):
     backend = config["backend"]
-    paths = backend["artifacts"] if backend else [config["model"]]
-    return {path: sha256(ROOT / path) for path in paths}
+    if backend:
+        return {path: sha256(ROOT / path) for path in backend["artifacts"]}
+    perc = config["perception"]
+    if not config.get("has_explicit_model") and (perc.get("model_id") or perc.get("perception_config_file")):
+        return {
+            "model_id": perc.get("model_id", ""),
+            "perception_config_file": perc.get("perception_config_file", ""),
+            "input_size": f"{perc.get('input_width', 0)}x{perc.get('input_height', 0)}",
+        }
+    return {config["model"]: sha256(ROOT / config["model"])}
 
 
 def launch_command(path, evidence, config, control, request):
@@ -97,13 +105,17 @@ def launch_command(path, evidence, config, control, request):
     params_path.write_text(yaml.safe_dump({
         "anda_v02": {"ros__parameters": {**config["v02"], "reference_geometry": request["requested_load"] != "isolated", "show_hud": False}},
     }))
+    perc_params = dict(config["perception"])
+    uses_registry = not config.get("has_explicit_model") and (
+        bool(perc_params.get("model_id")) or bool(perc_params.get("perception_config_file"))
+    )
+    if not uses_registry:
+        perc_params["model_path"] = str(ROOT / config["model"])
     perception_params = path / "perception.yaml"
-    perception_params.write_text(yaml.safe_dump({"anda_ar_perception": {"ros__parameters": {
-        **config["perception"], "model_path": str(ROOT / config["model"]),
-    }}}))
+    perception_params.write_text(yaml.safe_dump({"anda_ar_perception": {"ros__parameters": perc_params}}))
     plan_path = path / "plan.json"
     write_json(plan_path, {
-        "config": {**config, "model": str(ROOT / config["model"])},
+        "config": {**config, "perception": perc_params, "model": str(ROOT / config["model"])},
         "custom_tracker": config["tracker"] != TRACKER, "inject_pose": inject_pose, "inject_mask": inject_mask,
         "plan_path": str(plan_path), "params_path": str(params_path), "perception_params": str(perception_params),
         "bag": str(evidence.bag),
