@@ -99,6 +99,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     <div id="params" class="params"></div>
     <div style="display:flex;gap:8px;margin-top:10px;">
       <button style="flex:1;" onclick="sendCmd({cmd:'save_config_copy'})">Guardar Copia</button>
+      <button style="flex:1;" onclick="sendCmd({cmd:'reset_vio'})">Reset VIO</button>
       <button class="danger" style="flex:1;" onclick="sendCmd({cmd:'quit'})">Detener ANDA</button>
     </div>
   </div>
@@ -165,12 +166,15 @@ async function pollStatus() {
       if (el && v !== null && v !== undefined) el.textContent = v;
     });
 
+    const vspd = nat.pose_speed_mps !== undefined ? Number(nat.pose_speed_mps).toFixed(2) + 'm/s' : '--';
+    const vdrift = nat.vio_drift_suspect ? 'ALERTA DRIFT' : ('ok (' + (nat.vio_drift_events ?? 0) + ')');
     const lines = [
       `Runtime     : ${core.runtime || '--'} | Motor: ${st.motion_state || core.motion_state || '--'} | 6DoF=${st.pose_status === 0 ? 'OK' : (st.pose_status !== undefined ? 'LOST' : '--')}`,
       `Visibles    : ${st.glasses_visible_lines ?? core.visible_lines ?? '--'} / ${st.world_lines ?? core.world_lines ?? '--'} | Dist=${st.total_distance_m !== undefined ? Number(st.total_distance_m).toFixed(2)+'m' : '--'}`,
       `Filtro/Hz   : eff=${core.effective_motion_hz ?? st.effective_motion_hz ?? '--'} Hz | plan_ms=${core.plan_ms_med ?? '--'} (p95=${core.plan_ms_p95 ?? '--'})`,
       `Nativo GL   : ${nat.gl_renderer || '--'} (${nat.video_driver || '--'} ${nat.width || '?'}x${nat.height || '?'})`,
       `Pose/IMU/RGB: pose=${nat.pose_hz ?? '--'}Hz | imu=${nat.imu_hz ?? '--'}Hz | rgb=${nat.rgb_hz ?? '--'}Hz | drop=${nat.dropped_frames ?? '--'}`,
+      `VIO Spd/Drf : ${vspd} | drift=${vdrift}`,
       `Latencias   : frame=${nat.frame_ms_avg ?? '--'}ms (p95=${nat.frame_ms_p95 ?? '--'}ms) | pose->render=${nat.pose_to_render_ms ?? '--'}ms`
     ];
     document.getElementById('kv').textContent = lines.join('\\n');

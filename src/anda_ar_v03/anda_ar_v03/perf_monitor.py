@@ -101,6 +101,27 @@ def read_gpu_stats(sys_root: Path = Path("/sys")) -> Dict[str, Any]:
     return {"gpu_pct": gpu_pct, "gpu_mhz": gpu_mhz}
 
 
+def read_cpu_freq_mhz(sys_root: Path = Path("/sys")) -> Optional[float]:
+    """Lee frecuencia actual promedio de CPU (MHz) desde cpufreq/scaling_cur_freq."""
+    cpu_dir = sys_root / "devices" / "system" / "cpu"
+    if not cpu_dir.is_dir():
+        return None
+    vals_mhz: List[float] = []
+    for entry in sorted(cpu_dir.glob("cpu[0-9]*")):
+        f_cur = entry / "cpufreq" / "scaling_cur_freq"
+        if not f_cur.is_file():
+            continue
+        try:
+            khz = float(f_cur.read_text(encoding="utf-8", errors="ignore").strip())
+            if khz > 0.0:
+                vals_mhz.append(khz / 1000.0)
+        except (OSError, ValueError):
+            continue
+    if not vals_mhz:
+        return None
+    return round(sum(vals_mhz) / len(vals_mhz), 1)
+
+
 def read_thermal_zones(sys_root: Path = Path("/sys")) -> Dict[str, Any]:
     """Lee zonas térmicas de Linux (/sys/class/thermal/thermal_zone*) en grados C."""
     t_dir = sys_root / "class" / "thermal"
@@ -296,6 +317,7 @@ class PerfSampler:
                 mem = {}
 
         gpu = read_gpu_stats(self.sys_root)
+        cpu_mhz = read_cpu_freq_mhz(self.sys_root)
         therm = read_thermal_zones(self.sys_root)
         pwr = read_power_watts(self.sys_root)
         nat = _read_json(self.native_metrics_path)
@@ -304,6 +326,7 @@ class PerfSampler:
         return {
             "ts_wall": round(time.time(), 3),
             "cpu_total_pct": cpu_pct,
+            "cpu_mhz": cpu_mhz,
             "anda_cpu_pct": anda_cpu_pct,
             "anda_procs": anda_procs,
             "anda_rss_mb": anda_rss_mb,
@@ -330,7 +353,7 @@ def print_sample(s: Dict[str, Any]) -> None:
     nat = s.get("native") or {}
     core = s.get("core") or {}
     print(
-        f"CPU={_fmt_val(s.get('cpu_total_pct'), '%')} "
+        f"CPU={_fmt_val(s.get('cpu_total_pct'), '%')}@{_fmt_val(s.get('cpu_mhz'), 'MHz')} "
         f"(ANDA={_fmt_val(s.get('anda_cpu_pct'), '%')} procs={s.get('anda_procs', 0)} RSS={s.get('anda_rss_mb', 0)}MB) | "
         f"RAM={_fmt_val(s.get('ram_used_mb'), 'MB')}/{_fmt_val(s.get('ram_total_mb'), 'MB')} | "
         f"GPU={_fmt_val(s.get('gpu_pct'), '%')}@{_fmt_val(s.get('gpu_mhz'), 'MHz')} | "
@@ -348,6 +371,7 @@ def print_sample(s: Dict[str, Any]) -> None:
         f"frame={_fmt_val(nat.get('frame_ms_avg'), 'ms')} (p95={_fmt_val(nat.get('frame_ms_p95'), 'ms')}) "
         f"drop={nat.get('dropped_frames', 'N/A')} | pose={_fmt_val(nat.get('pose_hz'), 'Hz')} "
         f"imu={_fmt_val(nat.get('imu_hz'), 'Hz')} rgb={_fmt_val(nat.get('rgb_hz'), 'Hz')} "
+        f"vio_spd={_fmt_val(nat.get('pose_speed_mps'), 'm/s')} drift={nat.get('vio_drift_suspect', 'N/A')} "
         f"pose->render={_fmt_val(nat.get('pose_to_render_ms'), 'ms')}"
     )
 
@@ -356,10 +380,14 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
     def _avg(vals: List[float]) -> Optional[float]:
         return round(sum(vals) / len(vals), 2) if vals else None
 
+    def _min(vals: List[float]) -> Optional[float]:
+        return round(min(vals), 2) if vals else None
+
     def _max(vals: List[float]) -> Optional[float]:
         return round(max(vals), 2) if vals else None
 
     cpu_vals = [float(s["cpu_total_pct"]) for s in samples if s.get("cpu_total_pct") is not None]
+    cmhz_vals = [float(s["cpu_mhz"]) for s in samples if s.get("cpu_mhz") is not None]
     acpu_vals = [float(s["anda_cpu_pct"]) for s in samples if s.get("anda_cpu_pct") is not None]
     rss_vals = [float(s["anda_rss_mb"]) for s in samples if s.get("anda_rss_mb") is not None]
     ram_vals = [float(s["ram_used_mb"]) for s in samples if s.get("ram_used_mb") is not None]
@@ -370,6 +398,11 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
     plan_p95_vals = [float(s["core"]["plan_ms_p95"]) for s in samples
                      if s.get("core", {}).get("plan_ms_p95") is not None]
     rgb_vals = [float(s["core"]["rgb_rx_hz"]) for s in samples if s.get("core", {}).get("rgb_rx_hz") is not None]
+    drift_vals = [
+        int(s["native"]["vio_drift_events"])
+        for s in samples
+        if s.get("native", {}).get("vio_drift_events") is not None
+    ]
     lat_vals = [
         float(s["native"]["pose_to_render_ms"])
         for s in samples
@@ -380,6 +413,7 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
         "floor_algorithm": next((s["core"]["floor_algorithm"] for s in reversed(samples)
                                  if s.get("core", {}).get("floor_algorithm")), None),
         "cpu_total_avg_pct": _avg(cpu_vals),
+        "cpu_mhz_min": _min(cmhz_vals),
         "anda_cpu_avg_pct": _avg(acpu_vals),
         "anda_rss_max_mb": _max(rss_vals),
         "ram_used_max_mb": _max(ram_vals),
@@ -390,6 +424,7 @@ def _summarize(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
         "plan_ms_p95_max": _max(plan_p95_vals),
         "rgb_rx_hz_avg": _avg(rgb_vals),
         "pose_to_render_avg_ms": _avg(lat_vals),
+        "vio_drift_events": max(drift_vals) if drift_vals else None,
     }
 
 

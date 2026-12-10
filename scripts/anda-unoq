@@ -94,6 +94,11 @@ Opciones de run / record:
   --rgb-cam / --no-rgb-cam  Fuerza activar/desactivar camara RGB frontal
   --rgb-fps N               FPS stream RGB hacia visor (15 por defecto en --dev)
   --rgb-device PATH        Captura RGB por V4L2 en modo directo
+  --dev-fps N               FPS render dashboard web (6 por defecto en --direct --dev)
+  --udp-tx-hz N             Frecuencia UDP pose->core (30 por defecto)
+  --pin-cpus                Fija nucleos 0-2 (SDK/GLES2) y nucleo 3 (core espacial/web)
+  --vio-diag                Habilita diagnostico stereo VIO en consola nativa
+  --always-swap             Mantiene swap GLES2 a 60Hz incluso sin lineas visibles
   --web-port N              Puerto del visor web (8080 por defecto en --dev)
   --web-host HOST           Interfaz del visor web (0.0.0.0 por defecto)
   --no-replace              No detener una sesion previa del lanzador
@@ -106,7 +111,7 @@ Ejemplos de 'set':
   ./scripts/anda-unoq set gaze on|off
   ./scripts/anda-unoq set filter adaptive|legacy
   ./scripts/anda-unoq set param spacing 0.02
-  ./scripts/anda-unoq set recenter | calib | touch | record | incident | save | quit
+  ./scripts/anda-unoq set recenter | reset-vio | calib | touch | record | incident | save | quit
 EOF
 }
 
@@ -228,6 +233,9 @@ cmd_run_or_record() {
   local rgb_cam="auto"
   local rgb_fps="15"
   local rgb_device=""
+  local dev_fps="6"
+  local udp_tx_hz="30"
+  local pin_cpus=0
   local web_port="0"
   local web_host="0.0.0.0"
   local replace=1
@@ -266,6 +274,9 @@ cmd_run_or_record() {
       --no-rgb-cam) rgb_cam="0"; shift ;;
       --rgb-fps) rgb_fps="${2:?falta fps}"; shift 2 ;;
       --rgb-device) rgb_device="${2:?falta dispositivo V4L2}"; rgb_cam="1"; shift 2 ;;
+      --dev-fps) dev_fps="${2:?falta fps}"; shift 2 ;;
+      --udp-tx-hz) udp_tx_hz="${2:?falta hz}"; shift 2 ;;
+      --pin-cpus) pin_cpus=1; shift ;;
       --web-port) web_port="${2:?falta puerto}"; shift 2 ;;
       --web-host) web_host="${2:?falta interfaz}"; shift 2 ;;
       --no-replace) replace=0; shift ;;
@@ -280,7 +291,7 @@ cmd_run_or_record() {
       --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid)
         ar_extra+=("$1" "${2:?falta valor para $1}"); shift 2
         ;;
-      --hud|--diag-anchor|--windowed|--headless|--mock)
+      --hud|--diag-anchor|--windowed|--headless|--mock|--vio-diag|--always-swap)
         ar_extra+=("$1"); shift
         ;;
       *) echo "Opcion desconocida: $1" >&2; return 2 ;;
@@ -364,6 +375,23 @@ cmd_run_or_record() {
   }
   trap cleanup EXIT INT TERM
 
+  local NATIVE_TASKSET=()
+  local CORE_TASKSET=()
+  local WEB_NICE_TASKSET=()
+  if [[ "$pin_cpus" -eq 1 ]] && command -v taskset >/dev/null 2>&1; then
+    local ncpus
+    ncpus="$(nproc 2>/dev/null || echo 1)"
+    if [[ "$ncpus" -ge 4 ]]; then
+      NATIVE_TASKSET=(taskset -c 0-2)
+      CORE_TASKSET=(taskset -c 3)
+      if command -v nice >/dev/null 2>&1; then
+        WEB_NICE_TASKSET=(nice -n 10 taskset -c 3)
+      else
+        WEB_NICE_TASKSET=(taskset -c 3)
+      fi
+    fi
+  fi
+
   if [[ "$runtime_mode" == "ros2" ]]; then
     if [[ -z "$ROS_SETUP" || ! -f "$ROS_SETUP" ]]; then
       echo "ERROR: ROS_SETUP no configurado. Usa --direct o ejecuta ./scripts/setup_uno_q.sh." >&2
@@ -399,7 +427,7 @@ cmd_run_or_record() {
       source "$WS_DIR/install/setup.bash"
       set -u
       export PYTHONPATH="$PYPATH:${PYTHONPATH:-}"
-      exec ros2 launch anda_ar_v03 anda_v030.launch.py "${launch_args[@]}"
+      exec "${CORE_TASKSET[@]+"${CORE_TASKSET[@]}"}" ros2 launch anda_ar_v03 anda_v030.launch.py "${launch_args[@]}"
     ) >"$core_log" 2>&1 &
     CORE_BG_PID=$!
     write_pid_file "$CORE_BG_PID"
@@ -425,13 +453,13 @@ cmd_run_or_record() {
         [[ -f "$WS_DIR/install/setup.bash" ]] && source "$WS_DIR/install/setup.bash"
         set -u
         export PYTHONPATH="$PYPATH:${PYTHONPATH:-}"
-        exec "$PYTHON_BIN" -m anda_ar_v03.web_viewer --host "$web_host" --port "$web_port" \
+        exec "${WEB_NICE_TASKSET[@]+"${WEB_NICE_TASKSET[@]}"}" "$PYTHON_BIN" -m anda_ar_v03.web_viewer --host "$web_host" --port "$web_port" \
           --native-metrics "$NATIVE_METRICS" --core-metrics "$CORE_METRICS"
       ) >"$web_log" 2>&1 &
       WEB_BG_PID=$!
     fi
   else
-    local direct_args=(--floor-algorithm "$floor_algorithm" --profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
+    local direct_args=(--floor-algorithm "$floor_algorithm" --profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --dev-fps "$dev_fps" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
     [[ -n "$heading_mode" ]] && direct_args+=(--heading-mode "$heading_mode")
     [[ -n "$down_gaze_arg" ]] && direct_args+=(--down-gaze "$down_gaze_arg")
     [[ -n "$near_prox_arg" ]] && direct_args+=(--near-proximity "$near_prox_arg")
@@ -448,7 +476,7 @@ cmd_run_or_record() {
     fi
 
     echo "Iniciando ANDA V0.3.3 [runtime=direct, perfil=${profile}, algoritmo=${floor_algorithm}]..."
-    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "$PYTHON_BIN" -m anda_ar_v03.direct_runtime "${direct_args[@]}" >"$core_log" 2>&1 &
+    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "${CORE_TASKSET[@]+"${CORE_TASKSET[@]}"}" "$PYTHON_BIN" -m anda_ar_v03.direct_runtime "${direct_args[@]}" >"$core_log" 2>&1 &
     CORE_BG_PID=$!
     write_pid_file "$CORE_BG_PID"
 
@@ -483,12 +511,13 @@ cmd_run_or_record() {
     --display-mode "$display_mode"
     --video-driver "$video_driver"
     --display-index "$display_index"
+    --udp-tx-hz "$udp_tx_hz"
     --stats-file "$NATIVE_METRICS"
   )
   [[ "$rgb_cam" == "1" && -z "$rgb_device" ]] && native_args+=(--rgb-cam --rgb-fps "$rgb_fps")
 
   echo "Lanzando anda_ar_linux (GLES2/EGL, driver=${video_driver}, display_mode=${display_mode})..."
-  "$NATIVE_DIR/anda_ar_linux" \
+  "${NATIVE_TASKSET[@]+"${NATIVE_TASKSET[@]}"}" "$NATIVE_DIR/anda_ar_linux" \
     "${native_args[@]}" \
     ${calib_flags[@]+"${calib_flags[@]}"} \
     ${ar_extra[@]+"${ar_extra[@]}"} &
@@ -530,6 +559,8 @@ elif action == "param":
     payload = {"cmd": "adjust_param", "param": v1, "delta": float(v2)}
 elif action == "recenter":
     payload = {"cmd": "recenter"}
+elif action in ("reset-vio", "reset_vio"):
+    payload = {"cmd": "reset_vio"}
 elif action == "calib":
     payload = {"cmd": "calibrate_floor"}
 elif action == "touch":
@@ -580,6 +611,7 @@ case "$SUBCMD" in
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m pytest -v \
       -o "cache_dir=$RUNTIME_DIR/pytest_cache" \
       "$REPO_DIR/src/anda_ar_v03/test/test_uno_q_portability.py" \
+      "$REPO_DIR/src/anda_ar_v03/test/test_floor_algorithms.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_near_proximity_lab.py" \
       "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \

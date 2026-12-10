@@ -15,6 +15,7 @@ from anda_ar_v03.pose_buffer import (
     PoseBuffer,
     PoseSample,
     batch_floor_visibility,
+    display_camera_transform_gl,
     display_floor_near_bound_along_track,
     gl_pose_to_ros,
     head_forward_xy_from_quat,
@@ -536,6 +537,7 @@ class SpatialFloorCore:
         heading_mode: Optional[str] = None,
         show_tile_grid: bool = False,
         batch_projection: bool = False,
+        compute_rgb_visibility: bool = True,
     ) -> None:
         self.calib = calib
         self.cfg = calib.spatial_dev
@@ -548,6 +550,7 @@ class SpatialFloorCore:
             self.cfg.heading_mode = str(heading_mode)
         self.show_tile_grid = bool(show_tile_grid)
         self.batch_projection = batch_projection
+        self.compute_rgb_visibility = bool(compute_rgb_visibility)
 
         self.pose_buffer = PoseBuffer(max_age_s=2.5, max_samples=360)
         self.motion_filter = RealtimeMotionFilter(
@@ -1407,11 +1410,19 @@ class SpatialFloorCore:
 
         gaze_hidden = bool(self.cfg.down_gaze_enabled) and (self._gaze_opacity <= 0.01)
 
+        cam_tf = display_camera_transform_gl(latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics)
         if self.batch_projection:
             glasses_vis = rgb_vis = 0
             if lines:
                 corners = np.stack([ln.corners_world() for ln in lines])
-                in_display, in_rgb = batch_floor_visibility(corners, latest.pos_ros, latest.quat_ros_xyzw, self.calib)
+                in_display, in_rgb = batch_floor_visibility(
+                    corners,
+                    latest.pos_ros,
+                    latest.quat_ros_xyzw,
+                    self.calib,
+                    compute_rgb=self.compute_rgb_visibility,
+                    cam_transform=cam_tf,
+                )
                 for ln, display_visible, rgb_visible in zip(lines, in_display, in_rgb):
                     ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
                     ln.in_glasses_fov = bool(display_visible) and ln.opacity > 0.015
@@ -1419,26 +1430,38 @@ class SpatialFloorCore:
                     glasses_vis += int(ln.in_glasses_fov)
                     rgb_vis += int(ln.in_rgb_fov)
         else:
-            # Evaluar visibilidad real en FOV gafas y en cámara RGB
-            K_rgb, D_rgb = self.calib.rgb_camera.intrinsics_for_size(640, 360)
-            t_gr = self.calib.rgb_extrinsic.translation_m
-            r_gr = self.calib.rgb_extrinsic.rotation_matrix()
+            # Evaluar visibilidad real en FOV gafas y opcionalmente en cámara RGB
             glasses_vis = 0
             rgb_vis = 0
-            for ln in lines:
-                ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
-                pts_w = ln.corners_world()
-                in_disp = quad_visible_in_display(
-                    pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics
-                )
-                ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
-                ln.in_rgb_fov = quad_visible_in_rgb(
-                    pts_w, latest.pos_ros, latest.quat_ros_xyzw, t_gr, r_gr, K_rgb, D_rgb, 640, 360
-                )
-                if ln.in_glasses_fov:
-                    glasses_vis += 1
-                if ln.in_rgb_fov:
-                    rgb_vis += 1
+            if self.compute_rgb_visibility:
+                K_rgb, D_rgb = self.calib.rgb_camera.intrinsics_for_size(640, 360)
+                t_gr = self.calib.rgb_extrinsic.translation_m
+                r_gr = self.calib.rgb_extrinsic.rotation_matrix()
+                for ln in lines:
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    pts_w = ln.corners_world()
+                    in_disp = quad_visible_in_display(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                    )
+                    ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
+                    ln.in_rgb_fov = quad_visible_in_rgb(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, t_gr, r_gr, K_rgb, D_rgb, 640, 360
+                    )
+                    if ln.in_glasses_fov:
+                        glasses_vis += 1
+                    if ln.in_rgb_fov:
+                        rgb_vis += 1
+            else:
+                for ln in lines:
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    pts_w = ln.corners_world()
+                    in_disp = quad_visible_in_display(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                    )
+                    ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
+                    ln.in_rgb_fov = False
+                    if ln.in_glasses_fov:
+                        glasses_vis += 1
 
         if self._last_vis_state is not None and (glasses_vis > 0) != self._last_vis_state:
             if glasses_vis > 0:
@@ -1472,6 +1495,7 @@ class SpatialFloorCore:
             self.track.heading_xy,
             self.calib.display_optics,
             bottom_margin_frac=0.0,
+            cam_transform=cam_tf,
         )
         first_visible_dist_m: Optional[float] = None
         first_visible_euclid_m: Optional[float] = None
@@ -1496,6 +1520,7 @@ class SpatialFloorCore:
                 self.calib.display_optics,
                 width=1920,
                 height=1200,
+                cam_transform=cam_tf,
             )
             valid_idx = [i for i in range(len(active_vis)) if front_disp[i] and np.isfinite(uv_disp[i, 1])]
             if valid_idx:

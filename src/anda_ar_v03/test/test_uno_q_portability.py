@@ -19,9 +19,16 @@ from anda_ar_v03.perf_monitor import (
     parse_kgsl_gpubusy,
     parse_meminfo,
     parse_proc_stat,
+    read_cpu_freq_mhz,
     read_gpu_stats,
     read_power_watts,
     read_thermal_zones,
+)
+from anda_ar_v03.pose_buffer import (
+    batch_quads_visible_in_display,
+    display_camera_transform_gl,
+    gl_pose_to_ros,
+    quad_visible_in_display,
 )
 from anda_ar_v03.spatial_core import SpatialFloorCore
 from anda_ar_v03.verify_v033_preview import V033_PROFILE, _compare_with_baseline, _run_synthetic_verification
@@ -256,3 +263,122 @@ def test_synthetic_verification_and_baseline_comparator(tmp_path: Path):
 
     bad_row = dict(fake_row, walking_pct=5.0)
     assert _compare_with_baseline([bad_row], base_p) is False
+
+
+def test_batch_quads_visible_matches_scalar_parity():
+    calib = load_calibration_config(V033_PROFILE)
+    pose7 = _ros_ypr_to_gl([0.0, 0.0, 1.65], 0.0, 48.0)
+    pos_ros, quat_ros = gl_pose_to_ros(pose7)
+    tf = display_camera_transform_gl(pos_ros, quat_ros, calib.display_optics)
+
+    # 1) Completely inside FOV (about 1.4m ahead on floor z=0)
+    q_in = np.array(
+        [[1.2, -0.3, 0.0], [1.2, 0.3, 0.0], [1.25, 0.3, 0.0], [1.25, -0.3, 0.0]],
+        dtype=np.float64,
+    )
+    # 2) Far off to the side / out of horizontal FOV
+    q_out = np.array(
+        [[1.4, 4.0, 0.0], [1.4, 4.6, 0.0], [1.45, 4.6, 0.0], [1.45, 4.0, 0.0]],
+        dtype=np.float64,
+    )
+    # 3) Completely behind camera
+    q_behind = np.array(
+        [[-2.0, -0.3, 0.0], [-2.0, 0.3, 0.0], [-1.95, 0.3, 0.0], [-1.95, -0.3, 0.0]],
+        dtype=np.float64,
+    )
+    # 4) Straddling near_z plane (one edge near eye, one edge ahead)
+    q_straddle = np.array(
+        [[-0.2, -0.25, 1.55], [-0.2, 0.25, 1.55], [1.2, 0.25, 1.15], [1.2, -0.25, 1.15]],
+        dtype=np.float64,
+    )
+
+    quads = np.stack([q_in, q_out, q_behind, q_straddle])
+    batch = batch_quads_visible_in_display(
+        quads, pos_ros, quat_ros, calib.display_optics, cam_transform=tf
+    )
+    scalar = np.array(
+        [
+            quad_visible_in_display(q, pos_ros, quat_ros, calib.display_optics, cam_transform=tf)
+            for q in quads
+        ],
+        dtype=bool,
+    )
+    assert np.array_equal(batch, scalar)
+    assert bool(batch[0]) is True
+    assert bool(batch[1]) is False
+    assert bool(batch[2]) is False
+
+
+def test_spatial_core_eco_skips_rgb_visibility_without_changing_quads():
+    calib_a = load_calibration_config(V033_PROFILE)
+    calib_b = load_calibration_config(V033_PROFILE)
+    core_rgb = SpatialFloorCore(calib_a, auto_calibrate_on_lock=True, heading_mode="hybrid_preview", compute_rgb_visibility=True)
+    core_eco = SpatialFloorCore(calib_b, auto_calibrate_on_lock=True, heading_mode="hybrid_preview", compute_rgb_visibility=False)
+
+    for i in range(40):
+        t_s = i * 0.033
+        px = max(0.0, (i - 8) * 0.025)
+        p7 = _ros_ypr_to_gl([px, 0.0, 1.65], 0.0, 48.0)
+        imu = [0.0, 0.0, 9.72, 0.0, 0.0, 0.0]
+
+        core_rgb.ingest_imu_agg(imu[:3], 0.04, 4.0, 16, t_s)
+        core_rgb.ingest_gl_pose(p7, int(t_s * 1e9), 1, 0, t_s)
+        st_rgb = core_rgb.step(t_s)
+
+        core_eco.ingest_imu_agg(imu[:3], 0.04, 4.0, 16, t_s)
+        core_eco.ingest_gl_pose(p7, int(t_s * 1e9), 1, 0, t_s)
+        st_eco = core_eco.step(t_s)
+
+        assert st_eco.state_code == st_rgb.state_code
+        assert st_eco.motion_state == st_rgb.motion_state
+        assert st_eco.glasses_visible_lines == st_rgb.glasses_visible_lines
+        assert st_eco.rgb_visible_lines == 0
+        assert st_eco.first_visible_dist_m == st_rgb.first_visible_dist_m
+        assert np.allclose(st_eco.quads_gl, st_rgb.quads_gl, atol=1e-6)
+
+
+def test_direct_runtime_defers_rgb_and_forwards_reset_vio(tmp_path: Path):
+    tx_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tx_rx.bind(("127.0.0.1", 0))
+    tx_rx.settimeout(1.0)
+    tx_port = tx_rx.getsockname()[1]
+
+    rt = DirectSpatialRuntime(
+        profile_path=V033_PROFILE,
+        udp_rx_port=0,
+        udp_tx_port=tx_port,
+        ctrl_udp_port=0,
+        status_udp_port=0,
+        web_port=0,
+        floor_algorithm="optimized",
+        recordings_root=tmp_path / "rec",
+    )
+    try:
+        # Enqueue JPEG payload in optimized mode without viewer/recorder: decode stays deferred & ECO skips RGB projection
+        assert rt.spatial_core.compute_rgb_visibility is False
+        rt._ingest_rgb_jpeg(np.zeros(4, dtype=np.uint8), 123456, 0, 1, 640, 360)
+        assert rt._rgb_rx_count == 1
+        assert rt._pending_rgb is not None
+        assert rt.spatial_core.latest_rgb_bgr is None
+
+        rt.handle_control_dict({"cmd": "reset_vio"})
+        pkt, _ = tx_rx.recvfrom(1024)
+        assert json.loads(pkt.decode("utf-8")) == {"cmd": "reset_vio"}
+    finally:
+        rt.close()
+        tx_rx.close()
+
+
+def test_perf_monitor_cpu_freq_and_devfreq(tmp_path: Path):
+    sysfs = tmp_path / "sys"
+    (sysfs / "devices" / "system" / "cpu" / "cpu0" / "cpufreq").mkdir(parents=True)
+    (sysfs / "devices" / "system" / "cpu" / "cpu1" / "cpufreq").mkdir(parents=True)
+    (sysfs / "class" / "devfreq" / "5900000.gpu").mkdir(parents=True)
+
+    (sysfs / "devices" / "system" / "cpu" / "cpu0" / "cpufreq" / "scaling_cur_freq").write_text("1800000\n", encoding="utf-8")
+    (sysfs / "devices" / "system" / "cpu" / "cpu1" / "cpufreq" / "scaling_cur_freq").write_text("1200000\n", encoding="utf-8")
+    (sysfs / "class" / "devfreq" / "5900000.gpu" / "cur_freq").write_text("355200000\n", encoding="utf-8")
+    (sysfs / "class" / "devfreq" / "5900000.gpu" / "load").write_text("12@355200000Hz\n", encoding="utf-8")
+
+    assert read_cpu_freq_mhz(sysfs) == 1500.0
+    assert read_gpu_stats(sysfs) == {"gpu_pct": 12.0, "gpu_mhz": 355.2}

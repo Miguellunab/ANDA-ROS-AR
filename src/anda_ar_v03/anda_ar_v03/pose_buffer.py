@@ -155,6 +155,7 @@ def quad_visible_in_display(
     width: int = 1920,
     height: int = 1200,
     near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> bool:
     """Devuelve True si el polígono 3D en mundo ROS cae dentro del frustum OLED de las gafas."""
     opt = display_optics or DisplayOpticsCalibration()
@@ -162,7 +163,11 @@ def quad_visible_in_display(
     if len(pts) < 3:
         return False
 
-    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    t_gl, r_wc_gl, r_disp = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
     pts_gl = np.column_stack([-pts[:, 1], pts[:, 2], -pts[:, 0]])
     cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
     clipped = clip_poly_near_z_gl(cam_pts, near_z=near_z)
@@ -186,6 +191,74 @@ def quad_visible_in_display(
     )
 
 
+def batch_quads_visible_in_display(
+    corners_world_ros: np.ndarray,
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+    width: int = 1920,
+    height: int = 1200,
+    near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+) -> np.ndarray:
+    """Evalúa en lote la visibilidad en el frustum OLED de N quads (N, 4, 3) ROS."""
+    arr = np.asarray(corners_world_ros, dtype=np.float64)
+    if arr.size == 0:
+        return np.zeros(0, dtype=bool)
+    arr = arr.reshape(-1, 4, 3)
+    n_quads = len(arr)
+    opt = display_optics or DisplayOpticsCalibration()
+    tf = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
+    t_gl, r_wc_gl, r_disp = tf
+
+    pts_flat = arr.reshape(-1, 3)
+    pts_gl = np.column_stack([-pts_flat[:, 1], pts_flat[:, 2], -pts_flat[:, 0]])
+    cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
+    cam_q = cam_pts.reshape(n_quads, 4, 3)
+
+    front = cam_q[:, :, 2] <= near_z
+    all_front = front.all(axis=1)
+    out = np.zeros(n_quads, dtype=bool)
+
+    if np.any(all_front):
+        hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+        fx = (0.5 * float(width)) / math.tan(0.5 * hfov_rad)
+        fy = fx
+        cx = 0.5 * float(width) + float(opt.cx_offset_px)
+        cy = 0.5 * float(height) + float(opt.cy_offset_px)
+
+        cf = cam_q[all_front]
+        inv_neg_z = 1.0 / (-cf[:, :, 2])
+        u = cx + fx * cf[:, :, 0] * inv_neg_z
+        v = cy + fy * cf[:, :, 1] * inv_neg_z
+        out[all_front] = (
+            (np.max(u, axis=1) >= 0.0)
+            & (np.min(u, axis=1) <= float(width))
+            & (np.max(v, axis=1) >= 0.0)
+            & (np.min(v, axis=1) <= float(height))
+        )
+
+    straddle = front.any(axis=1) & (~all_front)
+    if np.any(straddle):
+        for i in np.flatnonzero(straddle):
+            out[i] = quad_visible_in_display(
+                arr[i],
+                pos_glasses_ros,
+                quat_glasses_xyzw,
+                opt,
+                width=width,
+                height=height,
+                near_z=near_z,
+                cam_transform=tf,
+            )
+
+    return out
+
+
 def project_world_points_to_display(
     pts_world_ros: np.ndarray,
     pos_glasses_ros: np.ndarray,
@@ -194,11 +267,16 @@ def project_world_points_to_display(
     width: int = 1920,
     height: int = 1200,
     near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Proyecta puntos 3D ROS al lienzo OLED (u, v) con coordenadas Cocoa (y arriba) o píxeles."""
     opt = display_optics or DisplayOpticsCalibration()
     pts = np.asarray(pts_world_ros, dtype=np.float64).reshape(-1, 3)
-    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    t_gl, r_wc_gl, r_disp = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
     pts_gl = np.column_stack([-pts[:, 1], pts[:, 2], -pts[:, 0]])
     cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
     front = cam_pts[:, 2] <= near_z
@@ -247,15 +325,21 @@ def batch_floor_visibility(
     pos: np.ndarray,
     quat: np.ndarray,
     calibration: AndaCalibrationConfig,
+    compute_rgb: bool = True,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Evalúa los frustums con una transformación por cámara y lote de cuadriláteros."""
-    display = calibration.display_optics
-    display_uv, display_front = project_world_points_to_display(corners, pos, quat, display)
-    display_front = display_front.reshape(-1, 4)
-    glasses = _visible_quad_bounds(display_uv, display_front, 1920, 1200)
-    # Un quad que cruza el plano cercano aún puede ser visible tras recortarlo.
-    for i in np.flatnonzero(display_front.any(axis=1) & ~display_front.all(axis=1)):
-        glasses[i] = quad_visible_in_display(corners[i], pos, quat, display)
+    glasses = batch_quads_visible_in_display(
+        corners,
+        pos,
+        quat,
+        calibration.display_optics,
+        width=1920,
+        height=1200,
+        cam_transform=cam_transform,
+    )
+    if not compute_rgb or len(glasses) == 0:
+        return glasses, np.zeros(len(glasses), dtype=bool)
 
     K, D = calibration.rgb_camera.intrinsics_for_size(640, 360)
     extrinsic = calibration.rgb_extrinsic
@@ -352,6 +436,7 @@ def display_floor_near_bound_along_track(
     height: int = 1200,
     bottom_margin_frac: float = 0.05,
     near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Tuple[Optional[float], Optional[float]]:
     """Devuelve (d_lo, d_hi) en metros sobre la recta del suelo a lo largo de track_heading_xy dentro del frustum OLED."""
     opt = display_optics or DisplayOpticsCalibration()
@@ -361,7 +446,11 @@ def display_floor_near_bound_along_track(
         return None, None
     h_u = h_arr / hn
 
-    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    t_gl, r_wc_gl, r_disp = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
     hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
     fx = (0.5 * float(width)) / math.tan(0.5 * hfov_rad)
     fy = fx
