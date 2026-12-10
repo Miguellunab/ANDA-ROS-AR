@@ -40,8 +40,9 @@ export ROS_LOG_DIR="${ROS_LOG_DIR:-$LOG_DIR/ros}"
 export ANDA_NATIVE_METRICS_PATH="$NATIVE_METRICS"
 export ANDA_CORE_METRICS_PATH="$CORE_METRICS"
 
-CALIB_YAML="${ANDA_V033_CALIB:-$REPO_DIR/config/v033/viture_v033_profile.yaml}"
-PYPATH="$REPO_DIR/src/anda_ar_v03"
+CALIB_YAML="${ANDA_UNOQ_CALIB:-$REPO_DIR/config/v036/viture_v036_profile.yaml}"
+UNOQ_BRANCH="${ANDA_UNOQ_BRANCH:-platform/hardware}"
+PYPATH="$REPO_DIR/src/anda_ar_v03:$REPO_DIR/src/anda_ar_v02:$REPO_DIR/src/anda_ar_lines"
 
 mkdir -p "$NATIVE_DIR" "$PID_DIR" "$LOG_DIR" "$ROS_LOG_DIR" "$ANDA_VITURE_CACHE" "$ANDA_RECORDINGS_DIR"
 
@@ -49,19 +50,21 @@ usage() {
   cat << 'EOF'
 Uso: ./scripts/anda-unoq [comando] [opciones]
 
-Lanzador portable de ANDA V0.3.3 Preview para Arduino UNO Q (Linux ARM64).
+Lanzador de ANDA UNO Q (base macOS v0.3.6-rc.1: rumbo robusto, salud del tracker, recuperacion Carina L1/L2).
 
 Comandos:
   setup [opts]     Detecta ROS 2 / VITURE SDK, guarda .anda_unoq.env y compila
   build [opts]     Compila anda_ar_linux y anda_ar_v03 (--no-sdk, --no-sdl, --no-ros)
-  run [opts]       Ejecuta ANDA V0.3.3 en UNO Q (por defecto --eco)
+  run [opts]       Ejecuta ANDA en UNO Q (por defecto --eco)
   record [opts]    Ejecuta grabando sesion completa en ANDA_RECORDINGS_DIR
   set <accion>     Cambia modo o parametro en vivo via UDP (:50054)
   perf [opts]      Mide rendimiento real (CPU, RAM, GPU, temp, FPS, plan_hz, latencia)
   desktop-paths    Rutas locales para la aplicacion de escritorio (separadas por NUL)
-  verify [opts]    Verifica algoritmo causal (P01 --compare-baseline o --synthetic)
-  test             Ejecuta suite pytest de anda_ar_v03
-  update           git pull --ff-only origin research/uno-q-portability + build
+  verify [opts]    Sin opciones: equivalencia sintetica con macOS v0.3.6 (marcha, perdida y recuperacion).
+                   Con opciones: verificacion causal P01 heredada (--compare-baseline / --synthetic)
+  test             Ejecuta toda la suite pytest de anda_ar_v03 (v0.3.0..v0.3.6 + portabilidad UNO Q)
+  update [rama]    git fetch + fast-forward desde GitHub (rama platform/hardware por defecto) + build + test rapido
+  version          Muestra rama, commit, perfil y runtime activos
   stop             Detiene limpiamente todos los procesos de ANDA
   package-zip      Genera ZIP limpio desde git sin credenciales ni SDK
 
@@ -83,6 +86,11 @@ Opciones de run / record:
   --profile YAML            Usa perfil YAML alternativo
   --spacing M               Separacion inicial en metros
   --eye-height M            Altura perceptual en metros
+  --estatura M              Estatura del usuario en metros (deriva altura fisica de gafas y de render)
+  --estimator EST           Estimador de rumbo: nuevo (ciclo de marcha) | original (ventana 0.45 s)
+  --salud on|off            Guarda de salud del tracker (por defecto on)
+  --log-file PATH           Log nativo (por defecto <runtime>/logs/native_<fecha>.log; en record, dentro de la sesion)
+  --audio/--bpm/...         Aceptados e ignorados: el audio esta desactivado en UNO Q por ahora
   --display-mode M          keep (defecto) | 1200p | 1080p
   --video-driver D          auto (defecto) | wayland | x11 | kmsdrm
   --display-index N         Indice de pantalla SDL2 (-1 = auto)
@@ -223,6 +231,10 @@ cmd_run_or_record() {
   local show_grid="false"
   local step_spacing="-1.0"
   local eye_height="-1.0"
+  local stature_arg=""
+  local heading_estimator_arg=""
+  local tracker_health_arg=""
+  local native_log_file=""
   local record_dir=""
   local brightness="1"
   local volume="-1"
@@ -265,6 +277,24 @@ cmd_run_or_record() {
       --profile) CALIB_YAML="${2:?--profile requiere YAML}"; shift 2 ;;
       --spacing) step_spacing="${2:?--spacing requiere metros}"; shift 2 ;;
       --eye-height) eye_height="${2:?--eye-height requiere metros}"; ar_extra+=("--eye-height" "$eye_height"); shift 2 ;;
+      --estatura) stature_arg="${2:?--estatura requiere metros (p. ej. 1.70)}"; shift 2 ;;
+      --estimator)
+        case "${2:?--estimator requiere nuevo|original}" in
+          nuevo|new|gait_cycle) heading_estimator_arg="gait_cycle" ;;
+          original|legacy|viejo) heading_estimator_arg="legacy" ;;
+          *) echo "ERROR: --estimator debe ser nuevo|original" >&2; return 2 ;;
+        esac
+        shift 2 ;;
+      --salud)
+        case "${2:?--salud requiere on|off}" in
+          on|si|true) tracker_health_arg="true" ;;
+          off|no|false) tracker_health_arg="false" ;;
+          *) echo "ERROR: --salud debe ser on|off" >&2; return 2 ;;
+        esac
+        shift 2 ;;
+      --log-file) native_log_file="${2:?--log-file requiere ruta}"; shift 2 ;;
+      --audio|--no-audio|--visual|--no-visual) echo "AVISO: $1 ignorado (audio desactivado en UNO Q por ahora)." >&2; shift ;;
+      --bpm|--cue-mode|--nudge-pct|--max-gain-pct|--audio-device) echo "AVISO: $1 ignorado (audio desactivado en UNO Q por ahora)." >&2; shift 2 ;;
       --display-mode) display_mode="${2:?falta modo}"; shift 2 ;;
       --video-driver) video_driver="${2:?falta driver}"; shift 2 ;;
       --display-index) display_index="${2:?falta indice}"; shift 2 ;;
@@ -407,8 +437,11 @@ cmd_run_or_record() {
       "enable_rgb:=${enable_rgb_str}" "enable_perception:=false" "enable_viewer:=${enable_viewer_str}"
       "engine_mode:=spatial_dev" "auto_calibrate:=true" "show_tile_grid:=${show_grid}"
       "step_spacing_m:=${step_spacing}" "glasses_clean_mode:=true" "preview_ui:=true"
-      "ui_mode:=v033" "viewer_window_name:=ANDA V0.3.3 UNO Q"
+      "ui_mode:=v033" "viewer_window_name:=ANDA UNO Q v0.3.6"
     )
+    [[ -n "$stature_arg" ]] && launch_args+=("user_stature_m:=${stature_arg}")
+    [[ -n "$heading_estimator_arg" ]] && launch_args+=("heading_estimator:=${heading_estimator_arg}")
+    [[ -n "$tracker_health_arg" ]] && launch_args+=("tracker_health:=${tracker_health_arg}")
     [[ -n "$heading_mode" ]] && launch_args+=("heading_mode:=${heading_mode}")
     [[ -n "$down_gaze_arg" ]] && launch_args+=("down_gaze_enabled:=${down_gaze_arg}")
     [[ -n "$near_prox_arg" ]] && launch_args+=("near_proximity_enabled:=${near_prox_arg}")
@@ -418,7 +451,7 @@ cmd_run_or_record() {
       launch_args+=("record_dir:=${record_dir}")
     fi
 
-    echo "Iniciando ANDA V0.3.3 [runtime=ros2, perfil=${profile}]..."
+    echo "Iniciando ANDA UNO Q v0.3.6 [runtime=ros2, perfil=${profile}]..."
     (
       set +u
       # shellcheck disable=SC1090
@@ -433,7 +466,7 @@ cmd_run_or_record() {
     write_pid_file "$CORE_BG_PID"
 
     for _i in $(seq 1 45); do
-      if grep -qE "ANDA V0.3.(0|1|2|3) ready" "$core_log" 2>/dev/null; then
+      if grep -qE "ANDA (V0.3.(0|1|2|3)|UNO Q v0.3.6) ready" "$core_log" 2>/dev/null; then
         break
       fi
       if ! kill -0 "$CORE_BG_PID" 2>/dev/null; then
@@ -461,6 +494,9 @@ cmd_run_or_record() {
   else
     local direct_args=(--floor-algorithm "$floor_algorithm" --profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --dev-fps "$dev_fps" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
     [[ -n "$heading_mode" ]] && direct_args+=(--heading-mode "$heading_mode")
+    [[ -n "$stature_arg" ]] && direct_args+=(--estatura "$stature_arg")
+    [[ -n "$heading_estimator_arg" ]] && direct_args+=(--heading-estimator "$heading_estimator_arg")
+    [[ -n "$tracker_health_arg" ]] && direct_args+=(--tracker-health "$([[ "$tracker_health_arg" == "true" ]] && echo on || echo off)")
     [[ -n "$down_gaze_arg" ]] && direct_args+=(--down-gaze "$down_gaze_arg")
     [[ -n "$near_prox_arg" ]] && direct_args+=(--near-proximity "$near_prox_arg")
     [[ -n "$motion_mode_arg" ]] && direct_args+=(--motion-filter-rate-mode "$motion_mode_arg")
@@ -475,13 +511,13 @@ cmd_run_or_record() {
       direct_args+=(--record-dir "$record_dir")
     fi
 
-    echo "Iniciando ANDA V0.3.3 [runtime=direct, perfil=${profile}, algoritmo=${floor_algorithm}]..."
+    echo "Iniciando ANDA UNO Q v0.3.6 [runtime=direct, perfil=${profile}, algoritmo=${floor_algorithm}]..."
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "${CORE_TASKSET[@]+"${CORE_TASKSET[@]}"}" "$PYTHON_BIN" -m anda_ar_v03.direct_runtime "${direct_args[@]}" >"$core_log" 2>&1 &
     CORE_BG_PID=$!
     write_pid_file "$CORE_BG_PID"
 
     for _i in $(seq 1 30); do
-      if grep -q "ANDA V0.3.3 ready" "$core_log" 2>/dev/null; then
+      if grep -q "ANDA UNO Q v0.3.6 ready" "$core_log" 2>/dev/null; then
         break
       fi
       if ! kill -0 "$CORE_BG_PID" 2>/dev/null; then
@@ -505,7 +541,13 @@ cmd_run_or_record() {
   flag_str="$(read_calib_flags)"
   [[ -n "$flag_str" ]] && read -r -a calib_flags <<< "$flag_str"
 
+  if [[ -z "$native_log_file" ]]; then
+    if [[ -n "$record_dir" ]]; then native_log_file="$record_dir/native.log"
+    else native_log_file="$LOG_DIR/native_$(date +%Y%m%d_%H%M%S).log"; fi
+  fi
+  mkdir -p "$(dirname "$native_log_file")"
   local native_args=(
+    --log-file "$native_log_file"
     --brightness "$brightness"
     --volume "$volume"
     --display-mode "$display_mode"
@@ -604,22 +646,40 @@ case "$SUBCMD" in
     ;;
   verify)
     shift
+    if [[ $# -eq 0 ]]; then
+      PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.verify_unoq_v036 \
+        --compare "$REPO_DIR/config/uno_q/v036_mac_baseline.json"
+    fi
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.verify_v033_preview "$@"
     ;;
   test)
     shift
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m pytest -v \
       -o "cache_dir=$RUNTIME_DIR/pytest_cache" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_uno_q_portability.py" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_floor_algorithms.py" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_v033_preview.py" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_near_proximity_lab.py" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_progressive_heading_lab.py" \
-      "$REPO_DIR/src/anda_ar_v03/test/test_v032_preview.py" "$@"
+      "$REPO_DIR/src/anda_ar_v03/test" "$@"
+    ;;
+  version)
+    commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo desconocido)"
+    branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo desconocida)"
+    dirty="limpio"; [[ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null || true)" ]] && dirty="CON CAMBIOS SIN COMMIT"
+    echo "ANDA UNO Q (base macOS v0.3.6-rc.1) | rama $branch | commit $commit | arbol $dirty"
+    echo "Perfil:      $CALIB_YAML"
+    echo "Runtime:     $RUNTIME_DIR"
+    echo "Grabaciones: $ANDA_RECORDINGS_DIR"
     ;;
   update)
-    git -C "$REPO_DIR" pull --ff-only origin research/uno-q-portability
+    shift
+    BR="${1:-$UNOQ_BRANCH}"
+    if [[ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ]]; then
+      echo "ERROR: hay cambios locales sin commit en $REPO_DIR; guardalos o descartalos antes de actualizar." >&2
+      git -C "$REPO_DIR" status --short --untracked-files=no >&2
+      exit 1
+    fi
+    git -C "$REPO_DIR" fetch origin "$BR"
+    git -C "$REPO_DIR" checkout "$BR"
+    git -C "$REPO_DIR" merge --ff-only "origin/$BR"
     cmd_build
+    "$0" version
     ;;
   stop)
     stop_recorded_pids
