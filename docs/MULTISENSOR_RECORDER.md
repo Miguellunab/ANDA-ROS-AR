@@ -12,6 +12,8 @@ Añade `--viewer` para ver RGB e izquierda/derecha del primer par en la pantalla
 
 El comando compila al primer uso o tras cambiar el código o la ruta del SDK. `./scripts/anda-recorder build` permite preparar la aplicación sin abrir las gafas. Utiliza el SDK existente de `/Volumes/HumanDev/ANDA ROS 2` o indica `VITURE_SDK_DIR`. El grabador necesita macOS arm64, las herramientas de línea de comando de Xcode y Python 3.9 o superior. Graba directamente desde VITURE, sin iniciar ROS 2 ni ANDA, cargar modelos o generar líneas. El perfil ECO aplica brillo 1, duty cycle bajo, volumen 0 y film 0, con exposición automática y sin cambiar el modo de pantalla. El visor está desactivado por defecto y se actualiza hasta 8 veces por segundo.
 
+La [aplicación ChArUco](CALIBRACION_CAMARAS.md) utiliza el mismo grabador con un modo de lectura simultánea de SQLite. Ese modo confirma lotes cada 40 ms y conserva el formato original de los registros. La aplicación puede abrir RGB o el par L0/R0 por separado. Comparte el bloqueo de acceso a las gafas y compila en un directorio propio dentro de `recorder-runtime/`.
+
 ## Comprobación y reproducción
 
 ```bash

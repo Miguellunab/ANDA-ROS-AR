@@ -196,6 +196,7 @@ struct SharedState {
     std::mutex mtx;
     float raw_pose[7] = {0, 0, 0, 1, 0, 0, 0};
     float rel_pose[7] = {0, 0, 0, 1, 0, 0, 0};
+    float render_rel_pose[7] = {0, 0, 0, 1, 0, 0, 0};
     int pose_status = 1;
     bool ref_init = false;
     bool ref_locked_stable = false;
@@ -203,6 +204,8 @@ struct SharedState {
     float yaw_ref = 0.0f;
     uint64_t recenter_gen = 1;
     bool recenter_req = false;
+    std::string hud_banner = "ANDA V0.3.0";
+    std::atomic<uint64_t> pose_seq{0};
 
     float last_imu[6] = {0, 0, 0, 0, 0, 0};
     double last_imu_ts = 0.0;
@@ -366,12 +369,66 @@ static bool extract_uint64_for_key(const char* buf, size_t len, const char* key_
     return true;
 }
 
+static bool extract_float_for_key(const char* buf, size_t len, const char* key_literal, float& out_val) {
+    const char* end = buf + len;
+    const char* key = std::strstr(buf, key_literal);
+    if (!key || key >= end) return false;
+    const char* colon = std::strchr(key + std::strlen(key_literal), ':');
+    if (!colon || colon >= end) return false;
+    const char* p = colon + 1;
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    if (p >= end) return false;
+    char* next = nullptr;
+    float v = std::strtof(p, &next);
+    if (next == p || !std::isfinite(v)) return false;
+    out_val = v;
+    return true;
+}
+
+static bool extract_string_for_key(const char* buf, size_t len, const char* key_literal, std::string& out_str) {
+    out_str.clear();
+    const char* end = buf + len;
+    const char* key = std::strstr(buf, key_literal);
+    if (!key || key >= end) return false;
+    const char* colon = std::strchr(key + std::strlen(key_literal), ':');
+    if (!colon || colon >= end) return false;
+    const char* p = colon + 1;
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    if (p >= end || *p != '"') return false;
+    ++p;
+    while (p < end && *p != '"' && out_str.size() < 96) {
+        if (*p == '\\' && (p + 1) < end) {
+            ++p;
+        }
+        out_str.push_back(*p);
+        ++p;
+    }
+    return p < end && *p == '"';
+}
+
+struct OpticsUpdateCmd {
+    bool has_hfov = false;
+    float hfov = 0.0f;
+    bool has_pitch = false;
+    float pitch_offset_deg = 0.0f;
+    bool has_yaw = false;
+    float yaw_offset_deg = 0.0f;
+    bool has_roll = false;
+    float roll_offset_deg = 0.0f;
+    bool has_cx = false;
+    float cx_offset_px = 0.0f;
+    bool has_cy = false;
+    float cy_offset_px = 0.0f;
+};
+
 static bool parse_scene_or_cmd_json(
     const char* buf,
     size_t len,
     bool& out_is_cmd,
     std::string& out_cmd,
     bool& out_flag_val,
+    std::string& out_text_val,
+    OpticsUpdateCmd& out_optics,
     uint64_t& out_gen,
     std::vector<Quad3D>& out_quads,
     std::vector<LineSeg3D>& out_lines
@@ -379,6 +436,8 @@ static bool parse_scene_or_cmd_json(
     out_is_cmd = false;
     out_cmd.clear();
     out_flag_val = false;
+    out_text_val.clear();
+    out_optics = OpticsUpdateCmd{};
     out_gen = 0;
     out_quads.clear();
     out_lines.clear();
@@ -400,6 +459,23 @@ static bool parse_scene_or_cmd_json(
             out_is_cmd = true;
             out_cmd = "diag_anchor";
             out_flag_val = (std::strstr(buf, "true") != nullptr);
+            return true;
+        }
+        if (std::strstr(buf, "\"banner\"")) {
+            out_is_cmd = true;
+            out_cmd = "banner";
+            extract_string_for_key(buf, len, "\"text\"", out_text_val);
+            return true;
+        }
+        if (std::strstr(buf, "\"optics\"")) {
+            out_is_cmd = true;
+            out_cmd = "optics";
+            out_optics.has_hfov = extract_float_for_key(buf, len, "\"hfov\"", out_optics.hfov);
+            out_optics.has_pitch = extract_float_for_key(buf, len, "\"pitch_offset_deg\"", out_optics.pitch_offset_deg);
+            out_optics.has_yaw = extract_float_for_key(buf, len, "\"yaw_offset_deg\"", out_optics.yaw_offset_deg);
+            out_optics.has_roll = extract_float_for_key(buf, len, "\"roll_offset_deg\"", out_optics.roll_offset_deg);
+            out_optics.has_cx = extract_float_for_key(buf, len, "\"cx_offset_px\"", out_optics.cx_offset_px);
+            out_optics.has_cy = extract_float_for_key(buf, len, "\"cy_offset_px\"", out_optics.cy_offset_px);
             return true;
         }
         return false;
@@ -672,9 +748,11 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                 rx_buf[n] = '\0';
                 bool is_cmd = false, flag_val = false;
                 std::string cmd;
+                std::string text_val;
+                OpticsUpdateCmd optics_val;
                 uint64_t pkt_gen = 0;
                 if (parse_scene_or_cmd_json(rx_buf, static_cast<size_t>(n),
-                                            is_cmd, cmd, flag_val, pkt_gen,
+                                            is_cmd, cmd, flag_val, text_val, optics_val, pkt_gen,
                                             parsed_quads, parsed_lines)) {
                     if (is_cmd) {
                         if (cmd == "recenter") {
@@ -684,6 +762,20 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                             g_cfg.show_hud = flag_val;
                         } else if (cmd == "diag_anchor") {
                             g_cfg.diag_anchor = flag_val;
+                        } else if (cmd == "banner") {
+                            if (!text_val.empty()) {
+                                std::lock_guard<std::mutex> lk(g_state.mtx);
+                                g_state.hud_banner = text_val;
+                            }
+                        } else if (cmd == "optics") {
+                            if (optics_val.has_hfov && optics_val.hfov >= 20.0f && optics_val.hfov <= 110.0f) {
+                                g_cfg.hfov_deg = optics_val.hfov;
+                            }
+                            if (optics_val.has_pitch) g_cfg.pitch_offset_deg = optics_val.pitch_offset_deg;
+                            if (optics_val.has_yaw) g_cfg.yaw_offset_deg = optics_val.yaw_offset_deg;
+                            if (optics_val.has_roll) g_cfg.roll_offset_deg = optics_val.roll_offset_deg;
+                            if (optics_val.has_cx) g_cfg.cx_offset_px = optics_val.cx_offset_px;
+                            if (optics_val.has_cy) g_cfg.cy_offset_px = optics_val.cy_offset_px;
                         }
                     } else {
                         std::lock_guard<std::mutex> lk(g_state.mtx);
@@ -699,24 +791,41 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
         }
 
         float pose[7] = {0, 0, 0, 1, 0, 0, 0};
+        float pred_pose[7] = {0, 0, 0, 1, 0, 0, 0};
         int status = 1;
+        int pred_status = 1;
         int rc = VITURE_GLASSES_ERROR_INVALID_PARAM;
+        int pred_rc = VITURE_GLASSES_ERROR_INVALID_PARAM;
         uint64_t sample_mono_ns = steady_now_ns();
         if (handle != nullptr) {
-            double predict_s = (g_cfg.predict_ms > 0.0) ? (g_cfg.predict_ms * 1e-3) : 0.0;
-            rc = xr_device_provider_get_gl_pose_carina(handle, pose, predict_s, &status);
+            // Unpredicted pose at exact sample_mono_ns for unbiased recording & RGB sync
+            rc = xr_device_provider_get_gl_pose_carina(handle, pose, 0.0, &status);
             sample_mono_ns = steady_now_ns();
+            if (rc == VITURE_GLASSES_SUCCESS && status == 0 && g_cfg.predict_ms > 0.0) {
+                double predict_s = g_cfg.predict_ms * 1e-3;
+                pred_rc = xr_device_provider_get_gl_pose_carina(handle, pred_pose, predict_s, &pred_status);
+            }
         }
 
         bool finite_ok = true;
         for (int k = 0; k < 7; ++k) {
             if (!std::isfinite(pose[k])) finite_ok = false;
         }
+        bool pred_ok = (pred_rc == VITURE_GLASSES_SUCCESS && pred_status == 0);
+        if (pred_ok) {
+            for (int k = 0; k < 7; ++k) {
+                if (!std::isfinite(pred_pose[k])) {
+                    pred_ok = false;
+                    break;
+                }
+            }
+        }
 
         if (rc == VITURE_GLASSES_SUCCESS && finite_ok) {
             consec_err = 0;
             g_state.pose_poll_ok++;
             if (status == 0) g_state.pose_poll_stable++;
+            const uint64_t seq_out = ++g_state.pose_seq;
 
             if (!first_pose_logged) {
                 first_pose_logged = true;
@@ -736,7 +845,11 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                 imu_ts_copy = g_state.last_imu_ts;
 
                 Mat3 r_wc = quat_to_mat3(pose[3], pose[4], pose[5], pose[6]);
-                float cur_yaw = std::atan2(r_wc.m[2], r_wc.m[8]);
+                // Gimbal-safe horizontal yaw: use +X right axis in XZ plane when looking steeply down
+                float right_xz = std::hypot(r_wc.m[0], r_wc.m[6]);
+                float cur_yaw = (right_xz > 0.25f)
+                    ? std::atan2(-r_wc.m[6], r_wc.m[0])
+                    : std::atan2(r_wc.m[2], r_wc.m[8]);
                 bool lock_stable_now = (!g_state.ref_locked_stable && status == 0);
                 if (!g_state.ref_init || lock_stable_now || g_state.recenter_req) {
                     g_state.pos_ref = {pose[0], pose[1], pose[2]};
@@ -754,23 +867,32 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
                 gen_out = g_state.recenter_gen;
 
                 Mat3 r_cancel = rot_y(-g_state.yaw_ref);
-                Vec3 dp = {
-                    pose[0] - g_state.pos_ref.x,
-                    pose[1] - g_state.pos_ref.y,
-                    pose[2] - g_state.pos_ref.z
+                auto to_rel_pose = [&](const float src[7], float dst[7]) {
+                    Mat3 src_r = quat_to_mat3(src[3], src[4], src[5], src[6]);
+                    Vec3 dp = {
+                        src[0] - g_state.pos_ref.x,
+                        src[1] - g_state.pos_ref.y,
+                        src[2] - g_state.pos_ref.z
+                    };
+                    Vec3 t_rel = mat3_mul_vec(r_cancel, dp);
+                    Mat3 r_rel = mat3_mul(r_cancel, src_r);
+                    float q_rel[4] = {};
+                    mat3_to_quat(r_rel, q_rel);
+                    dst[0] = t_rel.x;
+                    dst[1] = t_rel.y;
+                    dst[2] = t_rel.z;
+                    dst[3] = q_rel[0];
+                    dst[4] = q_rel[1];
+                    dst[5] = q_rel[2];
+                    dst[6] = q_rel[3];
                 };
-                Vec3 t_rel = mat3_mul_vec(r_cancel, dp);
-                Mat3 r_rel = mat3_mul(r_cancel, r_wc);
-                float q_rel[4] = {};
-                mat3_to_quat(r_rel, q_rel);
 
-                g_state.rel_pose[0] = t_rel.x;
-                g_state.rel_pose[1] = t_rel.y;
-                g_state.rel_pose[2] = t_rel.z;
-                g_state.rel_pose[3] = q_rel[0];
-                g_state.rel_pose[4] = q_rel[1];
-                g_state.rel_pose[5] = q_rel[2];
-                g_state.rel_pose[6] = q_rel[3];
+                to_rel_pose(pose, g_state.rel_pose);
+                if (pred_ok) {
+                    to_rel_pose(pred_pose, g_state.render_rel_pose);
+                } else {
+                    std::memcpy(g_state.render_rel_pose, g_state.rel_pose, sizeof(g_state.render_rel_pose));
+                }
                 std::memcpy(rel_out, g_state.rel_pose, sizeof(rel_out));
             }
 
@@ -791,17 +913,19 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle handle) {
             }
 
             if (tx_sock >= 0) {
-                char msg[1280];
+                char msg[1400];
                 int len = snprintf(
                     msg, sizeof(msg),
-                    "{\"mono_ns\":%llu,\"t\":%.4f,\"gen\":%llu,"
+                    "{\"mono_ns\":%llu,\"seq\":%llu,\"t\":%.4f,\"gen\":%llu,\"predict_ms\":%.1f,"
                     "\"pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                     "\"raw_pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                     "\"imu\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],\"imu_ts\":%.4f,"
                     "\"status\":%d,\"imu_count\":%llu,\"stereo_count\":%llu,\"rgb_count\":%llu}",
                     static_cast<unsigned long long>(sample_mono_ns),
+                    static_cast<unsigned long long>(seq_out),
                     t_sec,
                     static_cast<unsigned long long>(gen_out),
+                    g_cfg.predict_ms,
                     rel_out[0], rel_out[1], rel_out[2], rel_out[3], rel_out[4], rel_out[5], rel_out[6],
                     pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6],
                     imu_copy[0], imu_copy[1], imu_copy[2], imu_copy[3], imu_copy[4], imu_copy[5], imu_ts_copy,
@@ -919,12 +1043,15 @@ static std::vector<Vec3> clip_poly_near_z(const Vec3* pts, size_t n, float near_
     uint64_t cur_gen = 1;
     std::vector<Quad3D> quads;
     std::vector<LineSeg3D> lines;
+    std::string banner;
     const char* src_tag = "BLACK";
+    int vis_quads = 0;
     {
         std::lock_guard<std::mutex> lk(g_state.mtx);
-        std::memcpy(rel_pose, g_state.rel_pose, sizeof(rel_pose));
+        std::memcpy(rel_pose, g_state.render_rel_pose, sizeof(rel_pose));
         status = g_state.pose_status;
         cur_gen = g_state.recenter_gen;
+        banner = g_state.hud_banner;
 
         if (status == 0) {
             if (g_cfg.diag_anchor) {
@@ -970,32 +1097,9 @@ static std::vector<Vec3> clip_poly_near_z(const Vec3* pts, size_t n, float near_
             return mat3_mul_vec(r_disp, c);
         };
 
-        for (const auto& q : quads) {
-            if (q.opacity <= 0.01f) continue;
-            Vec3 cam_pts[4] = {
-                world_to_disp_cam(q.v[0]),
-                world_to_disp_cam(q.v[1]),
-                world_to_disp_cam(q.v[2]),
-                world_to_disp_cam(q.v[3])
-            };
-            auto clipped = clip_poly_near_z(cam_pts, 4, near_z);
-            if (clipped.size() < 3) continue;
-
-            CGContextSetRGBFillColor(ctx, 0.0, 0.90, 0.25, q.opacity);
-            CGContextBeginPath(ctx);
-            for (size_t i = 0; i < clipped.size(); ++i) {
-                float u = cx + fx * (clipped[i].x / (-clipped[i].z));
-                float v = cy + fy * (clipped[i].y / (-clipped[i].z));
-                if (i == 0) CGContextMoveToPoint(ctx, u, v);
-                else CGContextAddLineToPoint(ctx, u, v);
-            }
-            CGContextClosePath(ctx);
-            CGContextFillPath(ctx);
-        }
-
         if (!lines.empty()) {
-            CGContextSetRGBStrokeColor(ctx, 0.0, 0.90, 0.25, 1.0);
-            CGContextSetLineWidth(ctx, 3.0);
+            CGContextSetRGBStrokeColor(ctx, 0.0, 0.58, 0.45, 0.45);
+            CGContextSetLineWidth(ctx, 1.5);
             CGContextSetLineCap(ctx, kCGLineCapRound);
             CGContextBeginPath(ctx);
             for (const auto& seg : lines) {
@@ -1018,6 +1122,37 @@ static std::vector<Vec3> clip_poly_near_z(const Vec3* pts, size_t n, float near_
             }
             CGContextStrokePath(ctx);
         }
+
+        for (const auto& q : quads) {
+            if (q.opacity <= 0.01f) continue;
+            Vec3 cam_pts[4] = {
+                world_to_disp_cam(q.v[0]),
+                world_to_disp_cam(q.v[1]),
+                world_to_disp_cam(q.v[2]),
+                world_to_disp_cam(q.v[3])
+            };
+            auto clipped = clip_poly_near_z(cam_pts, 4, near_z);
+            if (clipped.size() < 3) continue;
+
+            float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
+            CGContextSetRGBFillColor(ctx, 0.0, 0.90, 0.25, q.opacity);
+            CGContextBeginPath(ctx);
+            for (size_t i = 0; i < clipped.size(); ++i) {
+                float u = cx + fx * (clipped[i].x / (-clipped[i].z));
+                float v = cy + fy * (clipped[i].y / (-clipped[i].z));
+                min_u = std::fmin(min_u, u);
+                max_u = std::fmax(max_u, u);
+                min_v = std::fmin(min_v, v);
+                max_v = std::fmax(max_v, v);
+                if (i == 0) CGContextMoveToPoint(ctx, u, v);
+                else CGContextAddLineToPoint(ctx, u, v);
+            }
+            CGContextClosePath(ctx);
+            CGContextFillPath(ctx);
+            if (max_u >= 0.0f && min_u <= W && max_v >= 0.0f && min_v <= H) {
+                vis_quads++;
+            }
+        }
     }
 
     if (g_cfg.show_hud) {
@@ -1031,11 +1166,13 @@ static std::vector<Vec3> clip_poly_near_z(const Vec3* pts, size_t n, float near_
             if (color) m[NSForegroundColorAttributeName] = color;
             s_hud_attrs = [m copy];
         }
-        NSString* hud = [NSString stringWithFormat:@"ANDA V0.3.0 | 6DoF=%s gen=%llu p=(%.2f,%.2f,%.2f) src=%s quads=%lu rx=%llu",
+        NSString* hud = [NSString stringWithFormat:@"%s | 6DoF=%s gen=%llu p=(%.2f,%.2f,%.2f) src=%s vis=%d/%lu rx=%llu",
+                         banner.c_str(),
                          status == 0 ? "OK" : "INIT",
                          static_cast<unsigned long long>(cur_gen),
                          rel_pose[0], rel_pose[1], rel_pose[2],
                          src_tag,
+                         vis_quads,
                          static_cast<unsigned long>(quads.size()),
                          g_state.udp_rx_count.load()];
         [hud drawAtPoint:NSMakePoint(24, H - 36) withAttributes:s_hud_attrs];

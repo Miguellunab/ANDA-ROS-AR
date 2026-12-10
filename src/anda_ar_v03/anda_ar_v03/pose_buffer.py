@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import math
 from typing import Deque, Optional, Sequence, Tuple
 
+from anda_ar_v03.calibration import DisplayOpticsCalibration
 import cv2
 import numpy as np
 
@@ -63,6 +64,228 @@ def slerp_xyzw(q0: Sequence[float], q1: Sequence[float], alpha: float) -> np.nda
     s0 = math.sin((1.0 - t) * theta0) / sin_theta0
     s1 = math.sin(t * theta0) / sin_theta0
     return normalize_quat_xyzw(s0 * a + s1 * b)
+
+
+def head_forward_xy_from_rotmat(r_wg: np.ndarray) -> np.ndarray:
+    """Rumbo horizontal de la cabeza (+X cuerpo) inmune a singularidad gimbal al mirar abajo.
+
+    Usa (eje izquierdo +Y cuerpo) x (+Z mundo) = (r_wg[1,1], -r_wg[0,1]) cuando el eje izquierdo
+    tiene proyección horizontal suficiente, cayendo a r_wg[:2, 0] si hay alabeo extremo.
+    """
+    left_xy = np.array([float(r_wg[0, 1]), float(r_wg[1, 1])], dtype=np.float64)
+    if float(np.linalg.norm(left_xy)) > 0.25:
+        fwd = np.array([left_xy[1], -left_xy[0]], dtype=np.float64)
+    else:
+        fwd = np.array([float(r_wg[0, 0]), float(r_wg[1, 0])], dtype=np.float64)
+    n = float(np.linalg.norm(fwd))
+    return (fwd / n) if n > 1e-6 else np.array([1.0, 0.0], dtype=np.float64)
+
+
+def head_forward_xy_from_quat(quat_ros_xyzw: Sequence[float]) -> np.ndarray:
+    """Rumbo horizontal de la cabeza desde cuaternión ROS REP-103."""
+    return head_forward_xy_from_rotmat(quat_xyzw_to_rotmat(quat_ros_xyzw))
+
+
+def _rot_x_gl(rad: float) -> np.ndarray:
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def _rot_y_gl(rad: float) -> np.ndarray:
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _rot_z_gl(rad: float) -> np.ndarray:
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def clip_poly_near_z_gl(pts_cam_gl: np.ndarray, near_z: float = -0.15) -> np.ndarray:
+    """Recorte Sutherland-Hodgman contra z <= near_z en coordenadas OpenGL de cámara."""
+    pts = np.asarray(pts_cam_gl, dtype=np.float64).reshape(-1, 3)
+    n = len(pts)
+    if n < 3:
+        return np.empty((0, 3), dtype=np.float64)
+    out = []
+    for i in range(n):
+        cur = pts[i]
+        nxt = pts[(i + 1) % n]
+        cur_in = cur[2] <= near_z
+        nxt_in = nxt[2] <= near_z
+        if cur_in and nxt_in:
+            out.append(nxt)
+        elif cur_in and not nxt_in:
+            t = (near_z - cur[2]) / (nxt[2] - cur[2])
+            out.append(cur + t * (nxt - cur))
+        elif not cur_in and nxt_in:
+            t = (near_z - cur[2]) / (nxt[2] - cur[2])
+            out.append(cur + t * (nxt - cur))
+            out.append(nxt)
+    return np.asarray(out, dtype=np.float64) if out else np.empty((0, 3), dtype=np.float64)
+
+
+def display_camera_transform_gl(
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Devuelve (t_gl, r_wc_gl, r_disp_gl) equivalente al renderizador nativo AndaAR."""
+    opt = display_optics or DisplayOpticsCalibration()
+    t_gl = np.array(ros_point_to_gl(pos_glasses_ros), dtype=np.float64)
+    x, y, z, w = normalize_quat_xyzw(quat_glasses_xyzw)
+    # Inverso de gl_pose_to_ros: (-qz, -qx, qy, qw) -> GL [qw, qx, qy, qz] = [w, -y, z, -x]
+    r_wc_ros = quat_xyzw_to_rotmat([x, y, z, w])
+    # P_gl = M_ros2gl @ P_ros con M_ros2gl = [[0,-1,0],[0,0,1],[-1,0,0]]
+    m_r2g = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]], dtype=np.float64)
+    r_wc_gl = m_r2g @ r_wc_ros @ m_r2g.T
+    r_disp = (
+        _rot_z_gl(math.radians(opt.roll_offset_deg))
+        @ _rot_x_gl(math.radians(opt.pitch_offset_deg))
+        @ _rot_y_gl(math.radians(opt.yaw_offset_deg))
+    )
+    return t_gl, r_wc_gl, r_disp
+
+
+def quad_visible_in_display(
+    pts_world_ros: np.ndarray,
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+    width: int = 1920,
+    height: int = 1200,
+    near_z: float = -0.15,
+) -> bool:
+    """Devuelve True si el polígono 3D en mundo ROS cae dentro del frustum OLED de las gafas."""
+    opt = display_optics or DisplayOpticsCalibration()
+    pts = np.asarray(pts_world_ros, dtype=np.float64).reshape(-1, 3)
+    if len(pts) < 3:
+        return False
+
+    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    pts_gl = np.column_stack([-pts[:, 1], pts[:, 2], -pts[:, 0]])
+    cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
+    clipped = clip_poly_near_z_gl(cam_pts, near_z=near_z)
+    if len(clipped) < 3:
+        return False
+
+    hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+    fx = (0.5 * float(width)) / math.tan(0.5 * hfov_rad)
+    fy = fx
+    cx = 0.5 * float(width) + float(opt.cx_offset_px)
+    cy = 0.5 * float(height) + float(opt.cy_offset_px)
+
+    inv_neg_z = 1.0 / (-clipped[:, 2])
+    u = cx + fx * clipped[:, 0] * inv_neg_z
+    v = cy + fy * clipped[:, 1] * inv_neg_z
+    return bool(
+        float(np.max(u)) >= 0.0
+        and float(np.min(u)) <= float(width)
+        and float(np.max(v)) >= 0.0
+        and float(np.min(v)) <= float(height)
+    )
+
+
+def project_world_points_to_display(
+    pts_world_ros: np.ndarray,
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+    width: int = 1920,
+    height: int = 1200,
+    near_z: float = -0.15,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Proyecta puntos 3D ROS al lienzo OLED (u, v) con coordenadas Cocoa (y arriba) o píxeles."""
+    opt = display_optics or DisplayOpticsCalibration()
+    pts = np.asarray(pts_world_ros, dtype=np.float64).reshape(-1, 3)
+    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    pts_gl = np.column_stack([-pts[:, 1], pts[:, 2], -pts[:, 0]])
+    cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
+    front = cam_pts[:, 2] <= near_z
+    uv = np.full((len(pts), 2), np.nan, dtype=np.float64)
+    if not np.any(front):
+        return uv, front
+
+    hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+    fx = (0.5 * float(width)) / math.tan(0.5 * hfov_rad)
+    fy = fx
+    cx = 0.5 * float(width) + float(opt.cx_offset_px)
+    cy = 0.5 * float(height) + float(opt.cy_offset_px)
+    inv_neg_z = 1.0 / (-cam_pts[front, 2])
+    uv[front, 0] = cx + fx * cam_pts[front, 0] * inv_neg_z
+    uv[front, 1] = cy + fy * cam_pts[front, 1] * inv_neg_z
+    return uv, front
+
+
+def quad_visible_in_rgb(
+    pts_world_ros: np.ndarray,
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    t_glasses_rgb: np.ndarray,
+    r_glasses_rgb: np.ndarray,
+    K: np.ndarray,
+    D: Optional[np.ndarray],
+    width: int,
+    height: int,
+) -> bool:
+    """Devuelve True si el polígono 3D cae dentro de la vista RGB."""
+    uv, front = project_world_points_to_rgb(
+        pts_world_ros, pos_glasses_ros, quat_glasses_xyzw, t_glasses_rgb, r_glasses_rgb, K, D
+    )
+    if not np.all(front) or not np.all(np.isfinite(uv)):
+        return False
+    return bool(
+        float(np.max(uv[:, 0])) >= 0.0
+        and float(np.min(uv[:, 0])) <= float(width)
+        and float(np.max(uv[:, 1])) >= 0.0
+        and float(np.min(uv[:, 1])) <= float(height)
+    )
+
+
+def project_display_fov_to_rgb(
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    z_floor_m: float,
+    display_optics: Optional[DisplayOpticsCalibration],
+    t_glasses_rgb: np.ndarray,
+    r_glasses_rgb: np.ndarray,
+    K: np.ndarray,
+    D: Optional[np.ndarray],
+    width_disp: int = 1920,
+    height_disp: int = 1200,
+) -> Optional[np.ndarray]:
+    """Proyecta las esquinas del FOV de las gafas (intersectadas con el suelo o a 2.5m) al frame RGB."""
+    opt = display_optics or DisplayOpticsCalibration()
+    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+    fx = (0.5 * float(width_disp)) / math.tan(0.5 * hfov_rad)
+    fy = fx
+    cx = 0.5 * float(width_disp) + float(opt.cx_offset_px)
+    cy = 0.5 * float(height_disp) + float(opt.cy_offset_px)
+
+    # En Cocoa Y va hacia arriba; para proyectar contorno basta tomar las 4 esquinas de la pantalla
+    corners_px = [(0.0, 0.0), (float(width_disp), 0.0), (float(width_disp), float(height_disp)), (0.0, float(height_disp))]
+    pts_w = []
+    # M_gl2ros: x_ros = -z_gl, y_ros = -x_gl, z_ros = y_gl
+    for u, v in corners_px:
+        ray_disp = np.array([(u - cx) / fx, (v - cy) / fy, -1.0], dtype=np.float64)
+        ray_disp /= float(np.linalg.norm(ray_disp))
+        ray_gl = r_wc_gl @ (r_disp.T @ ray_disp)
+        ray_ros = np.array([-ray_gl[2], -ray_gl[0], ray_gl[1]], dtype=np.float64)
+        if ray_ros[2] < -0.05 and float(pos_glasses_ros[2]) > float(z_floor_m) + 0.05:
+            t_hit = (float(z_floor_m) - float(pos_glasses_ros[2])) / float(ray_ros[2])
+            t_hit = min(max(t_hit, 0.4), 8.0)
+        else:
+            t_hit = 2.5
+        pts_w.append(np.asarray(pos_glasses_ros, dtype=np.float64) + t_hit * ray_ros)
+
+    pts_arr = np.asarray(pts_w, dtype=np.float64)
+    uv, front = project_world_points_to_rgb(
+        pts_arr, pos_glasses_ros, quat_glasses_xyzw, t_glasses_rgb, r_glasses_rgb, K, D
+    )
+    if not np.all(front) or not np.all(np.isfinite(uv)):
+        return None
+    return uv
 
 
 def ros_quat_to_ypr_deg(q: Sequence[float]) -> Tuple[float, float, float]:

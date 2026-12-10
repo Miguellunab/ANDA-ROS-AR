@@ -9,8 +9,11 @@ import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
+import select
+import shlex
 import signal
 import sqlite3
 import struct
@@ -41,8 +44,10 @@ def session_path(path):
 
 
 def connect(root):
-    conn = sqlite3.connect(f"{(root / DB).resolve().as_uri()}?mode=ro", uri=True)
+    db_file = (root / DB).resolve()
+    conn = sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=1.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=1000")
     conn.execute("PRAGMA query_only=ON")
     conn.execute("PRAGMA temp_store=MEMORY")
     return contextlib.closing(conn)
@@ -56,6 +61,30 @@ def metadata(conn):
     if meta.get("format") != "anda-multisensor":
         raise ValueError("El archivo no es una sesión ANDA multisensor")
     return meta
+
+
+def recover_wal(root):
+    db_file = (root / DB).resolve()
+    if not db_file.is_file():
+        raise FileNotFoundError(f"No existe {db_file}")
+    with contextlib.closing(sqlite3.connect(db_file, isolation_level=None, timeout=5.0)) as conn:
+        conn.execute("PRAGMA busy_timeout=5000")
+        busy, log_frames, ckpt_frames = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        integrity = [r[0] for r in conn.execute("PRAGMA integrity_check")]
+        meta = dict(conn.execute("SELECT key, value FROM metadata")) if integrity == ["ok"] else {}
+        if meta.get("state") == "open":
+            conn.execute("INSERT OR REPLACE INTO metadata VALUES ('state', 'interrupted')")
+    wal_file = root / f"{DB}-wal"
+    wal_bytes = wal_file.stat().st_size if wal_file.exists() else 0
+    return {
+        "session": str(root),
+        "checkpoint_busy": int(busy),
+        "log_frames": int(log_frames),
+        "checkpointed_frames": int(ckpt_frames),
+        "wal_bytes_remaining": int(wal_bytes),
+        "integrity_check": integrity,
+        "valid": integrity == ["ok"] and int(busy) == 0,
+    }
 
 
 def timing(rows, stream, start, end):
@@ -105,6 +134,9 @@ def inspect_multisensor(root, deep):
         elapsed = (end - start) / 1e9 if 0 < start < end else None
         if conn.execute("SELECT 1 FROM events WHERE stream NOT BETWEEN 1 AND 8 LIMIT 1").fetchone():
             issues.append("Hay identificadores de flujo desconocidos")
+        mode = meta.get("capture_mode", "rig")
+        required = {"rgb": (RGB,), "stereo": (STEREO,), "stereo_rgb": (RGB, STEREO),
+                    "left0": (STEREO,), "right0": (STEREO,)}.get(mode, (RGB, STEREO, IMU, VIO))
         stored_counts = {r["stream"]: dict(r) for r in conn.execute("SELECT * FROM counts")}
         streams = {}
         for stream, name in enumerate(STREAMS, 1):
@@ -168,14 +200,14 @@ def inspect_multisensor(root, deep):
                         warnings.append(f"Tiempos SDK ausentes, repetidos o fuera de orden en {name}")
                 if stream != VSYNC and total and entry["max_host_gap_ms"] > 250:
                     warnings.append(f"Intervalo sin muestras mayor de 250 ms en {name} ({entry['max_host_gap_ms']} ms)")
-            if stream in (RGB, STEREO, IMU, VIO) and not total:
+            if stream in required and not total:
                 issues.append(f"Sin muestras de {name}")
             if stream in (CURRENT, PREDICTED):
                 entry["valid_pose"] = summary["pose_ok"] or 0
                 entry["stable"] = summary["stable"] or 0
                 entry["unknown_status"] = summary["unknown_status"] or 0
                 entry["query_errors"] = total - entry["valid_pose"]
-                if not entry["valid_pose"]:
+                if mode == "rig" and not entry["valid_pose"]:
                     issues.append(f"Sin poses consultadas con éxito en {name}")
                 if entry["query_errors"]:
                     warnings.append(f"El SDK devolvió errores de consulta en {name}")
@@ -190,15 +222,30 @@ def inspect_multisensor(root, deep):
             if stream == STEREO:
                 for key in ("pair0", "pair1", *PLANES, "incomplete"):
                     entry[key] = summary[key] or 0
-                if not entry["pair0"] + entry["pair1"]:
-                    issues.append("Sin un par estéreo completo")
-                if entry["incomplete"]:
-                    warnings.append("El SDK entregó callbacks estéreo con planos ausentes")
+                required_planes = {"stereo": "pair0", "stereo_rgb": "pair0", "left0": "left0", "right0": "right0"}
+                requested = required_planes.get(mode)
+                if requested:
+                    if not entry[requested]:
+                        issues.append(f"Sin imágenes grayscale en {requested}")
+                    if entry[requested] != total:
+                        warnings.append("El SDK entregó callbacks grayscale con planos solicitados ausentes")
+                elif stream in required:
+                    if not entry["pair0"] + entry["pair1"]:
+                        issues.append("Sin un par estéreo completo")
+                    if entry["incomplete"]:
+                        warnings.append("El SDK entregó callbacks estéreo con planos solicitados ausentes")
             streams[name] = entry
         for key in ("eco_brightness_rc", "eco_duty_rc", "eco_volume_rc", "eco_film_rc",
                     "auto_exposure_rc", "rgb_stop_rc", "device_stop_rc", "sdk_shutdown_rc"):
             if int(meta.get(key, 0)):
                 warnings.append(f"{key}={meta[key]}")
+        if meta.get("wal_stop_reason"):
+            issues.append(f"La captura se detuvo por seguridad SQLite/almacenamiento ({meta['wal_stop_reason']})")
+        if int(meta.get("wal_starvation_events", 0)) > 0:
+            warnings.append(f"Se detectaron {meta['wal_starvation_events']} eventos de bloqueo de checkpoint WAL")
+        wal_file = root / f"{DB}-wal"
+        if wal_file.is_file() and wal_file.stat().st_size > 0:
+            warnings.append(f"El archivo session.sqlite3-wal conserva {wal_file.stat().st_size} bytes sin consolidar")
         skipped = int(meta.get("pose_poll_skipped_ticks", 0))
         if skipped:
             warnings.append(f"El reloj de consulta omitió {skipped} ticks de pose")
@@ -244,7 +291,16 @@ def inspect_legacy(root):
 
 def inspect(root, deep=False):
     if (root / DB).is_file():
-        return inspect_multisensor(root, deep)
+        try:
+            return inspect_multisensor(root, deep)
+        except sqlite3.OperationalError as error:
+            wal_file = root / f"{DB}-wal"
+            if wal_file.is_file() and wal_file.stat().st_size > 0:
+                raise ValueError(
+                    f"No se pudo leer {root / DB} en modo solo lectura con WAL pendiente "
+                    f"({wal_file.stat().st_size} bytes): {error}. Ejecuta `anda-recorder recover {root}`."
+                ) from error
+            raise
     return inspect_legacy(root)
 
 
@@ -389,39 +445,126 @@ def recorder_lock():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Hay otra instancia de ANDA Recorder en ejecución") from error
-        yield
+        yield lock
 
 
-def build(force=False):
+def build(force=False, runtime=RUNTIME):
     sdk_inputs = [SDK / "include/viture_version.h", SDK / "aarch64/libglasses.dylib"]
     inputs = (*NATIVE.iterdir(), *sdk_inputs)
-    build_stamp = RUNTIME / "sdk-path.txt"
-    if (force or not EXECUTABLE.is_file() or not build_stamp.is_file()
+    executable = runtime / EXECUTABLE.relative_to(RUNTIME)
+    build_stamp = runtime / "sdk-path.txt"
+    if (force or not executable.is_file() or not build_stamp.is_file()
             or build_stamp.read_text() != str(SDK)
-            or any(p.stat().st_mtime_ns > EXECUTABLE.stat().st_mtime_ns for p in inputs)):
-        subprocess.run([str(NATIVE / "build.sh"), str(RUNTIME)], check=True,
+            or any(p.stat().st_mtime_ns > executable.stat().st_mtime_ns for p in inputs)):
+        subprocess.run([str(NATIVE / "build.sh"), str(runtime)], check=True,
                        env={**os.environ, "VITURE_SDK_DIR": str(SDK)})
         build_stamp.write_text(str(SDK))
+    return executable
+
+
+def usb_devices(nodes):
+    for node in nodes:
+        if node.get("idVendor") == 0x35CA:
+            name = node.get("USB Product Name") or node.get("IORegistryEntryName", "")
+            if node.get("idProduct") == 0x1104 or "luma ultra" in name.casefold():
+                yield name or "VITURE Luma Ultra"
+        yield from usb_devices(node.get("IORegistryEntryChildren", ()))
+
+
+def connected_lumas():
+    # A Luma Ultra and its USB camera usually sit behind the glasses' own USB hub.
+    usb = plistlib.loads(subprocess.check_output(
+        ["/usr/sbin/ioreg", "-a", "-r", "-c", "IOUSBHostDevice"], timeout=5))
+    return list(usb_devices(usb))
+
+
+CAMERA_EXECUTABLE = re.compile(
+    r"(?:anda-sensor-recorder|AndaAR(?:_v\w+)?|anda_ar_v030|"
+    r"viture_\w+|rgb_ros|ros_bridge)(?:\.py)?", re.I)
+
+
+def camera_processes(process_rows):
+    """Match live executables and direct Python entry points, not shell command strings."""
+    for row in process_rows:
+        pid, state, command = row.strip().split(maxsplit=2)
+        if state.startswith("Z"):
+            continue
+        if CAMERA_EXECUTABLE.fullmatch(Path(command).name):
+            yield pid, Path(command).name
+        elif re.fullmatch(r"python(?:[0-9.]+)?", Path(command).name, re.I):
+            args = subprocess.run(["/bin/ps", "-ww", "-p", pid, "-o", "args="],
+                                  text=True, capture_output=True, timeout=5).stdout.strip()
+            if args.startswith(command+" "):
+                args = Path(command).name + args[len(command):]
+            try:
+                argv = shlex.split(args)
+            except ValueError:
+                continue
+            if not argv:
+                continue
+            arguments = [arg for arg in argv[1:] if arg not in ("-B", "-u", "-I", "-E", "-s", "-S")]
+            if not arguments:
+                continue
+            entry = Path(arguments[1] if arguments[0] == "-m" and len(arguments) > 1 else arguments[0]).name
+            if CAMERA_EXECUTABLE.fullmatch(entry) or (entry == "ros2" and
+                                                     arguments[1:3] == ["launch", "anda_ar_v03"]):
+                yield pid, entry
+
+
+def check_live_device():
+    devices = connected_lumas()
+    if not devices:
+        raise ValueError("No se detecta una Luma Ultra por USB. Comprueba el cable de datos.")
+    if len(devices) != 1:
+        raise ValueError("Conecta una sola Luma Ultra para calibrar.")
+    rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,stat=,comm="], text=True, timeout=5)
+    consumer = next(camera_processes(rows.splitlines()), None)
+    if consumer:
+        pid, name = consumer
+        raise ValueError(f"Las gafas están reservadas por {name} (PID {pid}). Libéralas antes de abrirlas.")
+    # Also catch SDK consumers outside the known ANDA entry points.
+    sdk_users = subprocess.run(["/usr/sbin/lsof", "-t", str(SDK / "aarch64/libglasses.dylib")],
+                               text=True, capture_output=True, timeout=5)
+    if sdk_users.stdout.strip():
+        pids = ", ".join(sdk_users.stdout.split())
+        raise ValueError(f"Otro proceso tiene cargado el SDK VITURE (PID {pids}). Libera las gafas antes de abrirlas.")
 
 
 def record_session(args):
-    with recorder_lock():
-        name = args.name or dt.datetime.now().strftime("sesion-%Y%m%d-%H%M%S")
-        if not re.fullmatch(r"[\w][\w.-]{0,95}", name):
-            raise ValueError("Nombre de sesión inválido. Usa letras, números, guiones o puntos internos.")
-        root = DATASET / name
+    live = getattr(args, "live_db", False)
+    with recorder_lock() as lock:
+        if live:
+            root = args.output.resolve()
+            if not root.is_relative_to(VOLUME / "ANDA/Calibraciones"):
+                raise ValueError("La fuente de calibración debe quedar en ANDA/Calibraciones")
+            check_live_device()
+        else:
+            name = args.name or dt.datetime.now().strftime("sesion-%Y%m%d-%H%M%S")
+            if not re.fullmatch(r"[\w][\w.-]{0,95}", name):
+                raise ValueError("Nombre de sesión inválido. Usa letras, números, guiones o puntos internos.")
+            root = DATASET / name
         if root.exists():
             raise ValueError(f"Ya existe {root}")
-        build()
+        runtime = RUNTIME / "charuco" if live else RUNTIME
+        executable = build(runtime=runtime)
         revision = ARCHIVE_COMMIT
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             if (ROOT / ".git").exists():
                 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             else:
                 revision = "unknown"
-        process = subprocess.Popen([str(EXECUTABLE), str(root), str(args.duration), str(args.predict_ms),
-                                    str(int(args.viewer)), str(args.calibration.resolve()) if args.calibration else "",
-                                    revision], cwd=RUNTIME, env={**os.environ, "TMPDIR": str(RUNTIME)})
+        if live:
+            ready, _, _ = select.select([sys.stdin], [], [], 0)
+            if ready and not os.read(sys.stdin.fileno(), 1):
+                return 0
+            check_live_device()
+        command = [str(executable), str(root), str(args.duration), str(args.predict_ms),
+                   str(int(args.viewer)), str(args.calibration.resolve()) if args.calibration else "",
+                   revision]
+        if live:
+            command.extend(("--live-db", args.mode))
+        process = subprocess.Popen(command, cwd=runtime, env={**os.environ, "TMPDIR": str(runtime)},
+                                   pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL if live else None)
         previous = {}
 
         def stop(signum, _frame):
@@ -432,6 +575,12 @@ def record_session(args):
         try:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 previous[sig] = signal.signal(sig, stop)
+            if live:
+                while process.poll() is None:
+                    ready, _, _ = select.select([sys.stdin], [], [], 0.25)
+                    if ready and not os.read(sys.stdin.fileno(), 1):
+                        stop(signal.SIGTERM, None)
+                        break
             status = process.wait()
         finally:
             for sig, handler in previous.items():
@@ -468,12 +617,19 @@ def main():
     record.add_argument("--viewer", action="store_true", help="Vista previa RGB y estéreo en el Mac")
     record.add_argument("--predict-ms", type=positive_float, default=12.0, metavar="MS")
     record.add_argument("--calibration", type=Path, help="Adjunta un archivo de calibración medido")
+    live = commands.add_parser("calibration-source", help="Captura para la aplicación ChArUco hasta cerrar stdin")
+    live.add_argument("output", type=Path)
+    live.add_argument("--mode", choices=("rgb", "left0", "right0", "stereo", "stereo_rgb", "rig"), default="rig")
+    live.set_defaults(live_db=True, duration=3600.0, predict_ms=12.0, viewer=False, calibration=None)
     commands.add_parser("build", help="Compila usando el SDK instalado, sin abrir las gafas")
     check = commands.add_parser("inspect", help="Cuenta las muestras y verifica la sesión")
     check.add_argument("session", type=Path)
     check.add_argument("--json", action="store_true")
     check.add_argument("--deep", action="store_true", help="Comprueba también las páginas SQLite")
     check.add_argument("--strict", action="store_true", help="Devuelve error ante advertencias además de errores")
+    rec = commands.add_parser("recover", help="Consolida un WAL pendiente tras una interrupción abrupta")
+    rec.add_argument("session", type=Path)
+    rec.add_argument("--json", action="store_true")
     play = commands.add_parser("replay", help="Reproduce la línea temporal o exporta muestras e imágenes")
     play.add_argument("session", type=Path)
     play.add_argument("--stream", dest="streams", action="append", choices=STREAMS)
@@ -482,7 +638,7 @@ def main():
     play.add_argument("--export", type=Path, help="Crea una carpeta nueva con JSONL, JPEG y PGM")
     args = parser.parse_args()
     try:
-        if args.command == "record":
+        if args.command in ("record", "calibration-source"):
             return record_session(args)
         if args.command == "build":
             with recorder_lock():
@@ -492,12 +648,20 @@ def main():
             report = inspect(session_path(args.session), deep=args.deep)
             display(report, args.json)
             return int(not report["valid"] or (args.strict and bool(report["warnings"])))
+        if args.command == "recover":
+            res = recover_wal(session_path(args.session))
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(f"WAL recover: busy={res['checkpoint_busy']} frames={res['checkpointed_frames']}/{res['log_frames']} "
+                      f"wal_restante={res['wal_bytes_remaining']}B integrity={res['integrity_check']}")
+            return int(not res["valid"])
         return replay(args)
     except BrokenPipeError:
         return 0
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, struct.error, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, struct.error, subprocess.SubprocessError) as error:
         print(f"ANDA Recorder: {error}", file=sys.stderr)
         return 1
 
