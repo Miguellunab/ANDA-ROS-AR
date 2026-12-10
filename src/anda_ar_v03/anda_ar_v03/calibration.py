@@ -164,12 +164,15 @@ class SpatialDevConfig:
     heading_estimator: str = "gait_cycle"
     heading_sway_amp_m: float = 0.05
     heading_default_stride_s: float = 1.9
-    heading_confirm_s: float = 0.35
+    heading_confirm_s: float = 0.25
     heading_sigma_k: float = 2.5
     heading_fine_min_dev_deg: float = 25.0
     heading_fast_sigma_k: float = 2.5
     heading_head_agree_deg: float = 25.0
     heading_head_assist_dev_deg: float = 0.0
+    # Guardas de la via rapida / evidencia minima (evita realinear con ruido al arrancar/parar)
+    heading_fast_max_sigma_deg: float = 20.0
+    heading_min_speed_mps: float = 0.10
     heading_mode: str = "move_aligned"
     auto_calibrate_on_lock: bool = True
     down_gaze_enabled: bool = False
@@ -204,7 +207,8 @@ class SpatialDevConfig:
     motion_filter_fs_hz: float = 30.303
     # Salud del tracker y recuperacion (ver tracker_health.py)
     tracker_health_enabled: bool = True
-    health_bridge_max_s: float = 8.0
+    health_keep_heading_max_s: float = 2.0
+    health_keep_heading_agree_deg: float = 30.0
     health_post_recover_hold_s: float = 1.5
     floor_follow_enabled: bool = True
 
@@ -327,6 +331,8 @@ class AndaCalibrationConfig:
                 "heading_fast_sigma_k": self.spatial_dev.heading_fast_sigma_k,
                 "heading_head_agree_deg": self.spatial_dev.heading_head_agree_deg,
                 "heading_head_assist_dev_deg": self.spatial_dev.heading_head_assist_dev_deg,
+                "heading_fast_max_sigma_deg": self.spatial_dev.heading_fast_max_sigma_deg,
+                "heading_min_speed_mps": self.spatial_dev.heading_min_speed_mps,
                 "heading_mode": self.spatial_dev.heading_mode,
                 "auto_calibrate_on_lock": self.spatial_dev.auto_calibrate_on_lock,
                 "down_gaze_enabled": self.spatial_dev.down_gaze_enabled,
@@ -360,7 +366,8 @@ class AndaCalibrationConfig:
                 "motion_filter_rate_mode": self.spatial_dev.motion_filter_rate_mode,
                 "motion_filter_fs_hz": self.spatial_dev.motion_filter_fs_hz,
                 "tracker_health_enabled": self.spatial_dev.tracker_health_enabled,
-                "health_bridge_max_s": self.spatial_dev.health_bridge_max_s,
+                "health_keep_heading_max_s": self.spatial_dev.health_keep_heading_max_s,
+                "health_keep_heading_agree_deg": self.spatial_dev.health_keep_heading_agree_deg,
                 "health_post_recover_hold_s": self.spatial_dev.health_post_recover_hold_s,
                 "floor_follow_enabled": self.spatial_dev.floor_follow_enabled,
             },
@@ -485,12 +492,14 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         heading_estimator=str(sdev_raw.get("heading_estimator", "gait_cycle")),
         heading_sway_amp_m=float(sdev_raw.get("heading_sway_amp_m", 0.05)),
         heading_default_stride_s=float(sdev_raw.get("heading_default_stride_s", 1.9)),
-        heading_confirm_s=float(sdev_raw.get("heading_confirm_s", 0.35)),
+        heading_confirm_s=float(sdev_raw.get("heading_confirm_s", 0.25)),
         heading_sigma_k=float(sdev_raw.get("heading_sigma_k", 2.5)),
         heading_fine_min_dev_deg=float(sdev_raw.get("heading_fine_min_dev_deg", 25.0)),
         heading_fast_sigma_k=float(sdev_raw.get("heading_fast_sigma_k", 2.5)),
         heading_head_agree_deg=float(sdev_raw.get("heading_head_agree_deg", 25.0)),
         heading_head_assist_dev_deg=float(sdev_raw.get("heading_head_assist_dev_deg", 0.0)),
+        heading_fast_max_sigma_deg=float(sdev_raw.get("heading_fast_max_sigma_deg", 20.0)),
+        heading_min_speed_mps=float(sdev_raw.get("heading_min_speed_mps", 0.10)),
         heading_mode=str(sdev_raw.get("heading_mode", "move_aligned")),
         auto_calibrate_on_lock=bool(sdev_raw.get("auto_calibrate_on_lock", True)),
         down_gaze_enabled=bool(sdev_raw.get("down_gaze_enabled", False)),
@@ -524,7 +533,8 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         motion_filter_rate_mode=str(sdev_raw.get("motion_filter_rate_mode", "legacy_60hz")),
         motion_filter_fs_hz=float(sdev_raw.get("motion_filter_fs_hz", 30.303)),
         tracker_health_enabled=bool(sdev_raw.get("tracker_health_enabled", True)),
-        health_bridge_max_s=float(sdev_raw.get("health_bridge_max_s", 8.0)),
+        health_keep_heading_max_s=float(sdev_raw.get("health_keep_heading_max_s", 2.0)),
+        health_keep_heading_agree_deg=float(sdev_raw.get("health_keep_heading_agree_deg", 30.0)),
         health_post_recover_hold_s=float(sdev_raw.get("health_post_recover_hold_s", 1.5)),
         floor_follow_enabled=bool(sdev_raw.get("floor_follow_enabled", True)),
     )
