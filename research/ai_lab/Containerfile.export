@@ -1,0 +1,19 @@
+FROM localhost/anda-ros-ar:jazzy
+
+RUN pip3 install --no-cache-dir --break-system-packages \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        "torch==2.5.1+cpu" \
+        "torchvision==0.20.1+cpu" \
+        "numpy==1.26.4" \
+        "onnx>=1.16,<1.18" \
+        "onnxscript>=0.1" \
+        "pillow>=10.0" \
+        "pyyaml>=6.0" \
+        "matplotlib>=3.8,<3.10" \
+        "timm>=1.0" \
+    && python3 -c "import numpy, cv2, torch, torchvision, onnx, onnxruntime, onnxruntime.quantization, matplotlib, PIL, timm, yaml, pytest; assert numpy.__version__ == '1.26.4', numpy.__version__; print('EXPORT_IMAGE_OK', torch.__version__, onnx.__version__, onnxruntime.__version__)"
+
+RUN pip3 install --no-cache-dir --break-system-packages \
+        "numpy==1.26.4" \
+        "pyarrow>=16.0,<19.0" \
+    && python3 -c "import numpy, pyarrow.parquet, cv2; assert numpy.__version__ == '1.26.4'; print('PYARROW_OK', pyarrow.__version__)"

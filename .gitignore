@@ -14,3 +14,7 @@ __pycache__/
 /.dataset-lab/
 
 /.optimization-lab/
+/research/ai_lab/data/
+/research/ai_lab/weights/
+/research/ai_lab/onnx/
+/research/ai_lab/cache/
