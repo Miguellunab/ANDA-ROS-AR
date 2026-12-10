@@ -81,6 +81,9 @@ class DirectSpatialRuntime:
         plan_period_s: float = 0.033,
         core_metrics_path: str = "",
         native_metrics_path: str = "",
+        rgb_device: str = "",
+        rgb_fps: int = 15,
+        floor_algorithm: str = "original",
     ) -> None:
         prof = Path(profile_path) if profile_path else DEFAULT_PROFILE
         self.calib = load_calibration_config(prof if prof.is_file() else None)
@@ -105,11 +108,16 @@ class DirectSpatialRuntime:
             self.calib.spatial_dev.motion_filter_fs_hz = round(1.0 / self.plan_period_s, 3)
 
         self.glasses_clean_mode = bool(glasses_clean_mode or self.calib.spatial_dev.glasses_clean_mode)
+        self.floor_algorithm = floor_algorithm
+        self._optimized = floor_algorithm == "optimized"
+        self._pose_timeout_s = 0.20 if self._optimized else 0.45
+        self._pose_packets_dropped = 0
         self.spatial_core = SpatialFloorCore(
             self.calib,
             auto_calibrate_on_lock=bool(auto_calibrate),
             heading_mode=self.calib.spatial_dev.heading_mode,
             show_tile_grid=bool(show_tile_grid),
+            batch_projection=self._optimized,
         )
 
         self._lock = threading.Lock()
@@ -138,6 +146,8 @@ class DirectSpatialRuntime:
 
         self.rgb_tcp_port = int(rgb_tcp_port)
         self.enable_rgb = bool(enable_rgb)
+        self.rgb_device = rgb_device
+        self.rgb_fps = rgb_fps
         self.status_udp_port = int(status_udp_port)
         self._core_metrics_path = str(core_metrics_path or os.environ.get("ANDA_CORE_METRICS_PATH", "")).strip()
         self._native_metrics_path = str(native_metrics_path or os.environ.get("ANDA_NATIVE_METRICS_PATH", "")).strip()
@@ -161,6 +171,7 @@ class DirectSpatialRuntime:
         self._plan_count = 0
         self._udp_rx_count = 0
         self._rgb_rx_count = 0
+        self._pending_rgb: Optional[tuple[np.ndarray, int]] = None
         self._render_count = 0
         self._plan_ms_win: Deque[float] = deque(maxlen=120)
         self._metrics_prev_tp = time.monotonic()
@@ -187,23 +198,7 @@ class DirectSpatialRuntime:
     def get_web_status_snapshot(self) -> Dict[str, Any]:
         with self._lock:
             st = self._last_status
-            min_d = (
-                self.spatial_core.cfg.near_min_dist_m
-                if self.spatial_core.cfg.near_proximity_enabled
-                else self.spatial_core.cfg.start_dist_m
-            )
-            params = {
-                "spacing": f"{self.spatial_core.cfg.step_spacing_m:.2f}",
-                "width": f"{self.spatial_core.cfg.line_length_m:.2f}",
-                "thickness": f"{self.spatial_core.cfg.thickness_cm:.1f}",
-                "max_lines": f"{self.spatial_core.cfg.max_lines}",
-                "min_dist": f"{min_d:.2f}",
-                "gaze_enter": f"{self.spatial_core.cfg.down_gaze_enter_deg:.0f}",
-                "gaze_exit": f"{self.spatial_core.cfg.down_gaze_exit_deg:.0f}",
-                "eye_height": f"{self.spatial_core.eye_height_m:.2f}",
-                "pitch_offset": f"{self.calib.display_optics.pitch_offset_deg:+.1f}",
-                "hfov": f"{self.calib.display_optics.hfov_deg:.1f}",
-            }
+            params = self.spatial_core.live_parameters()
             if st is None:
                 return {"status": {"heading_mode": self.spatial_core.cfg.heading_mode}, "params": params}
             return {
@@ -483,24 +478,33 @@ class DirectSpatialRuntime:
                 self._recorder.write_pose(pkt)
 
         pose = pkt.get("pose")
-        if pose and len(pose) == 7:
-            mono_ns = int(pkt.get("mono_ns", time.monotonic_ns()))
-            gen = int(pkt.get("gen", 1))
-            status = int(pkt.get("status", 1))
-            with self._lock:
+        imu_agg = pkt.get("imu_agg")
+        imu = pkt.get("imu")
+        with self._lock:
+            if pose and len(pose) == 7:
+                mono_ns = int(pkt.get("mono_ns", time.monotonic_ns()))
+                gen = int(pkt.get("gen", 1))
+                status = int(pkt.get("status", 1))
+                if self._optimized:
+                    captured_s = mono_ns * 1e-9
+                    latest = self.spatial_core.pose_buffer.latest
+                    if (not -0.01 <= t_s - captured_s <= self._pose_timeout_s
+                            or (latest is not None and mono_ns <= latest.mono_ns)):
+                        self._pose_packets_dropped += 1
+                        return
+                    if latest is not None and status == 0 and (
+                        latest.status != 0 or captured_s - latest.mono_ns * 1e-9 > self._pose_timeout_s
+                    ):
+                        self.spatial_core.reset_motion_after_pose_gap()
+                    t_s = min(t_s, captured_s)
                 self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, t_s)
 
-        imu_agg = pkt.get("imu_agg")
-        if imu_agg and len(imu_agg) == 6:
-            with self._lock:
+            if imu_agg and len(imu_agg) == 6:
                 self.spatial_core.ingest_imu_agg(
                     imu_agg[:3], float(imu_agg[3]), float(imu_agg[4]), int(imu_agg[5]), t_s
                 )
-        else:
-            imu = pkt.get("imu")
-            if imu and len(imu) == 6:
-                with self._lock:
-                    self.spatial_core.ingest_imu_sample(imu, t_s)
+            elif imu and len(imu) == 6:
+                self.spatial_core.ingest_imu_sample(imu, t_s)
 
     def poll_udp(self) -> None:
         now_s = time.monotonic()
@@ -526,7 +530,7 @@ class DirectSpatialRuntime:
             except Exception:
                 continue
             self._udp_rx_count += 1
-            self.ingest_pose_packet(pkt, now_s)
+            self.ingest_pose_packet(pkt, None if self._optimized else now_s)
 
     def step_once(self, now_s: Optional[float] = None) -> SpatialStatus:
         t_s = time.monotonic() if now_s is None else float(now_s)
@@ -536,7 +540,7 @@ class DirectSpatialRuntime:
 
         t0 = time.perf_counter()
         with self._lock:
-            st = self.spatial_core.step(t_s)
+            st = self.spatial_core.step(t_s, pose_stale_timeout_s=self._pose_timeout_s)
             self._last_status = st
             drained = self.spatial_core.drain_logged_events()
             latest_p = self.spatial_core.pose_buffer.latest
@@ -600,8 +604,15 @@ class DirectSpatialRuntime:
         self._metrics_prev_counts = cur
         self._metrics_prev_tp = now_s
         ms_arr = list(self._plan_ms_win)
+        with self._lock:
+            params = self.spatial_core.live_parameters()
         metrics = {
             "runtime": "direct",
+            "floor_algorithm": self.floor_algorithm,
+            "pose_packets_dropped": self._pose_packets_dropped,
+            "pose_age_ms": round(max(0.0, (now_s - latest.mono_ns * 1e-9) * 1000), 2)
+            if (latest := self.spatial_core.pose_buffer.latest) is not None else None,
+            "params": params,
             "ts_wall": time.time(),
             "plan_hz": round((cur[0] - prev[0]) / dt, 2),
             "udp_rx_hz": round((cur[1] - prev[1]) / dt, 2),
@@ -659,20 +670,7 @@ class DirectSpatialRuntime:
                     if jpeg_bytes is None:
                         break
                     arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-                    bgr = cv2.imdecode(arr, cv2.IMREAD_REDUCED_COLOR_2)
-                    if bgr is None:
-                        continue
-                    pw = int(self.calib.gait.process_width)
-                    ph = int(self.calib.gait.process_height)
-                    proc_bgr = (
-                        cv2.resize(bgr, (pw, ph), interpolation=cv2.INTER_AREA)
-                        if (bgr.shape[1] != pw or bgr.shape[0] != ph)
-                        else bgr
-                    )
-                    with self._lock:
-                        self.spatial_core.ingest_rgb_frame(proc_bgr, int(cap_mono_ns))
-                    self._rgb_rx_count += 1
-                    self._render_evt.set()
+                    self._ingest_rgb_jpeg(arr, cap_mono_ns, sdk_ts_ns, seq, w, h)
             except OSError:
                 if not self._stop_evt.is_set():
                     time.sleep(0.4)
@@ -682,6 +680,76 @@ class DirectSpatialRuntime:
                         sock.close()
                     except OSError:
                         pass
+
+    def _open_rgb_device(self) -> cv2.VideoCapture:
+        capture = cv2.VideoCapture(self.rgb_device, cv2.CAP_V4L2)
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError(f"No se pudo abrir la cámara V4L2 {self.rgb_device}")
+        camera = self.calib.rgb_camera
+        mjpg = cv2.VideoWriter_fourcc(*"MJPG")
+        capture.set(cv2.CAP_PROP_FOURCC, mjpg)
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, camera.image_width)
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, camera.image_height)
+        capture.set(cv2.CAP_PROP_FPS, self.rgb_fps)
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        if (width, height) != (camera.image_width, camera.image_height):
+            capture.release()
+            raise RuntimeError(
+                f"La cámara {self.rgb_device} negoció {width}x{height}; "
+                f"el perfil requiere {camera.image_width}x{camera.image_height}"
+            )
+        if int(capture.get(cv2.CAP_PROP_FOURCC)) != mjpg or not capture.set(cv2.CAP_PROP_CONVERT_RGB, 0):
+            capture.release()
+            raise RuntimeError(f"La cámara {self.rgb_device} no admite captura V4L2 en MJPEG")
+        print(f"RGB V4L2: {self.rgb_device} ({width}x{height} a {fps:g} FPS)", flush=True)
+        return capture
+
+    def _rgb_device_loop(self, capture: cv2.VideoCapture) -> None:
+        camera = self.calib.rgb_camera
+        seq = 0
+        try:
+            while not self._stop_evt.is_set():
+                ok, jpeg = capture.read()
+                if ok:
+                    seq += 1
+                    self._ingest_rgb_jpeg(jpeg, time.monotonic_ns(), 0, seq, camera.image_width, camera.image_height)
+                elif not self._stop_evt.is_set():
+                    print(f"No se pudo leer la cámara V4L2 {self.rgb_device}", flush=True)
+                    break
+        finally:
+            capture.release()
+
+    def _ingest_rgb_jpeg(
+        self, jpeg: np.ndarray, cap_mono_ns: int, sdk_ts_ns: int, seq: int, width: int, height: int
+    ) -> None:
+        if self._optimized:
+            # El plano del suelo no utiliza píxeles RGB. Conserva el MJPEG original de la grabación.
+            with self._recorder_lock:
+                if self._recorder is not None:
+                    self._recorder.write_frame(jpeg.tobytes(), cap_mono_ns, sdk_ts_ns, seq, width, height)
+            with self._lock:
+                self._pending_rgb = (jpeg, cap_mono_ns)
+        else:
+            bgr = cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2)
+            if bgr is None:
+                return
+            with self._recorder_lock:
+                if self._recorder is not None:
+                    self._recorder.write_frame(jpeg.tobytes(), cap_mono_ns, sdk_ts_ns, seq, width, height)
+            bgr = self._resize_rgb(bgr)
+            with self._lock:
+                self.spatial_core.ingest_rgb_frame(bgr, cap_mono_ns)
+        self._rgb_rx_count += 1
+        self._render_evt.set()
+
+    def _resize_rgb(self, bgr: np.ndarray) -> np.ndarray:
+        size = (int(self.calib.gait.process_width), int(self.calib.gait.process_height))
+        if (bgr.shape[1], bgr.shape[0]) != size:
+            return cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
+        return bgr
 
     def _render_loop(self) -> None:
         last_rec_rgb_ns = -1
@@ -695,6 +763,18 @@ class DirectSpatialRuntime:
                 rec_wanted = self._video_dir is not None
             if not (need_web or rec_wanted):
                 continue
+
+            if self._optimized:
+                # Bajo carga, el visor toma el JPEG más reciente y no acumula cuadros por decodificar.
+                with self._lock:
+                    pending, self._pending_rgb = self._pending_rgb, None
+                if pending is not None:
+                    jpeg, cap_mono_ns = pending
+                    bgr = cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2)
+                    if bgr is not None:
+                        bgr = self._resize_rgb(bgr)
+                        with self._lock:
+                            self.spatial_core.ingest_rgb_frame(bgr, cap_mono_ns)
 
             with self._lock:
                 st_src = self._last_status
@@ -742,8 +822,14 @@ class DirectSpatialRuntime:
     def run(self) -> None:
         if self.web_server is not None:
             port = self.web_server.start()
-            print(f"ANDA Direct Web Viewer en http://0.0.0.0:{port}/", flush=True)
-        if self.enable_rgb:
+            print(f"ANDA Direct Web Viewer en http://{self.web_server.host}:{port}/", flush=True)
+        if self.rgb_device:
+            capture = self._open_rgb_device()
+            self._rgb_thread = threading.Thread(
+                target=self._rgb_device_loop, args=(capture,), name="anda-direct-rgb", daemon=True
+            )
+            self._rgb_thread.start()
+        elif self.enable_rgb:
             self._rgb_thread = threading.Thread(target=self._rgb_tcp_loop, name="anda-direct-rgb", daemon=True)
             self._rgb_thread.start()
         if self.web_server is not None or self._video_dir is not None:
@@ -810,12 +896,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--ctrl-udp-port", type=int, default=50054)
     parser.add_argument("--status-udp-port", type=int, default=50055)
     parser.add_argument("--enable-rgb", action="store_true")
+    parser.add_argument("--rgb-device", default="", help="Dispositivo de cámara RGB V4L2")
+    parser.add_argument("--floor-algorithm", choices=("original", "optimized"), default="original")
+    parser.add_argument("--rgb-fps", type=int, default=15, help="Frecuencia solicitada a V4L2")
     parser.add_argument("--web-port", type=int, default=0)
     parser.add_argument("--web-host", default="0.0.0.0")
     parser.add_argument("--record-dir", default="")
     parser.add_argument("--core-metrics", default=os.environ.get("ANDA_CORE_METRICS_PATH", ""))
     parser.add_argument("--native-metrics", default=os.environ.get("ANDA_NATIVE_METRICS_PATH", ""))
     args = parser.parse_args(argv)
+    if args.rgb_device and args.rgb_fps <= 0:
+        parser.error("--rgb-fps debe ser positivo")
+
+    cv2.setNumThreads(1)
 
     rt = DirectSpatialRuntime(
         profile_path=args.profile,
@@ -838,6 +931,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         record_dir=args.record_dir,
         core_metrics_path=args.core_metrics,
         native_metrics_path=args.native_metrics,
+        rgb_device=args.rgb_device,
+        rgb_fps=args.rgb_fps,
+        floor_algorithm=args.floor_algorithm,
     )
 
     def _sig(_signum: int, _frame: Any) -> None:

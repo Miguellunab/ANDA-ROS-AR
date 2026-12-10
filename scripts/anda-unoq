@@ -58,6 +58,7 @@ Comandos:
   record [opts]    Ejecuta grabando sesion completa en ANDA_RECORDINGS_DIR
   set <accion>     Cambia modo o parametro en vivo via UDP (:50054)
   perf [opts]      Mide rendimiento real (CPU, RAM, GPU, temp, FPS, plan_hz, latencia)
+  desktop-paths    Rutas locales para la aplicacion de escritorio (separadas por NUL)
   verify [opts]    Verifica algoritmo causal (P01 --compare-baseline o --synthetic)
   test             Ejecuta suite pytest de anda_ar_v03
   update           git pull --ff-only origin research/uno-q-portability + build
@@ -69,6 +70,7 @@ Opciones de run / record:
   --dev                     Perfil desarrollo: activa visor web (:8080) y camara RGB
   --ros2                    Usa nodo ROS 2 (por defecto si ROS_SETUP esta configurado)
   --direct                  Usa runtime espacial directo sin ROS 2
+  --floor-algorithm MODO    original u optimized (directo; original por defecto)
   --hybrid                  Modo de rumbo Hibrido progresivo
   --stable                  Modo de rumbo Estable progresivo
   --locked                  Modo de rumbo Bloqueado
@@ -91,7 +93,10 @@ Opciones de run / record:
   --volume N                Volumen gafas (-1 = no tocar, conserva audio V0.3.4)
   --rgb-cam / --no-rgb-cam  Fuerza activar/desactivar camara RGB frontal
   --rgb-fps N               FPS stream RGB hacia visor (15 por defecto en --dev)
+  --rgb-device PATH        Captura RGB por V4L2 en modo directo
   --web-port N              Puerto del visor web (8080 por defecto en --dev)
+  --web-host HOST           Interfaz del visor web (0.0.0.0 por defecto)
+  --no-replace              No detener una sesion previa del lanzador
   --local-viewer            En modo --ros2 --dev abre tambien dev_viewer_node OpenCV
   --duration S              Duracion maxima en segundos (util para benchmarks)
 
@@ -219,9 +224,13 @@ cmd_run_or_record() {
   local display_mode="keep"
   local video_driver="auto"
   local display_index="-1"
+  local floor_algorithm="original"
   local rgb_cam="auto"
   local rgb_fps="15"
+  local rgb_device=""
   local web_port="0"
+  local web_host="0.0.0.0"
+  local replace=1
   local local_viewer=0
   local ar_extra=()
 
@@ -235,6 +244,7 @@ cmd_run_or_record() {
       --dev) profile="dev"; shift ;;
       --ros2) runtime_mode="ros2"; shift ;;
       --direct) runtime_mode="direct"; shift ;;
+      --floor-algorithm) floor_algorithm="${2:?falta algoritmo}"; shift 2 ;;
       --hybrid) heading_mode="hybrid_preview"; shift ;;
       --stable) heading_mode="move_aligned"; shift ;;
       --locked|--lock-heading) heading_mode="locked"; shift ;;
@@ -255,7 +265,10 @@ cmd_run_or_record() {
       --rgb-cam) rgb_cam="1"; shift ;;
       --no-rgb-cam) rgb_cam="0"; shift ;;
       --rgb-fps) rgb_fps="${2:?falta fps}"; shift 2 ;;
+      --rgb-device) rgb_device="${2:?falta dispositivo V4L2}"; rgb_cam="1"; shift 2 ;;
       --web-port) web_port="${2:?falta puerto}"; shift 2 ;;
+      --web-host) web_host="${2:?falta interfaz}"; shift 2 ;;
+      --no-replace) replace=0; shift ;;
       --local-viewer) local_viewer=1; shift ;;
       --record)
         if [[ -n "${2:-}" && "${2:0:1}" != "-" ]]; then
@@ -293,12 +306,37 @@ cmd_run_or_record() {
     fi
   fi
 
+  case "$floor_algorithm" in
+    original) ;;
+    optimized)
+      if [[ "$runtime_mode" != "direct" ]]; then
+        echo "ERROR: optimized requiere --direct." >&2
+        return 2
+      fi ;;
+    *) echo "ERROR: --floor-algorithm debe ser original u optimized." >&2; return 2 ;;
+  esac
+
+  if [[ "$rgb_cam" == "1" && -n "$rgb_device" && "$runtime_mode" != "direct" ]]; then
+    echo "ERROR: --rgb-device requiere el modo --direct." >&2
+    return 2
+  fi
+
   if [[ ! -x "$NATIVE_DIR/anda_ar_linux" ]]; then
     echo "Binario nativo no compilado; ejecutando build..."
     cmd_build
   fi
 
-  stop_recorded_pids
+  if [[ "$replace" -eq 1 ]]; then
+    stop_recorded_pids
+  elif [[ -f "$PID_FILE" ]]; then
+    local previous_pid
+    while IFS= read -r previous_pid; do
+      if [[ "$previous_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$previous_pid" 2>/dev/null; then
+        echo "ERROR: ya hay una sesion de ANDA en ejecucion." >&2
+        return 1
+      fi
+    done < "$PID_FILE"
+  fi
   rm -f "$NATIVE_METRICS" "$CORE_METRICS"
 
   local core_log="$LOG_DIR/core_${runtime_mode}.log"
@@ -336,14 +374,20 @@ cmd_run_or_record() {
     local enable_rgb_str="false"
     [[ "$rgb_cam" == "1" ]] && enable_rgb_str="true"
 
-    local launch_args="calibration_file:='${CALIB_YAML}' eye_height_m:=${eye_height} enable_rgb:=${enable_rgb_str} enable_perception:=false enable_viewer:=${enable_viewer_str} engine_mode:='spatial_dev' auto_calibrate:=true show_tile_grid:=${show_grid} step_spacing_m:=${step_spacing} glasses_clean_mode:=true preview_ui:=true ui_mode:='v033' viewer_window_name:='ANDA V0.3.3 UNO Q'"
-    [[ -n "$heading_mode" ]] && launch_args="${launch_args} heading_mode:='${heading_mode}'"
-    [[ -n "$down_gaze_arg" ]] && launch_args="${launch_args} down_gaze_enabled:='${down_gaze_arg}'"
-    [[ -n "$near_prox_arg" ]] && launch_args="${launch_args} near_proximity_enabled:='${near_prox_arg}'"
-    [[ -n "$motion_mode_arg" ]] && launch_args="${launch_args} motion_filter_rate_mode:='${motion_mode_arg}'"
+    local launch_args=(
+      "calibration_file:=${CALIB_YAML}" "eye_height_m:=${eye_height}"
+      "enable_rgb:=${enable_rgb_str}" "enable_perception:=false" "enable_viewer:=${enable_viewer_str}"
+      "engine_mode:=spatial_dev" "auto_calibrate:=true" "show_tile_grid:=${show_grid}"
+      "step_spacing_m:=${step_spacing}" "glasses_clean_mode:=true" "preview_ui:=true"
+      "ui_mode:=v033" "viewer_window_name:=ANDA V0.3.3 UNO Q"
+    )
+    [[ -n "$heading_mode" ]] && launch_args+=("heading_mode:=${heading_mode}")
+    [[ -n "$down_gaze_arg" ]] && launch_args+=("down_gaze_enabled:=${down_gaze_arg}")
+    [[ -n "$near_prox_arg" ]] && launch_args+=("near_proximity_enabled:=${near_prox_arg}")
+    [[ -n "$motion_mode_arg" ]] && launch_args+=("motion_filter_rate_mode:=${motion_mode_arg}")
     if [[ -n "$record_dir" ]]; then
       mkdir -p "$record_dir"
-      launch_args="${launch_args} record_dir:='${record_dir}'"
+      launch_args+=("record_dir:=${record_dir}")
     fi
 
     echo "Iniciando ANDA V0.3.3 [runtime=ros2, perfil=${profile}]..."
@@ -355,7 +399,7 @@ cmd_run_or_record() {
       source "$WS_DIR/install/setup.bash"
       set -u
       export PYTHONPATH="$PYPATH:${PYTHONPATH:-}"
-      exec ros2 launch anda_ar_v03 anda_v030.launch.py ${launch_args}
+      exec ros2 launch anda_ar_v03 anda_v030.launch.py "${launch_args[@]}"
     ) >"$core_log" 2>&1 &
     CORE_BG_PID=$!
     write_pid_file "$CORE_BG_PID"
@@ -381,27 +425,29 @@ cmd_run_or_record() {
         [[ -f "$WS_DIR/install/setup.bash" ]] && source "$WS_DIR/install/setup.bash"
         set -u
         export PYTHONPATH="$PYPATH:${PYTHONPATH:-}"
-        exec "$PYTHON_BIN" -m anda_ar_v03.web_viewer --port "$web_port" \
+        exec "$PYTHON_BIN" -m anda_ar_v03.web_viewer --host "$web_host" --port "$web_port" \
           --native-metrics "$NATIVE_METRICS" --core-metrics "$CORE_METRICS"
       ) >"$web_log" 2>&1 &
       WEB_BG_PID=$!
-      echo "Visor Web Dev: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1'):${web_port}/"
     fi
   else
-    local direct_args=(--profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
+    local direct_args=(--floor-algorithm "$floor_algorithm" --profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
     [[ -n "$heading_mode" ]] && direct_args+=(--heading-mode "$heading_mode")
     [[ -n "$down_gaze_arg" ]] && direct_args+=(--down-gaze "$down_gaze_arg")
     [[ -n "$near_prox_arg" ]] && direct_args+=(--near-proximity "$near_prox_arg")
     [[ -n "$motion_mode_arg" ]] && direct_args+=(--motion-filter-rate-mode "$motion_mode_arg")
     [[ "$show_grid" == "true" ]] && direct_args+=(--grid)
-    [[ "$rgb_cam" == "1" ]] && direct_args+=(--enable-rgb)
-    [[ "$web_port" -gt 0 ]] && direct_args+=(--web-port "$web_port")
+    if [[ "$rgb_cam" == "1" ]]; then
+      direct_args+=(--enable-rgb)
+      [[ -n "$rgb_device" ]] && direct_args+=(--rgb-device "$rgb_device" --rgb-fps "$rgb_fps")
+    fi
+    [[ "$web_port" -gt 0 ]] && direct_args+=(--web-host "$web_host" --web-port "$web_port")
     if [[ -n "$record_dir" ]]; then
       mkdir -p "$record_dir"
       direct_args+=(--record-dir "$record_dir")
     fi
 
-    echo "Iniciando ANDA V0.3.3 [runtime=direct, perfil=${profile}]..."
+    echo "Iniciando ANDA V0.3.3 [runtime=direct, perfil=${profile}, algoritmo=${floor_algorithm}]..."
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "$PYTHON_BIN" -m anda_ar_v03.direct_runtime "${direct_args[@]}" >"$core_log" 2>&1 &
     CORE_BG_PID=$!
     write_pid_file "$CORE_BG_PID"
@@ -417,9 +463,13 @@ cmd_run_or_record() {
       fi
       sleep 0.2
     done
-    if [[ "$web_port" -gt 0 ]]; then
-      echo "Visor Web Dev: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1'):${web_port}/"
+  fi
+  if [[ "$web_port" -gt 0 ]]; then
+    local viewer_host="$web_host"
+    if [[ "$viewer_host" == "0.0.0.0" ]]; then
+      viewer_host="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
     fi
+    echo "Visor Web Dev: http://${viewer_host:-127.0.0.1}:${web_port}/"
   fi
 
   local calib_flags=()
@@ -435,7 +485,7 @@ cmd_run_or_record() {
     --display-index "$display_index"
     --stats-file "$NATIVE_METRICS"
   )
-  [[ "$rgb_cam" == "1" ]] && native_args+=(--rgb-cam --rgb-fps "$rgb_fps")
+  [[ "$rgb_cam" == "1" && -z "$rgb_device" ]] && native_args+=(--rgb-cam --rgb-fps "$rgb_fps")
 
   echo "Lanzando anda_ar_linux (GLES2/EGL, driver=${video_driver}, display_mode=${display_mode})..."
   "$NATIVE_DIR/anda_ar_linux" \
@@ -517,6 +567,9 @@ case "$SUBCMD" in
     shift
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.perf_monitor \
       --pid-file "$PID_FILE" --native-metrics "$NATIVE_METRICS" --core-metrics "$CORE_METRICS" "$@"
+    ;;
+  desktop-paths)
+    printf '%s\0' "$RUNTIME_DIR" "$ANDA_RECORDINGS_DIR" "$CALIB_YAML" "$ROS_SETUP" "$WS_DIR"
     ;;
   verify)
     shift

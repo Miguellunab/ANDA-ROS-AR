@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import math
 from typing import Deque, Optional, Sequence, Tuple
 
-from anda_ar_v03.calibration import DisplayOpticsCalibration
+from anda_ar_v03.calibration import AndaCalibrationConfig, DisplayOpticsCalibration
 import cv2
 import numpy as np
 
@@ -239,6 +239,40 @@ def quad_visible_in_rgb(
         and float(np.min(uv[:, 0])) <= float(width)
         and float(np.max(uv[:, 1])) >= 0.0
         and float(np.min(uv[:, 1])) <= float(height)
+    )
+
+
+def batch_floor_visibility(
+    corners: np.ndarray,
+    pos: np.ndarray,
+    quat: np.ndarray,
+    calibration: AndaCalibrationConfig,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Evalúa los frustums con una transformación por cámara y lote de cuadriláteros."""
+    display = calibration.display_optics
+    display_uv, display_front = project_world_points_to_display(corners, pos, quat, display)
+    display_front = display_front.reshape(-1, 4)
+    glasses = _visible_quad_bounds(display_uv, display_front, 1920, 1200)
+    # Un quad que cruza el plano cercano aún puede ser visible tras recortarlo.
+    for i in np.flatnonzero(display_front.any(axis=1) & ~display_front.all(axis=1)):
+        glasses[i] = quad_visible_in_display(corners[i], pos, quat, display)
+
+    K, D = calibration.rgb_camera.intrinsics_for_size(640, 360)
+    extrinsic = calibration.rgb_extrinsic
+    rgb_uv, rgb_front = project_world_points_to_rgb(
+        corners, pos, quat, extrinsic.translation_m, extrinsic.rotation_matrix(), K, D
+    )
+    rgb = _visible_quad_bounds(rgb_uv, rgb_front.reshape(-1, 4), 640, 360)
+    return glasses, rgb
+
+
+def _visible_quad_bounds(uv: np.ndarray, front: np.ndarray, width: int, height: int) -> np.ndarray:
+    quads = uv.reshape(-1, 4, 2)
+    return (
+        front.all(axis=1)
+        & np.isfinite(quads).all(axis=(1, 2))
+        & (quads.max(axis=1) >= 0).all(axis=1)
+        & (quads.min(axis=1) <= (width, height)).all(axis=1)
     )
 
 

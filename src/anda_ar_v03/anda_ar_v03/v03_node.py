@@ -1205,8 +1205,11 @@ class AndaV03Node(Node):
         ms_arr = list(self._plan_ms_win)
         plan_ms_med = float(np.median(ms_arr)) if ms_arr else 0.0
         plan_ms_p95 = float(np.percentile(ms_arr, 95)) if ms_arr else 0.0
+        with self._lock:
+            params = self.spatial_core.live_parameters() if self.spatial_core else {}
         metrics = {
             "runtime": "ros2",
+            "params": params,
             "ts_wall": time.time(),
             "plan_hz": round((cur[0] - prev[0]) / dt, 2),
             "udp_rx_hz": round((cur[1] - prev[1]) / dt, 2),
