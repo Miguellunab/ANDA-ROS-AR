@@ -1,0 +1,31 @@
+# Changelog
+
+Formato basado en *Keep a Changelog*; versionado `vX.Y.Z[-preview|-rc.N]`. Historia completa en [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md).
+
+## [Sin publicar]
+
+## [0.3.6-rc.1] · 2026-12-10 · primera candidata estable
+Base: `v0.3.6-preview` (`75eae68`). Prueba física satisfactoria reportada por el equipo: referencias notablemente más estables y sin pérdida de seguimiento provocable.
+### Añadido
+* Monitor de salud del tracker, recuperación sin recalibrar con puente giroscópico, alturas física/render separadas (`--estatura`), toggle `[J]`/`--salud`.
+* Rumbo robusto v2 (estimador por zancada con σ, guardas, confirmación 0.25 s).
+### Organización
+* Repositorio reorganizado en 6 ramas por área, tags de versión y `archive/*`; documentación de metodología. Sin cambios de código respecto a `v0.3.6-preview`.
+Ver [nota de release](docs/releases/v0.3.6-rc.1.md).
+
+## [0.3.5-preview] · 2026-12-10
+Base común: Carina VIO L1/L2 + metrónomo adaptativo (v0.3.4) + rumbo robusto.
+## [0.3.4-preview] · 2026-12-10
+Recuperación nativa de Carina, Divergence Guard, metrónomo CoreAudio adaptativo, grabación y telemetría.
+## [0.3.3-preview] · 2026-12-09
+Visor desacoplado y MP4 en vivo con VideoToolbox.
+## [0.3.2-preview] · 2026-12-09
+Vídeos híbridos sincronizados; renovación progresiva de líneas y regla de proximidad.
+## [0.3.1] · 2026-12-08
+Núcleo espacial 6DoF sin IA, líneas con identidad, Dev Viewer, benchmark VITURE.
+## [0.3.0] · 2026-12-08
+App nativa macOS y Dev Viewer sobre Carina.
+## [0.2.7] … [0.2.1] · 2026-12-01 … 2026-12-08
+Serie v0.2.x (anclaje natural sin marcadores, multimodelo, marcha cercana, espacios abiertos, visor VITURE). Detalle en la tabla de historia.
+## [0.2] / [0.1] · 2026-12-01
+Anclaje sin ArUco / pipeline ArUco completo.
