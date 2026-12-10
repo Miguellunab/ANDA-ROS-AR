@@ -178,6 +178,13 @@ class AudioCueingConfig:
     click_duration_ms: float = 35.0
     device_policy: str = "auto"
     prefer_device_keywords: Tuple[str, ...] = ("viture", "luma")
+    cue_mode: str = "fixed"
+    nudge_pct: float = 5.0
+    max_gain_pct: float = 10.0
+    min_bpm: float = 40.0
+    max_bpm: float = 140.0
+    max_step_bpm: float = 0.8
+    adjust_interval_s: float = 2.5
 
 
 @dataclass
@@ -309,6 +316,13 @@ class AndaCalibrationConfig:
                 "click_duration_ms": float(self.audio_cueing.click_duration_ms),
                 "device_policy": str(self.audio_cueing.device_policy),
                 "prefer_device_keywords": [str(k) for k in self.audio_cueing.prefer_device_keywords],
+                "cue_mode": str(self.audio_cueing.cue_mode),
+                "nudge_pct": float(self.audio_cueing.nudge_pct),
+                "max_gain_pct": float(self.audio_cueing.max_gain_pct),
+                "min_bpm": float(self.audio_cueing.min_bpm),
+                "max_bpm": float(self.audio_cueing.max_bpm),
+                "max_step_bpm": float(self.audio_cueing.max_step_bpm),
+                "adjust_interval_s": float(self.audio_cueing.adjust_interval_s),
             },
         }
 
@@ -447,6 +461,14 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         def_idx = min(1, max(0, len(bpm_presets) - 1))
     kw_raw = ac_raw.get("prefer_device_keywords") or ["viture", "luma"]
     prefer_kw = tuple(str(k).strip().lower() for k in kw_raw if str(k).strip()) or ("viture", "luma")
+    raw_cue_mode = str(ac_raw.get("cue_mode", "fixed")).strip().lower()
+    cue_mode = raw_cue_mode if raw_cue_mode in ("fixed", "auto_fixed", "adaptive") else "fixed"
+    max_gain_pct = float(np.clip(float(ac_raw.get("max_gain_pct", 10.0)), 0.0, 10.0))
+    nudge_pct = float(np.clip(float(ac_raw.get("nudge_pct", 5.0)), 0.0, max_gain_pct))
+    min_bpm = float(np.clip(float(ac_raw.get("min_bpm", 40.0)), 30.0, 200.0))
+    max_bpm = float(np.clip(float(ac_raw.get("max_bpm", 140.0)), min_bpm + 5.0, 240.0))
+    max_step_bpm = float(np.clip(float(ac_raw.get("max_step_bpm", 0.8)), 0.1, 5.0))
+    adjust_interval_s = float(np.clip(float(ac_raw.get("adjust_interval_s", 2.5)), 0.5, 30.0))
     audio_cue = AudioCueingConfig(
         enabled_on_start=bool(ac_raw.get("enabled_on_start", False)),
         visual_enabled_on_start=bool(ac_raw.get("visual_enabled_on_start", True)),
@@ -459,6 +481,13 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         click_duration_ms=float(ac_raw.get("click_duration_ms", 35.0)),
         device_policy=str(ac_raw.get("device_policy", "auto")),
         prefer_device_keywords=prefer_kw,
+        cue_mode=cue_mode,
+        nudge_pct=nudge_pct,
+        max_gain_pct=max_gain_pct,
+        min_bpm=min_bpm,
+        max_bpm=max_bpm,
+        max_step_bpm=max_step_bpm,
+        adjust_interval_s=adjust_interval_s,
     )
 
     return AndaCalibrationConfig(
