@@ -8,7 +8,7 @@ import pytest
 
 from anda_ar_v02.adaptive_planner import AnchoredLine
 from anda_ar_v02.fast_projection import (
-    GROUND_FRAME, FloorMaskWarp, ProjectionScene, TravelHeading, ground_homography,
+    GROUND_FRAME, FloorMaskWarp, ProjectionScene, ground_homography,
     prepare_projection, visual_pose,
 )
 from anda_ar_v02.ground_geometry import build_initial_homography
@@ -127,13 +127,6 @@ def test_head_motion_reprojects_same_world_lines_between_masks():
     assert np.all(np.diff(centers) < 0.)
     assert abs(centers[-1] - centers[0]) > 60.
     np.testing.assert_array_equal(line.corners_xy(), world_before)
-    heading = TravelHeading()
-    for ms in range(0, 801, 40):
-        np.testing.assert_array_equal(heading.update(START + ms * MS, np.zeros(2))[0], [0., 1.])
-    for ms in range(840, 1601, 40):
-        move_direction, _ = heading.update(START + ms * MS, np.array([(ms - 840) / 1000, 0.]))
-    np.testing.assert_array_equal(move_direction, [1., 0.])
-
     assert prepare_projection(provider, scene, START + 101 * MS, CAM, warp).reason == "anchor_expired"
     assert prepare_projection(provider, scene, START + 351 * MS, CAM, warp).reason == "floor_expired"
     blocked = ProjectionScene(GROUND_FRAME, CAM, (line,), START, floor * 0, inverse)

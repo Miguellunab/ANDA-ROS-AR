@@ -1,5 +1,9 @@
 /models export-ignore
 /models/** export-ignore
+# Conserva el manifiesto para poder descargar los modelos tras descomprimir.
+/models/** export-ignore
+/models/README.md -export-ignore
+/models/manifest.json -export-ignore
 /datasets export-ignore
 /datasets/** export-ignore
 /build export-ignore
@@ -11,6 +15,9 @@
 /.optimization-lab export-ignore
 /.multi-model-lab export-ignore
 /.v023-lab export-ignore
+/.v024-lab export-ignore
+/recordings export-ignore
+/private export-ignore
 /calibration/local export-ignore
 *.onnx export-ignore
 *.onnx.data export-ignore
@@ -36,3 +43,7 @@ credentials.json export-ignore
 secrets.json export-ignore
 id_rsa export-ignore
 id_ed25519 export-ignore
+*.npz export-ignore
+*.sqlite3 export-ignore
+*.pfx export-ignore
+.netrc export-ignore

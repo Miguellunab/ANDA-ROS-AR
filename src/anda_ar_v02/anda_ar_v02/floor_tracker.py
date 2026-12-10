@@ -29,6 +29,7 @@ from anda_ar_v02.ground_geometry import (
     project_ground_points_to_px,
     project_homography_to_se3,
     refine_planar_pose_se3,
+    regularize_homography_height,
     sample_mask_via_homography,
     undistort_points_norm,
 )
@@ -484,12 +485,28 @@ class FloorTracker:
                         H_norm = H_cand
                         reproj_err_px = err_c
 
+        H_reg = regularize_homography_height(
+            H_norm,
+            self.calibration.camera_height_m,
+            ref_ground_xy=ground_xy[inliers],
+        )
+        if H_reg is not None:
+            uv_reg, ok_reg = project_ground_points_to_px(ground_xy[inliers], H_reg, K, D)
+            if np.all(ok_reg):
+                err_reg = float(np.mean(np.linalg.norm(uv_reg - curr_px[inliers], axis=1)))
+                if err_reg <= max(6.0, reproj_err_px + 1.4):
+                    H_norm = H_reg
+                    reproj_err_px = err_reg
+
         H_inv = invert_homography(H_norm)
         if H_inv is None:
             return False, "homografia_singular", None, None, inliers, reproj_err_px
 
         _, cam_h, _, _ = estimate_camera_ground_pose(H_norm, H_inv)
-        if not (0.22 <= cam_h <= 3.8):
+        h_ref = max(0.25, float(self.calibration.camera_height_m))
+        h_lo = max(0.35, 0.55 * h_ref)
+        h_hi = min(3.2, 1.65 * h_ref)
+        if not (h_lo <= cam_h <= h_hi):
             return False, "altura_fuera_rango", None, None, inliers, reproj_err_px
 
         return True, "ok", H_norm, H_inv, inliers, reproj_err_px

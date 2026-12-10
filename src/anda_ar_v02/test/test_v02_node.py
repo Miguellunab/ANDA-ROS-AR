@@ -127,7 +127,20 @@ def test_colored_segmentation_is_subscribed_only_for_debug_view(node, monkeypatc
     assert node._latest_seg_msg is None
 
 
-def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss():
+def test_fast_pose_is_disabled_by_default(node):
+    assert node._fast is None
+    assert all(sub.topic_name != "/anda/replay/imu" for sub in node.subscriptions)
+    assert all(pub.topic_name != "/anda/fast/image_augmented" for pub in node.publishers)
+
+
+@pytest.mark.parametrize("condition,expected", [
+    ("ready", "predicted"),
+    ("mask_pending", "waiting_exact_mask_pose"),
+    ("approximate_pose", "waiting_exact_mask_pose"),
+    ("old_mask", "floor_expired"),
+    ("missing_gyro", "gyro_gap"),
+])
+def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss(monkeypatch, condition, expected):
     ns = 1_000_000_000
     initial = 5 * ns
     camera_frame = "camera_optical_frame"
@@ -156,7 +169,7 @@ def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss():
             frame = node.bridge.cv2_to_imgmsg(np.zeros((240, 320, 3), dtype=np.uint8), "bgr8")
             frame.header.frame_id = camera_frame
             frame.header.stamp.sec = initial // ns
-            for ms in (0, 10, 20, 30):
+            for ms in (() if condition == "missing_gyro" else (0, 10, 20, 30)):
                 imu = Imu()
                 imu.header.frame_id = camera_frame
                 imu.header.stamp.sec = initial // ns
@@ -169,14 +182,18 @@ def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss():
             node._publish_output = Mock()
 
             now = time.monotonic()
+            monkeypatch.setattr(v02_node, "time", SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter))
             node._latest_raw_mask = raw
-            node._latest_raw_mask_stamp_ns = initial
+            node._latest_raw_mask_stamp_ns = initial + (1_000_000 if condition == "mask_pending" else 0)
             node._latest_raw_mask_rx_mono = now
+            received_at = now - 0.4 if condition == "old_mask" else now
             node._synced_bundle = _SyncedPerceptionBundle(
-                raw, floor, None, H_g2n, H_n2g, camera_xy, 90., initial, now,
+                raw, floor, None, H_g2n, H_n2g, camera_xy, 90., initial, received_at,
             )
-            node.homography_history.add(initial, now, H_g2n, H_n2g)
-            node._fast.accept_visual(frame, snap, [line], initial, now)
+            pose_stamp = initial + (1_000_000 if condition == "approximate_pose" else 0)
+            node.homography_history.add(pose_stamp, now, H_g2n, H_n2g)
+            node._fast.accept_visual(snap, [line], initial, now)
+            line.opacity = 0.0
 
             def report_loss(*args, **kwargs):
                 assert node._fast.image_pub.publish.call_count > node._publish_output.call_count
@@ -192,8 +209,8 @@ def test_fast_ros_projection_precedes_tracker_and_blanks_after_loss():
             before, after = [
                 json.loads(call.args[0].data) for call in node._fast.metrics_pub.publish.call_args_list
             ]
-            assert before["pose_status"] == "predicted"
-            assert before["visible_lines"] == 1
+            assert before["pose_status"] == expected
+            assert before["visible_lines"] == int(condition == "ready")
             assert after["visible_lines"] == 0
             node.planner.update.assert_not_called()
         finally:

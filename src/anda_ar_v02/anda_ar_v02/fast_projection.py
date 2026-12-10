@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
-import math
 
 import cv2
 import numpy as np
@@ -19,7 +17,7 @@ _ERODE = np.ones((5, 5), dtype=np.uint8)
 
 
 def visual_pose(stamp_ns, camera_frame, H_g2n, camera_xy, forward_xy):
-    if stamp_ns <= 0 or not camera_frame:
+    if stamp_ns <= 0 or not camera_frame or camera_xy is None or forward_xy is None:
         return None
     witness = (camera_xy + 2.0 * forward_xy).reshape(1, 2)
     geometry = project_homography_to_se3(H_g2n, witness)
@@ -37,30 +35,6 @@ def visual_pose(stamp_ns, camera_frame, H_g2n, camera_xy, forward_xy):
 def ground_homography(pose: PoseSample) -> np.ndarray:
     R_cg = rotation_matrix(pose.orientation_xyzw).T
     return np.column_stack((R_cg[:, :2], -R_cg @ pose.position_m))
-
-
-class TravelHeading:
-    """Dirección inicial +Y del mundo; después usa solo desplazamiento visual observado."""
-
-    def __init__(self):
-        self.direction = np.array([0., 1.])
-        self._positions = deque(maxlen=90)
-
-    def clear_history(self):
-        self._positions.clear()
-
-    def update(self, stamp_ns, position_xy):
-        if self._positions and not 0 < stamp_ns - self._positions[-1][0] <= 200_000_000:
-            self.clear_history()
-        self._positions.append((stamp_ns, position_xy.copy()))
-        while stamp_ns - self._positions[0][0] > 800_000_000:
-            self._positions.popleft()
-        start_ns, start_xy = self._positions[0]
-        displacement = position_xy - start_xy
-        distance = float(np.linalg.norm(displacement))
-        if stamp_ns - start_ns >= 250_000_000 and distance >= 0.30:
-            self.direction = displacement / distance
-        return self.direction, math.degrees(math.atan2(self.direction[1], self.direction[0]))
 
 
 @dataclass(frozen=True)

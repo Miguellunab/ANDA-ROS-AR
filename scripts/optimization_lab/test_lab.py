@@ -8,6 +8,7 @@ from replay_lab.reference import Plane
 from optimization_lab.annotations import add_event, raster_mask, validate_masks
 from optimization_lab.config import check_groups, resolve
 from optimization_lab.evidence import overlay_counts, semantic_counts
+from optimization_lab.media import compute_frame_schedule, format_panel_status
 from optimization_lab.report import report
 from optimization_lab.tracker_node import GroundPose
 
@@ -99,3 +100,22 @@ def test_negative_evidence_alerts_for_baseline_alone(tmp_path):
     result = json.loads((tmp_path / "summary.json").read_text())
     assert result["absolute_negative_alerts"][0]["negative_line_frames"] == 2
     assert "2/10" in (tmp_path / "report.md").read_text()
+
+
+def test_real_speed_schedule_and_status_formatting():
+    # Timestamps irregulares: 0.0s, 0.1s, 0.4s -> dt mediano = 0.2s -> duración total = 0.6s
+    stamps = [1_000_000_000, 1_100_000_000, 1_400_000_000]
+    sched_1x = compute_frame_schedule(stamps, out_fps=30.0, speed=1.0)
+    assert len(sched_1x) == 18  # 0.6s * 30fps
+    assert sched_1x[0] == 0
+    assert sched_1x[3] == 1  # t=0.10s
+    assert sched_1x[12] == 2  # t=0.40s
+    sched_half = compute_frame_schedule(stamps, out_fps=30.0, speed=0.5)
+    assert len(sched_half) == 36  # 1.2s * 30fps
+
+    txt_miss, _ = format_panel_status(False, {"status": "lost", "visible": 0})
+    assert "SIN SALIDA" in txt_miss
+    txt_hid, _ = format_panel_status(True, {"status": "no_safe_floor", "reason": "sin_corredor_libre", "visible": 0})
+    assert "OCULTO" in txt_hid and "sin_corredor_libre" in txt_hid
+    txt_act, _ = format_panel_status(True, {"status": "active", "reason": "ok", "visible": 4})
+    assert "ACTIVO (4 lin)" == txt_act
