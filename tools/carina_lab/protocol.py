@@ -41,6 +41,17 @@ SCRIPTS = {
         ("marcha2", 20, "Camina otra vez por el pasillo y gira normal."),
         ("quieto2", 20, "Para. Quedate completamente quieto mirando al suelo."),
     ],
+    "perdida_quieto": [
+        ("de_pie", 8, "Con las gafas puestas, quieto de pie mirando al suelo."),
+        ("marcha", 10, "Camina por el pasillo."),
+        ("tapar", 4, "Sin parar de caminar, tapa las dos camaras con la mano."),
+        ("destapar", 8, "Destapa y sigue caminando."),
+        ("quieto", 15, "Para. Quedate completamente quieto mirando al suelo."),
+        ("marcha2", 10, "Camina otra vez."),
+        ("tapar2", 4, "Sin parar, tapa las camaras con la mano."),
+        ("destapar2", 6, "Destapa y sigue caminando."),
+        ("quieto2", 15, "Para. Quedate completamente quieto mirando al suelo."),
+    ],
     "quieto": [
         ("soporte", 60, "Gafas quietas sobre el soporte, apuntando a una zona con textura. No las toques."),
     ],

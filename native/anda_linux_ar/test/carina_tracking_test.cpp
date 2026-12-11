@@ -58,4 +58,17 @@ int main() {
     assert(guard.update(0.016, pose, 0.0, 0.0).reason);
     guard.clear();
     assert(!guard.update(0.020, pose, 0.0, 0.0).reason);
+
+    // Quietud: reposo -> cuenta; pasos (|a| oscilando) o giro -> 0
+    Stillness still;
+    double q = 0.0;
+    for (int k = 0; k <= 30; ++k) q = still.update(k / 60.0, 9.81 + 0.02 * ((k % 2) ? 1 : -1), 0.05);
+    assert(q == 0.0);  // ventana aun no llena (0.5 s)
+    for (int k = 31; k <= 180; ++k) q = still.update(k / 60.0, 9.81, 0.05);
+    assert(q > 1.0);
+    for (int k = 181; k <= 240; ++k) q = still.update(k / 60.0, 9.81 + ((k / 8) % 2 ? 1.5 : -1.5), 0.2);
+    assert(q == 0.0);
+    Stillness turn;
+    for (int k = 0; k <= 120; ++k) q = turn.update(k / 60.0, 9.81, 0.8);
+    assert(q == 0.0);
 }

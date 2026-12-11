@@ -223,6 +223,7 @@ struct AppConfig {
     std::string trace_dir;
     bool sdk_pose_cb = false;      // macOS registra pose_cb/vsync_cb; el port Linux pasaba nullptr
     bool sdk_vsync_cb = false;
+    bool recovery_still = true;    // reinicios L1/L2 solo con la cabeza quieta (Carina no reinicializa caminando)
     std::string recovery = "on";   // on | observe (registra disparos sin reset/L2; las lineas se ocultan igual)
     std::string render_pose = "pred";  // pred (por defecto, predict_ms) | poll (sin prediccion) | cb (pose VIO 25 Hz)
     // Fusion espacial IMU + Carina (anda_spatial_fusion.hpp, docs/ANDA_UNOQ_SPATIAL_FUSION.md)
@@ -1184,6 +1185,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     uint64_t level1_imu_cnt = 0;
     uint64_t level1_stereo_cnt = 0;
     int level1_attempts_since_stable = 0;
+    carina_tracking::Stillness stillness;
+    auto last_wait_still_log = t0;
     uint64_t vio_reset_count = 0;
     uint64_t vio_level2_count = 0;
     // Acumulador IMU entre envios UDP (el agregado se drena en cada vuelta de 60 Hz; el UDP sale a udp_tx_hz).
@@ -1541,6 +1544,9 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         static_cast<double>(imu_copy[4]) * imu_copy[4] +
                         static_cast<double>(imu_copy[5]) * imu_copy[5]);
 
+        const double still_s = stillness.update(t_sec, acc_mag_cur, gyr_cur);
+        const bool head_still = still_s >= carina_tracking::still_needed_s;
+
         const bool usable_rc = rc == VITURE_GLASSES_SUCCESS && finite_ok;
         bool sensors_live = false;
         bool waiting_for_acquisition = false;
@@ -1576,6 +1582,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                 pred_ok = false;
             }
             if (!waiting_for_acquisition && divergence_hold.needs_reset(now, sensors_live) &&
+                (head_still || !sensors_live || !g_cfg.recovery_still) &&
                 now - last_vio_reset_tp >= std::chrono::seconds(2)) {
                 trigger_level1_reset("divergence_guard_persistent", now);
                 // The current sample was taken before the reset.
@@ -1634,7 +1641,24 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                             level1_pending = false;
                         }
                     }
-                    if (usb_alive && g_running && !level1_pending && !waiting_for_acquisition &&
+                    const bool motion_gate = sensors_live && !head_still && g_cfg.recovery_still;
+                    if (motion_gate && lost_s >= 2.0 &&
+                        std::chrono::duration<double>(now - last_wait_still_log).count() >= 3.0) {
+                        last_wait_still_log = now;
+                        ar_log("VIO perdido %.1fs con la cabeza en movimiento: se espera quietud para reiniciar (quieta %.2fs)",
+                               lost_s, still_s);
+                    }
+                    if (g_cfg.recovery_still && sensors_live && head_still && usb_alive && g_running &&
+                        !level1_pending && !waiting_for_acquisition && !divergence_hold.active() && t_sec >= 3.5) {
+                        // Quieto y perdido: L1 en cuanto lleva >=1.5 s perdido; si no vuelve en 2.5 s quieto, L2.
+                        double since_l1_rst = std::chrono::duration<double>(now - last_vio_reset_tp).count();
+                        double since_l2_rst = std::chrono::duration<double>(now - last_level2_tp).count();
+                        if (level1_attempts_since_stable == 0) {
+                            if (lost_s >= 1.5 && since_l1_rst >= 2.0) trigger_level1_reset("still_lost", now);
+                        } else if (lost_s >= 2.5 && since_l1_rst >= 2.5 && since_l2_rst >= 8.0) {
+                            if (!trigger_level2_restart("still_lost_escalation", now) && !g_running) break;
+                        }
+                    } else if (!motion_gate && usb_alive && g_running && !level1_pending && !waiting_for_acquisition &&
                         !divergence_hold.active() && t_sec >= 3.5) {
                         double since_l1_rst = std::chrono::duration<double>(now - last_vio_reset_tp).count();
                         double since_l2_rst = std::chrono::duration<double>(now - last_level2_tp).count();
@@ -2799,6 +2823,8 @@ int main(int argc, const char* argv[]) {
             g_cfg.sdk_pose_cb = true;
         } else if (std::strcmp(argv[i], "--sdk-vsync-cb") == 0) {
             g_cfg.sdk_vsync_cb = true;
+        } else if (std::strcmp(argv[i], "--recovery-still") == 0 && i + 1 < argc) {
+            g_cfg.recovery_still = std::strcmp(argv[++i], "off") != 0;
         } else if (std::strcmp(argv[i], "--recovery") == 0 && i + 1 < argc) {
             g_cfg.recovery = argv[++i];
         } else if (std::strcmp(argv[i], "--render-pose") == 0 && i + 1 < argc) {
@@ -2822,8 +2848,8 @@ int main(int argc, const char* argv[]) {
             fprintf(stderr, "ERROR: no se pudo abrir la traza en %s\n", g_cfg.trace_dir.c_str());
             return 1;
         }
-        g_trace.event("NATIVE_START", "predict_ms=%.1f pose_hz=%d sdk_pose_cb=%d sdk_vsync_cb=%d recovery=%s render_pose=%s headless=%d diag_anchor=%d",
-                      g_cfg.predict_ms, g_cfg.pose_hz, g_cfg.sdk_pose_cb, g_cfg.sdk_vsync_cb, g_cfg.recovery.c_str(),
+        g_trace.event("NATIVE_START", "predict_ms=%.1f pose_hz=%d sdk_pose_cb=%d sdk_vsync_cb=%d recovery=%s recovery_still=%d render_pose=%s headless=%d diag_anchor=%d",
+                      g_cfg.predict_ms, g_cfg.pose_hz, g_cfg.sdk_pose_cb, g_cfg.sdk_vsync_cb, g_cfg.recovery.c_str(), g_cfg.recovery_still ? 1 : 0,
                       g_cfg.render_pose.c_str(), g_cfg.headless, g_cfg.diag_anchor);
     }
 
