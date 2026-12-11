@@ -34,6 +34,13 @@ SCRIPTS = {
         ("marcha", 45, "Camina en linea recta a ritmo normal. Da la vuelta al llegar al final."),
         ("parada", 10, "Para y quedate quieto mirando al suelo."),
     ],
+    "pausas": [
+        ("de_pie", 8, "Con las gafas puestas, quieto de pie mirando al suelo."),
+        ("marcha", 25, "Camina por el pasillo y gira normal al llegar al final."),
+        ("quieto", 20, "Para. Quedate completamente quieto mirando al suelo."),
+        ("marcha2", 20, "Camina otra vez por el pasillo y gira normal."),
+        ("quieto2", 20, "Para. Quedate completamente quieto mirando al suelo."),
+    ],
     "quieto": [
         ("soporte", 60, "Gafas quietas sobre el soporte, apuntando a una zona con textura. No las toques."),
     ],

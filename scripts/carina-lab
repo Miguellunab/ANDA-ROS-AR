@@ -56,6 +56,7 @@ E2p0   E2 dibujando con get_gl_pose sin prediccion (predict 0).
 E2f    E2 dibujando con la fusion espacial IMU + Carina (--spatial-fusion on). Comparala con E2 en el mismo recorrido.
 E3     E2 + carga sintetica de CPU equivalente a Python (2 hilos al 45 %).
 E4     ANDA completo (Python + nativo) grabando sesion + trazas; recuperacion normal.
+E4o    E4f sin resets (recovery observe): mide la recuperacion natural de Carina
 E4f    E4 con la fusion espacial activa (render y nucleo reciben la pose fusionada; guardias sobre la pose cruda).
 E5     Recuperacion aislada: carina_probe recrea el proveedor cada 15 s (Nivel 2) con las gafas quietas.
 E5d    E5 con 1,5 s de pausa entre destruir y recrear.
@@ -232,6 +233,9 @@ cmd_run() {
          sig_args=(--signal-leader) ;;
     E4f) cmd=(env VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$bindir" ANDA_VITURE_CACHE="$ANDA_VITURE_CACHE" "$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
               --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb --spatial-fusion on --fusion-profile "$fprof" ${diag_args[@]+"${diag_args[@]}"})
+         sig_args=(--signal-leader) ;;
+    E4o) cmd=(env VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$bindir" ANDA_VITURE_CACHE="$ANDA_VITURE_CACHE" "$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
+              --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb --spatial-fusion on --fusion-profile "$fprof" --recovery observe ${diag_args[@]+"${diag_args[@]}"})
          sig_args=(--signal-leader) ;;
     E5)  cmd=("$probe" --out "$out" --poll-hz 200 --cycle-l2 15 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
          ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
