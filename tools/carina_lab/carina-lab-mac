@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || ec
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HOST="${UNOQ_HOST:-anda-unoq}"
 REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-carina-lab}"
-ENV_FROM="${UNOQ_ENV_FROM:-ANDA-UNOQ-v036-perf}"
+ENV_FROM="${UNOQ_ENV_FROM:-ANDA-ROS-AR}"
 ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
 RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-carina-lab-20261211/runs}"
 PY="${ANDA_PY:-$ANDA_ROOT/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
@@ -44,7 +44,7 @@ cmd_deploy() {
   "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR && find ~/$REMOTE_DIR -mindepth 1 -maxdepth 1 ! -name lab-runs ! -name .runtime -exec rm -rf {} +"
   git -C "$REPO_DIR" archive --format=tar HEAD | "${SSH[@]}" "tar -x -C ~/$REMOTE_DIR"
   "${SSH[@]}" "cd ~/$REMOTE_DIR && echo $commit > BUILD_COMMIT && \
-    grep -E '^(PYTHON_BIN|VITURE_SDK_DIR)=' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
+    grep -E '^(PYTHON_BIN|VITURE_SDK_DIR)=|^export PKG_CONFIG_PATH' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
     echo 'ANDA_RECORDINGS_DIR=\$HOME/$REMOTE_DIR/lab-runs/sessions' >> .anda_unoq.env && \
     nice -n 5 scripts/carina-lab build"
 }
