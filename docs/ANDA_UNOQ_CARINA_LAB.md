@@ -4,6 +4,31 @@ Rama `agent/claude/unoq-carina-lab`, creada desde `agent/codex/unoq-v036-perf` (
 
 El objetivo es averiguar de dónde vienen la vibración, el desplazamiento del anclaje con cada paso, las divergencias de Carina y las recuperaciones lentas o bloqueadas. El laboratorio separa el SDK, la integración nativa, la competencia por CPU, la latencia, el sistema de coordenadas y el núcleo de ANDA, y añade capas una a una.
 
+## 0. SDK 2.4.3 y lo que enseñó el primer E0 (11-dic)
+
+**SDK.** El laboratorio trabaja con Carina **2.4.3** (`~/anda-sdk/viture-2.4.3`, la misma versión que macOS) y conserva **2.4.1** (`~/VITURE_XR_Glasses_SDK_for_Linux_arm64`) como referencia. Cada versión tiene sus binarios en `.runtime/native/sdk-<V>/`, enlazados por RPATH a su propio directorio; `build` comprueba con `ldd` que no se cruzan (esta comprobación detectó en el primer despliegue que el entorno heredado forzaba 2.4.1). La 2.4.3 trae su propia `libusb`; `libcarina_vio` la carga `libglasses` desde su mismo directorio. Cada ejecución:
+
+- lleva `_sdk243` o `_sdk241` en el nombre de la carpeta;
+- guarda `sdk.json` con la versión, la cabecera compilada, las rutas, los SHA-256 de las bibliotecas y de los binarios, y el `ldd`;
+- registra el evento `SDK_IDENTITY` con `GetVersionString()` y las `.so` que el proceso cargó de verdad (`/proc/self/maps`). Si la versión pedida y la cargada no coinciden, el informe lo marca;
+- usa una caché VITURE propia de cada versión;
+- deja un `MANIFEST.sha256` que el Mac comprueba al descargar.
+
+La advertencia de Codex sobre `get_thread_id` era real: 2.4.3 escribe hasta `VITURE_THREAD_ID_COUNT` = 4 enteros y nuestro buffer tenía 2, así que el sondeo y `anda_ar_linux` habrían corrompido la pila. Ahora el buffer tiene 8 enteros iniciados a −1.
+
+**Callback de pose frente a consulta: la diferencia de ~1 m no era un error de Carina.** El header documenta 7 floats `[px,py,pz,qw,qx,qy,qz]`, pero el callback entrega una **matriz 4×4 por columnas**. En los 3 700 callbacks del E0, el elemento 3 vale exactamente 0, y los elementos 0–2 y 4–6 son vectores unitarios ortogonales (|·| = 1 ± 5·10⁻⁴, producto escalar < 2·10⁻⁴). La traza v1 copiaba solo 7 floats, así que la traslación del callback no quedó grabada. Comparando solo rotaciones con `lab_conventions.py`, que estima la relación fija R_cb = A·R_poll·B y el desfase temporal:
+
+- **En reposo**, en las fases de soporte y parada, el callback y la consulta coinciden con un residuo de 0,03° y 1,0°, y el extrínseco B es la identidad. Es la misma estimación expresada en **otro marco de mundo** (A ≈ 50–86°).
+- A cambia entre segmentos separados por pérdidas de seguimiento: el marco GL de la consulta se reancla al recuperar.
+- En giros y marcha el residuo sube a 3–10°. Hay que confirmarlo con trazas v2 antes de interpretarlo.
+- `llegada − marca` del callback vale ~100 ms en todas las fases, frente a 0,25 ms en la IMU y 27 ms en el estéreo. Que sea latencia real o una marca referida a otro instante solo se decide con la traslación completa (v2): `lab_conventions.py` busca el desfase que mejor alinea ambas trayectorias.
+
+Por eso `E2cb` (dibujar con la pose del callback) queda **bloqueada** hasta validar el marco con un E0 en v2. Si se dibujara hoy, las líneas aparecerían en otro mundo.
+
+**Marcas temporales de la consulta.** `get_gl_pose` propaga hasta la última muestra IMU recibida, no hasta el instante de la llamada. La IMU llega a ráfagas, y algunas consultas repiten la pose anterior. El informe usa ahora como instante de cada pose la marca de la última IMU, descarta las repeticiones y muestra la edad de la pose. Así se evitan falsos saltos de velocidad × retardo. Con este criterio, el E0 de 2.4.1 queda en 4,3 saltos/s (p95 1,6 mm) en reposo, 42 saltos/s (p95 8,8 mm) en giros y 22 saltos/s (p95 3,8 mm) en parada.
+
+**Lo que hubo en el E0.** La IMU muestra que la marcha real ocupó solo ~12 s (t = 60–72 s) de los 30 s anunciados, y que en la fase `de_pie` hubo movimiento fuerte. Por eso el informe añade la columna «Actividad IMU», medida y no anunciada. Hubo pérdidas de seguimiento entre t = 27–33 s (al ponérselas), en t = 38 s y en t = 69–74 s (durante la marcha). Con cada recuperación el origen GL saltó varios metros: (0,0,0) → (2,9; −0,8; −4,0) → (0,5; −0,1; −1,2). Es el comportamiento esperado del reanclaje, no una deriva.
+
 ## 1. Lo que ya dicen las grabaciones (sin gafas)
 
 Análisis con `tools/carina_lab/lab_analysis.py` sobre las cuatro sesiones del 11-dic (UNO Q) y las dos de macOS V0.3.6 del 10-dic. Todo se calcula sobre `raw_pose`, la pose del SDK **antes** de cualquier transformación de ANDA. Resultados en `Results/unoq-carina-lab-20261211/`.
@@ -85,11 +110,13 @@ cd /Volumes/HumanDev/ANDA/worktrees/agent-claude-unoq-carina-lab
 tools/carina_lab/carina-lab-mac deploy
 ```
 
+Todas las pruebas usan **SDK 2.4.3** salvo que añadas `--sdk 2.4.1`. Antes de empezar puedes comprobar lo instalado con `tools/carina_lab/carina-lab-mac sdks`.
+
 Cada prueba es un comando. El Mac dice en voz alta cada fase; sigue las instrucciones. Al terminar descarga los datos a `Results/unoq-carina-lab-20261211/runs/` y muestra el informe. `Ctrl-C` detiene la prueba y conserva lo grabado.
 
 El guion `estandar` (~100 s) consta de: gafas en el soporte 15 s → ponértelas 10 s → quieto de pie 10 s → giros de cabeza 15 s → caminar 30 s → parada 10 s.
 
-**Bloque 1 · Carina aislado (≈ 10 min).** Decide H1 y H3.
+**Bloque 1 · Carina aislado (≈ 15 min).** Decide H1 y H3 y valida el marco del callback. En el soporte deja las gafas **en su posición normal** (patillas abiertas, lentes hacia la zona con textura), no boca abajo: así la fase de soporte es comparable entre ejecuciones y versiones.
 
 ```bash
 tools/carina_lab/carina-lab-mac run E0
@@ -99,8 +126,10 @@ tools/carina_lab/carina-lab-mac run E0
 tools/carina_lab/carina-lab-mac run E0n
 ```
 
+Referencia con la versión anterior, mismo guion y mismo recorrido:
+
 ```bash
-tools/carina_lab/carina-lab-mac run E0
+tools/carina_lab/carina-lab-mac run E0 --sdk 2.4.1
 ```
 
 **Bloque 2 · Capas nativas (≈ 15 min).** Decide H2, H5 y H9. En E2 verás un rectángulo verde fijo en el suelo, a ~1,8 m delante del punto donde arrancó el seguimiento. Míralo mientras caminas y anota si se desplaza con cada paso.
@@ -127,9 +156,7 @@ tools/carina_lab/carina-lab-mac run E2 --script marcha --note "A/B render"
 tools/carina_lab/carina-lab-mac run E2p0 --script marcha
 ```
 
-```bash
-tools/carina_lab/carina-lab-mac run E2cb --script marcha
-```
+`E2cb` está bloqueada hasta que `lab_conventions.py` valide el marco del callback con un E0 de 2.4.3 (sección 0).
 
 **Bloque 4 · ANDA completo (≈ 5 min).** Referencia instrumentada con las mismas medidas.
 
@@ -154,6 +181,18 @@ tools/carina_lab/carina-lab-mac run E5r
 Opcional: `run E0 --script oclusion` (tapar y destapar las cámaras) mide la recuperación visual sin tocar el USB.
 
 Entre pruebas, deja las gafas en el soporte. Si algo falla, `tools/carina_lab/carina-lab-mac fetch` descarga lo que haya y `tools/carina_lab/carina-lab-mac report` rehace el informe de todas las ejecuciones.
+
+**Espacio en la placa.** Quedan ~840 MB; cada E0 ocupa ~8 MB y un E4 bastante más. `run` se niega a empezar con menos de 400 MB libres. Las ejecuciones descargadas se verifican con SHA-256. Para liberar espacio, primero lista lo que se puede borrar:
+
+```bash
+tools/carina_lab/carina-lab-mac prune
+```
+
+y después bórralo de la placa (solo lo ya descargado y verificado):
+
+```bash
+tools/carina_lab/carina-lab-mac prune --yes
+```
 
 ## 6. Cómo leer el informe
 
