@@ -70,7 +70,19 @@ struct RenderRec {       // render.bin, 1 por cuadro del bucle GLES
     float pose[7];       // pose relativa usada para dibujar
     int32_t n_quads, n_lines;
     int32_t swapped;
-    int32_t pose_source; // 0 poll, 1 prediccion, 2 callback del VIO
+    int32_t pose_source; // 0 poll, 1 prediccion, 2 callback del VIO, 3 fusion espacial
+};
+struct FusionRec {       // fusion.bin, 1 por pose con la fusion espacial activa (on o shadow)
+    uint64_t mono_ns;    // instante de la consulta
+    double t_pose;       // instante de la pose (ultima IMU, reloj del SDK)
+    float raw[7];        // pose de Carina [px,py,pz,qw,qx,qy,qz]
+    float fused[7];      // pose fusionada en el mismo instante
+    float vel[3];        // velocidad fusionada (mundo)
+    float omega[3];      // velocidad angular (cuerpo, sin sesgo)
+    float dev_m, dev_deg;      // |fusion - Carina| tras la correccion
+    float innov_m, innov_deg;  // innovacion antes de la correccion
+    int32_t valid, flags, live, status;
+    float ba[3], bg[3];  // sesgos estimados del acelerometro y del giroscopo (marco IMU)
 };
 #pragma pack(pop)
 
@@ -127,7 +139,7 @@ private:
 // Conjunto de flujos + eventos de texto (JSONL) + hilo de volcado.
 class Trace {
 public:
-    Stream imu, stereo, posecb, vsync, poll, render;
+    Stream imu, stereo, posecb, vsync, poll, render, fusion;
 
     bool start(const std::string& dir) {
         dir_ = dir;
@@ -136,7 +148,8 @@ public:
                   posecb.open(dir + "/posecb.bin", sizeof(PoseCbRec), 2) &&
                   vsync.open(dir + "/vsync.bin", sizeof(VsyncRec)) &&
                   poll.open(dir + "/poll.bin", sizeof(PollRec)) &&
-                  render.open(dir + "/render.bin", sizeof(RenderRec));
+                  render.open(dir + "/render.bin", sizeof(RenderRec)) &&
+                  fusion.open(dir + "/fusion.bin", sizeof(FusionRec));
         ev_fp_ = std::fopen((dir + "/lab_events.jsonl").c_str(), "w");
         if (!ok || !ev_fp_) return false;
         running_ = true;
@@ -175,7 +188,7 @@ public:
         if (!enabled_) return;
         running_ = false;
         if (th_.joinable()) th_.join();
-        imu.close(); stereo.close(); posecb.close(); vsync.close(); poll.close(); render.close();
+        imu.close(); stereo.close(); posecb.close(); vsync.close(); poll.close(); render.close(); fusion.close();
         if (ev_fp_) std::fclose(ev_fp_);
         ev_fp_ = nullptr;
         enabled_ = false;
@@ -183,7 +196,7 @@ public:
 
 private:
     void flush_all() {
-        imu.flush(); stereo.flush(); posecb.flush(); vsync.flush(); poll.flush(); render.flush();
+        imu.flush(); stereo.flush(); posecb.flush(); vsync.flush(); poll.flush(); render.flush(); fusion.flush();
     }
     std::string dir_;
     std::atomic<bool> running_{false};

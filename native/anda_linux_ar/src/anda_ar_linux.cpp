@@ -22,6 +22,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -53,6 +54,7 @@ using XRCameraProviderHandle = void*;
 #endif
 
 #include "../../carina_lab/lab_trace.hpp"
+#include "../../viture_bridge/include/anda_spatial_fusion.hpp"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -222,6 +224,9 @@ struct AppConfig {
     bool sdk_vsync_cb = false;
     std::string recovery = "on";   // on | observe (registra disparos sin reset/L2; las lineas se ocultan igual)
     std::string render_pose = "pred";  // pred (por defecto, predict_ms) | poll (sin prediccion) | cb (pose VIO 25 Hz)
+    // Fusion espacial IMU + Carina (anda_spatial_fusion.hpp, docs/ANDA_UNOQ_SPATIAL_FUSION.md)
+    std::string spatial_fusion = "off";     // off | on (dibuja y envia la pose fusionada) | shadow (solo registra)
+    std::string fusion_profile = "medio";   // conservador | medio | firme
 };
 
 struct ImuState {
@@ -308,6 +313,14 @@ static float g_cbpose[7] = {0, 0, 0, 1, 0, 0, 0};
 static uint64_t g_cbpose_ns = 0;
 static std::atomic<uint64_t> g_posecb_count{0};
 static std::atomic<uint64_t> g_vsync_count{0};
+// Fusion espacial: el callback IMU encola, el bucle de pose corrige. g_fusion_live: la pose fusionada se usa
+// (on) o solo se registra (shadow); se puede alternar en caliente (tecla f, comando UDP spatial_fusion).
+static std::unique_ptr<anda_sf::Fusion> g_fusion;
+static std::atomic<bool> g_fusion_live{false};
+static std::atomic<uint64_t> g_fusion_ns_sum{0};
+static std::atomic<uint64_t> g_fusion_n{0};
+static std::atomic<uint64_t> g_fusion_rot_blend{0};
+static std::atomic<uint64_t> g_fusion_trans_blend{0};
 static SharedState g_state;
 static ImuState g_imu;
 static RgbFrameBuffer g_rgb;
@@ -400,6 +413,7 @@ static void imu_cb(float* imu, double ts) {
         lab::ImuRec tr{now_ns, ts, {imu[0], imu[1], imu[2], imu[3], imu[4], imu[5]}};
         g_trace.imu.push(&tr);
     }
+    if (g_fusion) g_fusion->push_imu(ts, imu, imu + 3);
     std::lock_guard<std::mutex> lk(g_imu.mtx);
     std::memcpy(g_imu.last_imu, imu, sizeof(float) * 6);
     g_imu.last_imu_ts = ts;
@@ -708,6 +722,12 @@ static bool parse_scene_or_cmd_json(
         if (std::strstr(buf, "\"hud\"")) {
             out_is_cmd = true;
             out_cmd = "hud";
+            out_flag_val = (std::strstr(buf, "true") != nullptr);
+            return true;
+        }
+        if (std::strstr(buf, "\"spatial_fusion\"")) {
+            out_is_cmd = true;
+            out_cmd = "spatial_fusion";
             out_flag_val = (std::strstr(buf, "true") != nullptr);
             return true;
         }
@@ -1261,6 +1281,12 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                             g_cfg.show_hud = flag_val;
                         } else if (cmd == "diag_anchor") {
                             g_cfg.diag_anchor = flag_val;
+                        } else if (cmd == "spatial_fusion") {
+                            if (g_fusion) {
+                                g_fusion_live = flag_val;
+                                ar_log("Spatial fusion %s (UDP)", flag_val ? "ON" : "SHADOW");
+                                if (g_trace.enabled()) g_trace.event("FUSION_MODE", "%s via udp", flag_val ? "on" : "shadow");
+                            }
                         } else if (cmd == "banner") {
                             if (!text_val.empty()) {
                                 std::lock_guard<std::mutex> lk(g_state.mtx);
@@ -1339,6 +1365,12 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
         int pred_rc = VITURE_GLASSES_ERROR_INVALID_PARAM;
         uint64_t sample_mono_ns = steady_now_ns();
         const uint64_t poll_req_ns = sample_mono_ns;
+        // Instante de la pose para la fusion: get_gl_pose propaga hasta la ultima IMU recibida (reloj del SDK)
+        double fusion_pose_t = 0.0;
+        if (g_fusion) {
+            std::lock_guard<std::mutex> lk(g_imu.mtx);
+            fusion_pose_t = g_imu.last_imu_ts;
+        }
 
         if (g_cfg.mock_mode) {
             float mock_imu[6] = {};
@@ -1355,6 +1387,10 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             g_imu.imu_acc_sum[1] += mock_imu[1];
             g_imu.imu_acc_sum[2] += mock_imu[2];
             g_imu.imu_agg_count++;
+            if (g_fusion) {
+                g_fusion->push_imu(t_sec, mock_imu, mock_imu + 3);
+                fusion_pose_t = t_sec;
+            }
         } else if (handle != nullptr) {
 #ifndef ANDA_NO_VITURE_SDK
             rc = xr_device_provider_get_gl_pose_carina(handle, pose, 0.0, &status);
@@ -1588,6 +1624,54 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                        status, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]);
             }
 
+            // ---- Fusion espacial: despues de todas las guardias (usan la pose cruda), antes de la pose relativa.
+            anda_sf::Output fus;
+            bool fused_ok = false;
+            if (g_fusion) {
+                const uint64_t f0 = steady_now_ns();
+                const uint64_t epoch = vio_reset_count * 1000ULL + vio_level2_count;
+                fus = g_fusion->update(fusion_pose_t, pose, pose + 3, status, epoch);
+                g_fusion_ns_sum += steady_now_ns() - f0;
+                g_fusion_n++;
+                if (fus.flags & anda_sf::kRotBlend) g_fusion_rot_blend++;
+                if (fus.flags & anda_sf::kTransBlend) g_fusion_trans_blend++;
+                if (fus.flags & (anda_sf::kRotJump | anda_sf::kTransJump)) {
+                    ar_log("Spatial fusion: salto de Carina mostrado de golpe (innov %.3fm %.1fdeg flags=%d)",
+                           fus.innov_m, fus.innov_deg, fus.flags);
+                }
+                fused_ok = fus.valid && status == 0 && g_fusion_live.load();
+                if (g_trace.enabled()) {
+                    lab::FusionRec tr{};
+                    tr.mono_ns = sample_mono_ns;
+                    tr.t_pose = fusion_pose_t;
+                    std::memcpy(tr.raw, pose, sizeof(tr.raw));
+                    for (int k = 0; k < 3; ++k) {
+                        tr.fused[k] = static_cast<float>(fus.pos[k]);
+                        tr.vel[k] = static_cast<float>(fus.vel[k]);
+                        tr.omega[k] = static_cast<float>(fus.omega_b[k]);
+                        tr.ba[k] = static_cast<float>(g_fusion->accel_bias()[k]);
+                        tr.bg[k] = static_cast<float>(g_fusion->gyro_bias()[k]);
+                    }
+                    for (int k = 0; k < 4; ++k) tr.fused[3 + k] = static_cast<float>(fus.quat[k]);
+                    tr.dev_m = static_cast<float>(fus.dev_m);
+                    tr.dev_deg = static_cast<float>(fus.dev_deg);
+                    tr.innov_m = static_cast<float>(fus.innov_m);
+                    tr.innov_deg = static_cast<float>(fus.innov_deg);
+                    tr.valid = fus.valid ? 1 : 0;
+                    tr.flags = fus.flags;
+                    tr.live = g_fusion_live.load() ? 1 : 0;
+                    tr.status = status;
+                    g_trace.fusion.push(&tr);
+                }
+            }
+            float fused_pose[7] = {0, 0, 0, 1, 0, 0, 0};
+            float fused_render[7] = {0, 0, 0, 1, 0, 0, 0};
+            if (fused_ok) {
+                anda_sf::Fusion::extrapolate(fus, 0.0, fused_pose);
+                const double h = (g_cfg.render_pose == "poll") ? 0.0 : g_cfg.predict_ms * 1e-3;
+                anda_sf::Fusion::extrapolate(fus, h, fused_render);
+            }
+
             float rel_out[7] = {};
             uint64_t gen_out = 1;
             {
@@ -1672,7 +1756,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     dst[6] = q_rel[3];
                 };
 
-                to_rel_pose(pose, g_state.rel_pose);
+                // pose relativa (la que recibe Python y la que dibuja el render): fusionada si la fusion esta activa
+                to_rel_pose(fused_ok ? fused_pose : pose, g_state.rel_pose);
                 bool cb_used = false;
                 if (g_cfg.render_pose == "cb") {
                     float cbp[7];
@@ -1688,6 +1773,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     }
                 }
                 if (cb_used) {
+                } else if (fused_ok) {
+                    to_rel_pose(fused_render, g_state.render_rel_pose);
                 } else if (g_cfg.render_pose == "poll") {
                     std::memcpy(g_state.render_rel_pose, g_state.rel_pose, sizeof(g_state.render_rel_pose));
                 } else if (pred_ok) {
@@ -1768,7 +1855,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         "\"raw_pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                         "\"imu\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],\"imu_ts\":%.4f,"
                         "\"imu_agg\":[%.5f,%.5f,%.5f,%.5f,%.2f,%u],"
-                        "\"status\":%d,\"imu_count\":%llu,\"stereo_count\":%llu,\"rgb_count\":%llu}",
+                        "\"status\":%d,\"fusion\":[%d,%d,%d,%.2f,%.3f,%.2f,%.3f],"
+                        "\"imu_count\":%llu,\"stereo_count\":%llu,\"rgb_count\":%llu}",
                         static_cast<unsigned long long>(sample_mono_ns),
                         static_cast<unsigned long long>(seq_out),
                         t_sec,
@@ -1779,6 +1867,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         imu_copy[0], imu_copy[1], imu_copy[2], imu_copy[3], imu_copy[4], imu_copy[5], imu_ts_copy,
                         agg_ax_t, agg_ay_t, agg_az_t, agg_gyr_rms_t, agg_jerk_t, agg_n_t,
                         status,
+                        g_fusion ? (g_fusion_live.load() ? 1 : 2) : 0, fused_ok ? 1 : 0, fus.flags,
+                        fus.dev_m * 1000.0, fus.dev_deg, fus.innov_m * 1000.0, fus.innov_deg,
                         static_cast<unsigned long long>(g_state.imu_cb_count.load()),
                         static_cast<unsigned long long>(g_state.stereo_cb_count.load()),
                         static_cast<unsigned long long>(g_state.rgb_cb_count.load()));
@@ -1965,6 +2055,8 @@ static void write_stats_json_atomic(
         "\"udp_tx_hz\":%.2f,\"udp_rx_hz\":%.2f,\"scene_age_ms\":%.2f,"
         "\"pose_to_render_ms\":%.2f,\"pose_status\":%d,\"pose_speed_mps\":%.3f,"
         "\"vio_drift_suspect\":%s,\"vio_drift_events\":%llu,"
+        "\"spatial_fusion\":\"%s\",\"fusion_profile\":\"%s\",\"fusion_us_per_update\":%.2f,"
+        "\"fusion_resets\":%llu,\"fusion_jumps_shown\":%llu,\"fusion_rot_blends\":%llu,\"fusion_trans_blends\":%llu,"
         "\"gl_renderer\":\"%s\",\"gl_version\":\"%s\","
         "\"video_driver\":\"%s\",\"width\":%d,\"height\":%d}\n",
         render_fps,
@@ -1982,6 +2074,13 @@ static void write_stats_json_atomic(
         pspd,
         g_state.vio_drift_suspect.load() ? "true" : "false",
         static_cast<unsigned long long>(g_state.vio_drift_events.load()),
+        g_fusion ? (g_fusion_live.load() ? "on" : "shadow") : "off",
+        g_cfg.fusion_profile.c_str(),
+        g_fusion_n.load() ? static_cast<double>(g_fusion_ns_sum.load()) / g_fusion_n.load() / 1000.0 : 0.0,
+        static_cast<unsigned long long>(g_fusion ? g_fusion->resets() : 0),
+        static_cast<unsigned long long>(g_fusion ? g_fusion->rot_jumps() + g_fusion->trans_jumps() : 0),
+        static_cast<unsigned long long>(g_fusion_rot_blend.load()),
+        static_cast<unsigned long long>(g_fusion_trans_blend.load()),
         gl_r.c_str(),
         gl_v.c_str(),
         vid_d.c_str(),
@@ -2210,6 +2309,10 @@ static int run_gles2_render_loop() {
                     g_state.recenter_req = true;
                 } else if (k == SDLK_a) {
                     g_cfg.diag_anchor = !g_cfg.diag_anchor;
+                } else if (k == SDLK_f && g_fusion) {
+                    g_fusion_live = !g_fusion_live.load();
+                    ar_log("Spatial fusion %s (tecla f)", g_fusion_live.load() ? "ON" : "SHADOW");
+                    if (g_trace.enabled()) g_trace.event("FUSION_MODE", "%s via tecla", g_fusion_live.load() ? "on" : "shadow");
                 }
             }
         }
@@ -2380,7 +2483,8 @@ static int run_gles2_render_loop() {
             tr.n_quads = static_cast<int32_t>(quads.size());
             tr.n_lines = static_cast<int32_t>(lines.size());
             tr.swapped = swapped_this_frame ? 1 : 0;
-            tr.pose_source = (g_cfg.render_pose == "cb") ? 2 : (g_cfg.render_pose == "poll" ? 0 : 1);
+            tr.pose_source = (g_fusion && g_fusion_live.load()) ? 3
+                : ((g_cfg.render_pose == "cb") ? 2 : (g_cfg.render_pose == "poll" ? 0 : 1));
             g_trace.render.push(&tr);
         }
         double f_ms = std::chrono::duration<double, std::milli>(f_end - f_start).count();
@@ -2529,6 +2633,10 @@ int main(int argc, const char* argv[]) {
             g_cfg.roll_offset_deg = static_cast<float>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--predict-ms") == 0 && i + 1 < argc) {
             g_cfg.predict_ms = std::atof(argv[++i]);
+        } else if (std::strcmp(argv[i], "--spatial-fusion") == 0 && i + 1 < argc) {
+            g_cfg.spatial_fusion = argv[++i];
+        } else if (std::strcmp(argv[i], "--fusion-profile") == 0 && i + 1 < argc) {
+            g_cfg.fusion_profile = argv[++i];
         } else if (std::strcmp(argv[i], "--hud") == 0) {
             g_cfg.show_hud = true;
         } else if (std::strcmp(argv[i], "--diag-anchor") == 0) {
@@ -2608,6 +2716,22 @@ int main(int argc, const char* argv[]) {
     open_native_log(g_cfg.log_file_path);
     ar_log("AndaAR (UNO Q v0.3.6) starting (pose_hz=%d predict_ms=%.1f mock=%d)",
            g_cfg.pose_hz, g_cfg.predict_ms, g_cfg.mock_mode ? 1 : 0);
+    if (g_cfg.spatial_fusion == "on" || g_cfg.spatial_fusion == "shadow") {
+        if (g_cfg.fusion_profile != "conservador" && g_cfg.fusion_profile != "medio" && g_cfg.fusion_profile != "firme") {
+            fprintf(stderr, "ERROR: --fusion-profile debe ser conservador, medio o firme\n");
+            return 2;
+        }
+        g_fusion = std::make_unique<anda_sf::Fusion>(anda_sf::Params::profile(g_cfg.fusion_profile.c_str()));
+        g_fusion_live = (g_cfg.spatial_fusion == "on");
+        const anda_sf::Params& fp = g_fusion->params();
+        ar_log("Spatial fusion: %s (perfil %s: sigma_pos=%.3fm sigma_rot=%.2fdeg blend=%.2fs max_dev=%.3fm/%.1fdeg)",
+               g_cfg.spatial_fusion.c_str(), g_cfg.fusion_profile.c_str(), fp.sigma_pos, fp.sigma_rot_deg,
+               fp.blend_tau_s, fp.max_dev_m, fp.max_dev_deg);
+        if (g_trace.enabled()) g_trace.event("FUSION_MODE", "%s perfil=%s", g_cfg.spatial_fusion.c_str(), g_cfg.fusion_profile.c_str());
+    } else if (g_cfg.spatial_fusion != "off") {
+        fprintf(stderr, "ERROR: --spatial-fusion debe ser off, on o shadow\n");
+        return 2;
+    }
 
     XRDeviceProviderHandle handle = nullptr;
     XRCameraProviderHandle cam_handle = nullptr;

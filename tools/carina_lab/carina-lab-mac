@@ -6,10 +6,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HOST="${UNOQ_HOST:-anda-unoq}"
-REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-carina-lab}"
+# Rama de fusion espacial: directorio propio en la placa y resultados propios (no pisa el laboratorio base)
+REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-spatial-fusion}"
 ENV_FROM="${UNOQ_ENV_FROM:-ANDA-ROS-AR}"
 ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
-RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-carina-lab-20261211/runs}"
+RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-spatial-fusion-20261211/runs}"
 PY="${ANDA_PY:-$ANDA_ROOT/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
 VOICE="${CARINA_LAB_VOICE:-}"
 SSH=(ssh -o ConnectTimeout=8 "$HOST")
@@ -23,18 +24,19 @@ usage() {
   cat <<'EOF'
 Uso: tools/carina_lab/carina-lab-mac <comando>
 
-  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-carina-lab en el UNO Q y compila
+  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-spatial-fusion (UNOQ_LAB_DIR) y compila
   check                 prueba sin gafas en la placa (compilacion simulada + trazas)
-  run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T]
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T] [--fusion-profile conservador|medio|firme]
                         ejecuta la etapa con voz (SDK 2.4.3 por defecto); al terminar descarga, verifica
-                        con SHA-256 y genera el informe
+                        con SHA-256 y genera el informe (y el de fusion espacial si hay fusion.bin)
+  bench [RUN]           coste de la fusion espacial en la placa con los eventos reales de RUN (sin gafas)
   sdks                  SDK instalados en la placa, hashes y binarios compilados
   prune [--yes]         borra de la placa las ejecuciones ya descargadas y verificadas (sin --yes solo las lista)
   fetch [RUN]           descarga una ejecucion (o todas las que falten)
   report [RUN ...]      informe de ejecuciones ya descargadas (por defecto todas)
   stages                lista de etapas
 
-Etapas: E0 E0n E1 E2 E2cb E2p0 E3 E4 E5 E5d E5r   Guiones: estandar marcha quieto recuperacion oclusion
+Etapas: E0 E0n E1 E2 E2cb E2p0 E2f E3 E4 E4f E5 E5d E5r   Guiones: estandar marcha quieto recuperacion oclusion
 SDK: 2.4.3 por defecto (CARINA_SDK=2.4.1 o --sdk 2.4.1 para la referencia)
 EOF
 }
@@ -77,6 +79,20 @@ cmd_run() {
   fi
   cmd_fetch "$(basename "$remote_out")"
   cmd_report "$RESULTS/$(basename "$remote_out")"
+  if [[ -s "$RESULTS/$(basename "$remote_out")/trace/fusion.bin" ]]; then
+    "$PY" "$REPO_DIR/tools/spatial_fusion/sf_live_report.py" "$RESULTS/$(basename "$remote_out")" || true
+  fi
+}
+
+cmd_bench() {
+  local run="${1:-20261211_172407_E4_sdk243}"
+  local base="$ANDA_ROOT/Results/unoq-carina-lab-20261211/runs"
+  local ev; ev="$(mktemp -d "$ANDA_ROOT/Cache/sfbench.XXXX")/events.bin"
+  CARINA_LAB_RUNS="$base" "$PY" "$REPO_DIR/tools/spatial_fusion/sf_parity.py" "$run" --export "$ev"
+  "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR/.runtime/sf_bench"
+  scp -q "$ev" "$HOST:$REMOTE_DIR/.runtime/sf_bench/events.bin"
+  "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab bench .runtime/sf_bench/events.bin && rm -f .runtime/sf_bench/events.bin"
+  rm -rf "$(dirname "$ev")"
 }
 
 cmd_fetch() {
@@ -151,6 +167,7 @@ case "${1:-}" in
   stages) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab stages" ;;
   sdks) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab sdks" ;;
   prune) shift; cmd_prune "$@" ;;
+  bench) shift; cmd_bench "$@" ;;
   -h|--help|"") usage ;;
   *) echo "comando desconocido: $1" >&2; usage; exit 2 ;;
 esac
