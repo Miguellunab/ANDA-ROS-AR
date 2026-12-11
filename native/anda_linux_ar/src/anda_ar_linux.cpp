@@ -55,6 +55,7 @@ using XRCameraProviderHandle = void*;
 #include "../../carina_lab/lab_trace.hpp"
 #include "../../viture_bridge/include/anda_spatial_fusion.hpp"
 #include "carina_tracking.hpp"
+#include "../../viture_bridge/include/anda_remote_diag.hpp"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -227,6 +228,14 @@ struct AppConfig {
     // Fusion espacial IMU + Carina (anda_spatial_fusion.hpp, docs/ANDA_UNOQ_SPATIAL_FUSION.md)
     std::string spatial_fusion = "off";     // off | on (dibuja y envia la pose fusionada) | shadow (solo registra)
     std::string fusion_profile = "medio";   // conservador | medio | firme
+    // Diagnostico remoto (anda_remote_diag.hpp, docs/ANDA_UNOQ_REMOTE_DIAG.md): el Mac recibe lo que se active
+    int diag_port = 0;                       // 0 = desactivado; las imagenes usan diag_port + 1
+    std::string diag_sources = "pose,imu,stereo,rgb,scene,perf,events";   // fuentes PERMITIDAS (rgb/estereo arrancan camaras)
+    int diag_stereo_div = 3;
+    int diag_rgb_div = 1;
+    int diag_preroll_mb = 16;
+    double diag_burst_s = 4.0;
+    std::string diag_label;
 };
 
 struct ImuState {
@@ -324,6 +333,8 @@ static std::atomic<uint64_t> g_fusion_n{0};
 static std::atomic<uint64_t> g_fusion_rot_blend{0};
 static std::atomic<uint64_t> g_fusion_trans_blend{0};
 static SharedState g_state;
+static anda_diag::Streamer g_diag;
+static bool g_diag_on = false;   // se fija una vez en main, antes de crear hilos
 static ImuState g_imu;
 static RgbFrameBuffer g_rgb;
 static std::atomic<bool> g_running{true};
@@ -369,6 +380,7 @@ static void ar_log(const char* fmt, ...) {
     va_start(ap, fmt);
     std::vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    if (g_diag_on) g_diag.event("NATIVE_LOG", "%.400s", msg);
     double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_log_t0).count();
     std::lock_guard<std::mutex> lk(g_log_mtx);
     std::printf("[+%7.3fs] %s\n", elapsed_s, msg);
@@ -416,6 +428,7 @@ static void imu_cb(float* imu, double ts) {
         g_trace.imu.push(&tr);
     }
     if (g_fusion) g_fusion->push_imu(ts, imu, imu + 3);
+    if (g_diag_on) g_diag.push_imu(now_ns, ts, imu);
     std::lock_guard<std::mutex> lk(g_imu.mtx);
     std::memcpy(g_imu.last_imu, imu, sizeof(float) * 6);
     g_imu.last_imu_ts = ts;
@@ -480,6 +493,7 @@ static void pose_cb_lab(float* pose, double ts) {
         g_cbpose[3] = q[0]; g_cbpose[4] = q[1]; g_cbpose[5] = q[2]; g_cbpose[6] = q[3];
         g_cbpose_ns = now_ns;
     }
+    if (g_diag_on) g_diag.push_posecb(now_ns, ts, pose);
     if (g_trace.enabled()) {
         lab::PoseCbRec tr{};
         tr.mono_ns = now_ns;
@@ -513,6 +527,7 @@ static void stereo_cb(char* l0, char* r0, char* /*l1*/, char* /*r1*/,
         lab::image_stats(reinterpret_cast<const uint8_t*>(r0), w, h, tr.mean_r, tr.grad_r);
         g_trace.stereo.push(&tr);
     }
+    if (g_diag_on) g_diag.push_stereo(steady_now_ns(), ts, w, h, l0, r0);
     uint64_t n = ++g_state.stereo_cb_count;
     if (n == 1 || (n % 30) == 0) {
         double ml = sample_mean_u8(reinterpret_cast<const uint8_t*>(l0), w, h);
@@ -530,6 +545,7 @@ static void rgb_cb(const XRCameraFrame* frame, void* /*user_data*/) {
         return;
     }
     const uint64_t cap_ns = steady_now_ns();
+    if (g_diag_on) g_diag.push_rgb(cap_ns, frame->width, frame->height, frame->sequence, frame->timestamp, frame->data, frame->size);
     {
         std::lock_guard<std::mutex> lk(g_rgb.mtx);
         g_rgb.jpeg.assign(frame->data, frame->data + frame->size);
@@ -682,6 +698,32 @@ static bool extract_string_for_key(const char* buf, size_t len, const char* key_
         ++p;
     }
     return p < end && *p == '"';
+}
+
+// Diagnostico remoto: referencias visuales (marco relativo, el mismo que recibe el render) + parametros de render.
+static void diag_push_scene(const std::vector<Quad3D>& quads, const std::vector<LineSeg3D>& lines, uint64_t gen) {
+    std::string j;
+    j.reserve(256 + quads.size() * 120 + lines.size() * 80);
+    char b[160];
+    std::snprintf(b, sizeof(b), "{\"gen\":%llu,\"hfov\":%.2f,\"eye_height\":%.3f,\"cx\":%.1f,\"cy\":%.1f,\"pitch\":%.2f,\"yaw\":%.2f,\"roll\":%.2f,\"predict_ms\":%.1f,\"quads\":[",
+                  static_cast<unsigned long long>(gen), g_cfg.hfov_deg, g_cfg.eye_height, g_cfg.cx_offset_px, g_cfg.cy_offset_px,
+                  g_cfg.pitch_offset_deg, g_cfg.yaw_offset_deg, g_cfg.roll_offset_deg, g_cfg.predict_ms);
+    j += b;
+    for (size_t i = 0; i < quads.size(); ++i) {
+        const Quad3D& q = quads[i];
+        std::snprintf(b, sizeof(b), "%s[[%.3f,%.3f,%.3f],[%.3f,%.3f,%.3f],[%.3f,%.3f,%.3f],[%.3f,%.3f,%.3f],%.2f]", i ? "," : "",
+                      q.v[0].x, q.v[0].y, q.v[0].z, q.v[1].x, q.v[1].y, q.v[1].z, q.v[2].x, q.v[2].y, q.v[2].z,
+                      q.v[3].x, q.v[3].y, q.v[3].z, q.opacity);
+        j += b;
+    }
+    j += "],\"lines\":[";
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const LineSeg3D& l = lines[i];
+        std::snprintf(b, sizeof(b), "%s[[%.3f,%.3f,%.3f],[%.3f,%.3f,%.3f]]", i ? "," : "", l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z);
+        j += b;
+    }
+    j += "]}";
+    g_diag.push_scene(steady_now_ns(), j);
 }
 
 struct OpticsUpdateCmd {
@@ -1335,6 +1377,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                             g_state.udp_rx_count++;
                         }
                         g_state.has_nonempty_scene = nonempty;
+                        if (g_diag_on && g_diag.want(anda_diag::S_SCENE)) diag_push_scene(parsed_quads, parsed_lines, pkt_gen);
                     }
                 }
             }
@@ -1673,6 +1716,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             }
 
             float rel_out[7] = {};
+            float render_out[7] = {};
             uint64_t gen_out = 1;
             {
                 std::lock_guard<std::mutex> lk(g_state.mtx);
@@ -1783,6 +1827,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     std::memcpy(g_state.render_rel_pose, g_state.rel_pose, sizeof(g_state.render_rel_pose));
                 }
                 std::memcpy(rel_out, g_state.rel_pose, sizeof(rel_out));
+                std::memcpy(render_out, g_state.render_rel_pose, sizeof(render_out));
             }
 
             if (g_cfg.vio_diag && !diag_logged && !g_cfg.mock_mode && t_sec >= 3.5 &&
@@ -1801,6 +1846,38 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                        t_sec, sw, sh, ml, mr);
             }
 
+            if (g_diag_on && g_diag.want(anda_diag::S_POSE)) {
+                anda_diag::PoseRec dr{};
+                dr.t_req_ns = poll_req_ns;
+                dr.t_done_ns = sample_mono_ns;
+                dr.gen = gen_out;
+                dr.rc = rc;
+                dr.status = status;
+                dr.pred_rc = pred_rc;
+                dr.pred_status = pred_status;
+                std::memcpy(dr.raw, pose, sizeof(dr.raw));
+                if (pred_ok) std::memcpy(dr.pred, pred_pose, sizeof(dr.pred));
+                std::memcpy(dr.rel, rel_out, sizeof(dr.rel));
+                std::memcpy(dr.render_rel, render_out, sizeof(dr.render_rel));
+                if (g_fusion && fus.valid) anda_sf::Fusion::extrapolate(fus, 0.0, dr.fused);   // tambien en shadow
+                dr.fus_mode = g_fusion ? (g_fusion_live.load() ? 1 : 2) : 0;
+                dr.fus_valid = fus.valid ? 1 : 0;
+                dr.fus_flags = fus.flags;
+                dr.dev_mm = static_cast<float>(fus.dev_m * 1000.0);
+                dr.dev_deg = static_cast<float>(fus.dev_deg);
+                dr.innov_mm = static_cast<float>(fus.innov_m * 1000.0);
+                dr.innov_deg = static_cast<float>(fus.innov_deg);
+                dr.speed_mps = static_cast<float>(pose_speed_ema);
+                dr.lines_visible = g_state.has_nonempty_scene.load() ? 1 : 0;
+                dr.drift_suspect = g_state.vio_drift_suspect.load() ? 1 : 0;
+                dr.recovery_flags = level1_pending ? 1 : 0;
+                dr.imu_count = g_state.imu_cb_count.load();
+                dr.stereo_count = g_state.stereo_cb_count.load();
+                dr.rgb_count = g_state.rgb_cb_count.load();
+                dr.posecb_count = g_posecb_count.load();
+                g_diag.push_pose(dr, sample_mono_ns);
+            }
+            if (g_diag_on) g_diag.note_tracking(status == 0, sample_mono_ns, "status!=0");
             const bool send_udp_now = ((now - last_udp_tx_tp) >= tx_gate) ||
                                       (status != prev_tx_status) ||
                                       (gen_out != prev_tx_gen);
@@ -1902,6 +1979,26 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             g_state.vio_drift_suspect = false;
 
             g_state.pose_poll_err++;
+            if (g_diag_on) {
+                if (g_diag.want(anda_diag::S_POSE)) {
+                    anda_diag::PoseRec dr{};
+                    dr.t_req_ns = poll_req_ns;
+                    dr.t_done_ns = sample_mono_ns;
+                    dr.rc = rc;
+                    dr.status = status;
+                    dr.pred_rc = pred_rc;
+                    dr.pred_status = pred_status;
+                    dr.raw[3] = dr.pred[3] = dr.fused[3] = dr.rel[3] = dr.render_rel[3] = 1.0f;
+                    dr.fus_mode = g_fusion ? (g_fusion_live.load() ? 1 : 2) : 0;
+                    dr.recovery_flags = (level1_pending ? 1 : 0) | 2;   // bit1: error de la consulta SDK
+                    dr.imu_count = g_state.imu_cb_count.load();
+                    dr.stereo_count = g_state.stereo_cb_count.load();
+                    dr.rgb_count = g_state.rgb_cb_count.load();
+                    dr.posecb_count = g_posecb_count.load();
+                    g_diag.push_pose(dr, sample_mono_ns);
+                }
+                g_diag.note_tracking(false, sample_mono_ns, "error de consulta SDK");
+            }
             hide_lines_now();
             stable_timer_active = false;
             if (!err_timer_active) {
@@ -2640,6 +2737,20 @@ int main(int argc, const char* argv[]) {
             g_cfg.spatial_fusion = argv[++i];
         } else if (std::strcmp(argv[i], "--fusion-profile") == 0 && i + 1 < argc) {
             g_cfg.fusion_profile = argv[++i];
+        } else if (std::strcmp(argv[i], "--diag-port") == 0 && i + 1 < argc) {
+            g_cfg.diag_port = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--diag-sources") == 0 && i + 1 < argc) {
+            g_cfg.diag_sources = argv[++i];
+        } else if (std::strcmp(argv[i], "--diag-stereo-div") == 0 && i + 1 < argc) {
+            g_cfg.diag_stereo_div = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--diag-rgb-div") == 0 && i + 1 < argc) {
+            g_cfg.diag_rgb_div = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--diag-preroll-mb") == 0 && i + 1 < argc) {
+            g_cfg.diag_preroll_mb = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--diag-burst-s") == 0 && i + 1 < argc) {
+            g_cfg.diag_burst_s = std::atof(argv[++i]);
+        } else if (std::strcmp(argv[i], "--diag-label") == 0 && i + 1 < argc) {
+            g_cfg.diag_label = argv[++i];
         } else if (std::strcmp(argv[i], "--hud") == 0) {
             g_cfg.show_hud = true;
         } else if (std::strcmp(argv[i], "--diag-anchor") == 0) {
@@ -2736,6 +2847,76 @@ int main(int argc, const char* argv[]) {
         return 2;
     }
 
+    // ---- Diagnostico remoto: el Mac se conecta a diag_port (telemetria) y diag_port+1 (imagenes)
+    bool diag_rgb_only = false;   // la camara RGB solo la pide el diagnostico (no hay visor/ROS que consuma el TCP 50053)
+    if (g_cfg.diag_port > 0) {
+        anda_diag::Options o;
+        o.port = g_cfg.diag_port;
+        o.allowed = 0;
+        {
+            std::string src = g_cfg.diag_sources;
+            size_t pos = 0;
+            while (pos <= src.size()) {
+                size_t e = src.find(',', pos);
+                if (e == std::string::npos) e = src.size();
+                const std::string n = src.substr(pos, e - pos);
+                if (n == "pose") o.allowed |= anda_diag::S_POSE;
+                else if (n == "imu") o.allowed |= anda_diag::S_IMU;
+                else if (n == "stereo") o.allowed |= anda_diag::S_STEREO;
+                else if (n == "rgb") o.allowed |= anda_diag::S_RGB;
+                else if (n == "scene") o.allowed |= anda_diag::S_SCENE;
+                else if (n == "perf") o.allowed |= anda_diag::S_PERF;
+                else if (n == "events") o.allowed |= anda_diag::S_EVENTS;
+                else if (n == "posecb") o.allowed |= anda_diag::S_POSECB;
+                else if (!n.empty()) fprintf(stderr, "Warning: --diag-sources: fuente desconocida '%s'\n", n.c_str());
+                pos = e + 1;
+            }
+        }
+        o.initial = anda_diag::S_POSE | anda_diag::S_SCENE | anda_diag::S_PERF | anda_diag::S_EVENTS;   // el Mac pide el resto
+        o.stereo_div = g_cfg.diag_stereo_div;
+        o.rgb_div = g_cfg.diag_rgb_div;
+        o.preroll_mb = g_cfg.diag_preroll_mb;
+        o.burst_s = g_cfg.diag_burst_s;
+        o.label = g_cfg.diag_label;
+        g_diag.perf_extra = [] {
+            char b[640];
+            const uint64_t fn = g_fusion_n.load();
+            std::snprintf(b, sizeof(b),
+                          "\"pose_ok\":%llu,\"pose_stable\":%llu,\"pose_err\":%llu,\"imu_cb\":%llu,\"stereo_cb\":%llu,\"rgb_cb\":%llu,"
+                          "\"posecb\":%llu,\"vsync\":%llu,\"render_frames\":%llu,\"dropped_frames\":%llu,\"udp_tx\":%llu,\"udp_rx\":%llu,"
+                          "\"drift_events\":%llu,\"fusion_us\":%.1f,\"fusion_rot_blend\":%llu,\"fusion_trans_blend\":%llu",
+                          static_cast<unsigned long long>(g_state.pose_poll_ok.load()), static_cast<unsigned long long>(g_state.pose_poll_stable.load()),
+                          static_cast<unsigned long long>(g_state.pose_poll_err.load()), static_cast<unsigned long long>(g_state.imu_cb_count.load()),
+                          static_cast<unsigned long long>(g_state.stereo_cb_count.load()), static_cast<unsigned long long>(g_state.rgb_cb_count.load()),
+                          static_cast<unsigned long long>(g_posecb_count.load()), static_cast<unsigned long long>(g_vsync_count.load()),
+                          static_cast<unsigned long long>(g_state.render_frames.load()), static_cast<unsigned long long>(g_state.dropped_frames.load()),
+                          static_cast<unsigned long long>(g_state.udp_tx_count.load()), static_cast<unsigned long long>(g_state.udp_rx_count.load()),
+                          static_cast<unsigned long long>(g_state.vio_drift_events.load()),
+                          fn ? static_cast<double>(g_fusion_ns_sum.load()) / static_cast<double>(fn) / 1000.0 : 0.0,
+                          static_cast<unsigned long long>(g_fusion_rot_blend.load()), static_cast<unsigned long long>(g_fusion_trans_blend.load()));
+            return std::string(b);
+        };
+        g_diag.on_command = [](const std::string& cmd, double v) {
+            if (cmd == "spatial_fusion" && g_fusion) {
+                g_fusion_live = v > 0.5;
+                ar_log("Spatial fusion %s (diagnostico remoto)", v > 0.5 ? "ON" : "SHADOW");
+                if (g_trace.enabled()) g_trace.event("FUSION_MODE", "%s via diag", v > 0.5 ? "on" : "shadow");
+            }
+        };
+        if ((o.allowed & anda_diag::S_RGB) && !g_cfg.use_rgb_cam) {
+            g_cfg.use_rgb_cam = true;
+            diag_rgb_only = true;
+        }
+        if ((o.allowed & anda_diag::S_POSECB) && !g_cfg.sdk_pose_cb) g_cfg.sdk_pose_cb = true;
+        if (g_diag.start(o)) {
+            g_diag_on = true;
+            ar_log("Diagnostico remoto activo: telemetria TCP %d, imagenes TCP %d (fuentes permitidas: %s)", o.port, o.port + 1,
+                   g_cfg.diag_sources.c_str());
+        } else {
+            fprintf(stderr, "Warning: el diagnostico remoto no pudo abrir sus puertos; ANDA sigue sin el\n");
+        }
+    }
+
     XRDeviceProviderHandle handle = nullptr;
     XRCameraProviderHandle cam_handle = nullptr;
     int selected_pid = 0;
@@ -2782,7 +2963,7 @@ int main(int argc, const char* argv[]) {
 
     std::thread worker(sdk_and_udp_worker, &handle, selected_pid);
     std::thread rgb_srv;
-    if (cam_handle != nullptr) {
+    if (cam_handle != nullptr && !diag_rgb_only) {
         rgb_srv = std::thread(rgb_tcp_server_worker);
     }
 
@@ -2801,6 +2982,7 @@ int main(int argc, const char* argv[]) {
     g_rgb.cv.notify_all();
     if (worker.joinable()) worker.join();
     if (rgb_srv.joinable()) rgb_srv.join();
+    if (g_diag_on) g_diag.event("NATIVE_EXIT", "cierre de ANDA");
 
 #ifndef ANDA_NO_VITURE_SDK
     if (cam_handle) {

@@ -4,6 +4,9 @@ Formato basado en *Keep a Changelog*; versionado `<plataforma>-vX.Y.Z[-rc.N|-pre
 
 ## [Sin publicar]
 
+### UNO Q · diagnóstico remoto (`agent/claude/unoq-remote-diag`)
+* Emisor ligero en `anda_ar_linux` (`--diag`) y estación Mac `tools/remote_diag/anda-diag` (panel, grabación sincronizada, `replay`, `report`, `inspect`): cámaras RGB/estéreo originales, poses cruda/fusionada/render, IMU, escena, rendimiento y eventos; fuentes activables en caliente, pre-roll/ráfaga al perder el seguimiento. Ver `docs/ANDA_UNOQ_REMOTE_DIAG.md`.
+
 # macOS (`macos-v…`)
 
 ## [0.3.6-rc.1] · 2026-12-10 · primera candidata estable

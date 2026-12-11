@@ -33,7 +33,7 @@ Uso: scripts/carina-lab <comando> [opciones]
   build [--sdk V|all]   compila carina_probe y anda_ar_linux para cada SDK en .runtime/native/sdk-<V>/
   sdks                  muestra los SDK instalados, sus hashes y que binarios hay compilados
   stages                lista las etapas
-  run ETAPA [--sdk 2.4.3|2.4.1] [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO]
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO] [--diag]
             [--fusion-profile conservador|medio|firme]   (E2f/E4f; medio por defecto)
   bench EVENTOS         coste de la fusion espacial en la placa (sin gafas): compila sf_replay y lo mide
                         ejecuta una etapa con el guion indicado (voz en el Mac con tools/carina_lab/carina-lab-mac)
@@ -172,9 +172,10 @@ PY
 
 cmd_run() {
   local stage="${1:?falta ETAPA}"; shift
-  local script="estandar" note="" sdkv="$CARINA_SDK" fprof="medio"
+  local script="estandar" note="" sdkv="$CARINA_SDK" fprof="medio" diag=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --diag) diag=1; shift ;;   # diagnostico remoto: el Mac se conecta a 50060/50061 (tools/remote_diag/anda-diag live)
       --sdk) sdkv="$2"; shift 2 ;;
       --fusion-profile) fprof="$2"; shift 2 ;;
       --script) script="$2"; shift 2 ;;
@@ -201,6 +202,13 @@ cmd_run() {
   local cargs; read -r -a cargs <<< "$(calib_args)"
   local nat_common=(--log-file "$out/native.log" --trace "$out/trace" --display-mode keep --brightness 1
                     --udp-out-port 50061 --udp-in-port 50062 --stats-file "$out/native_metrics.json" ${cargs[@]+"${cargs[@]}"})
+  local diag_args=()
+  if [[ "$diag" == 1 ]]; then
+    case "$stage" in
+      E0|E0n|E5|E5d|E5r) echo "AVISO: --diag no aplica a $stage (sonda sin emisor); se ignora" >&2 ;;
+      *) diag_args=(--diag-port 50060 --diag-label "$stage${note:+ $note}"); nat_common+=("${diag_args[@]}") ;;
+    esac
+  fi
   local cmd=() ready_args=() sig_args=()
   case "$stage" in
     E0)  cmd=("$probe" --out "$out" --poll-hz 500 --predict-ms 12 --cache-dir "$ANDA_VITURE_CACHE")
@@ -219,10 +227,10 @@ cmd_run() {
               --spatial-fusion on --fusion-profile "$fprof") ;;
     E3)  cmd=(bash -c "\"$probe\" --load-only --load-threads 2 --load-duty 0.45 & L=\$!; trap 'kill \$L 2>/dev/null' EXIT INT TERM; \"$nat\" ${nat_common[*]} --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb") ;;
     E4)  cmd=(env VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$bindir" ANDA_VITURE_CACHE="$ANDA_VITURE_CACHE" "$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
-              --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb)
+              --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb ${diag_args[@]+"${diag_args[@]}"})
          sig_args=(--signal-leader) ;;
     E4f) cmd=(env VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$bindir" ANDA_VITURE_CACHE="$ANDA_VITURE_CACHE" "$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
-              --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb --spatial-fusion on --fusion-profile "$fprof")
+              --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb --spatial-fusion on --fusion-profile "$fprof" ${diag_args[@]+"${diag_args[@]}"})
          sig_args=(--signal-leader) ;;
     E5)  cmd=("$probe" --out "$out" --poll-hz 200 --cycle-l2 15 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
          ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
