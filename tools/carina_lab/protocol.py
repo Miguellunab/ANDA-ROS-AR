@@ -52,6 +52,13 @@ SCRIPTS = {
         ("destapar2", 6, "Destapa y sigue caminando."),
         ("quieto2", 15, "Para. Quedate completamente quieto mirando al suelo."),
     ],
+    "demo": [
+        ("de_pie", 8, "Con las gafas puestas, quieto de pie mirando al suelo."),
+        ("marcha", 30, "Camina y gira normal. Si las lineas desaparecen, quedate quieto hasta que vuelvan y sigue."),
+        ("tapar", 3, "Tapa las camaras con la mano dos segundos y destapalas."),
+        ("marcha2", 40, "Sigue caminando. Si las lineas desaparecen, quedate quieto hasta que vuelvan."),
+        ("parada", 8, "Para y quedate quieto mirando al suelo."),
+    ],
     "quieto": [
         ("soporte", 60, "Gafas quietas sobre el soporte, apuntando a una zona con textura. No las toques."),
     ],
