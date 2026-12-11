@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -140,5 +141,45 @@ inline bool acquiring(Clock::duration elapsed, bool acquired, bool sensors_live)
 inline bool first_loss_needs_reset(Clock::duration lost, bool sensors_live) {
     return lost >= (sensors_live ? 5s : 1s);
 }
+
+
+// Quietud de la cabeza a partir de la IMU (ventana de 1 s). En el UNO Q, Carina solo se
+// reinicializa con la cabeza quieta: los reinicios L1/L2 mientras la persona camina no
+// recuperan (S1/S2 2026-12-11) y alargan la recuperacion. Umbrales validados offline en
+// S1-S3: separa marcha de reposo sin falsos positivos durante la marcha.
+class Stillness {
+public:
+    static constexpr double window_s = 1.0;
+    static constexpr double max_acc_std = 0.25;   // m/s^2, desviacion de |a|
+    static constexpr double max_gyro = 0.35;      // rad/s, maximo del rms por vuelta
+
+    // Devuelve cuantos segundos lleva quieta (0 si no lo esta).
+    double update(double t, double acc_mag, double gyro) {
+        win_.push_back({t, acc_mag, gyro});
+        while (!win_.empty() && t - win_.front().t > window_s) win_.pop_front();
+        bool still = false;
+        if (win_.size() >= 10 && t - win_.front().t >= 0.9 * window_s) {
+            double m = 0.0, g = 0.0;
+            for (const auto& w : win_) { m += w.a; g = std::max(g, w.g); }
+            m /= static_cast<double>(win_.size());
+            double v = 0.0;
+            for (const auto& w : win_) v += (w.a - m) * (w.a - m);
+            v /= static_cast<double>(win_.size());
+            still = std::sqrt(v) < max_acc_std && g < max_gyro;
+        }
+        if (!still) { since_ = -1.0; return 0.0; }
+        if (since_ < 0.0) since_ = t;
+        return t - since_;
+    }
+
+private:
+    struct S { double t, a, g; };
+    std::deque<S> win_;
+    double since_ = -1.0;
+};
+
+// Politica de recuperacion con los sensores vivos: no reiniciar con la cabeza en movimiento.
+// Con quietud sostenida: L1 a los min_lost_s; si sigue perdido, L2 tras l2_after_l1_s.
+constexpr double still_needed_s = 0.8;
 
 }  // namespace carina_tracking

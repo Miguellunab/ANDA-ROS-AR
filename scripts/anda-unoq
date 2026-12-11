@@ -116,6 +116,7 @@ Opciones de run / record:
   --duration S              Duracion maxima en segundos (util para benchmarks)
   --trace DIR               Laboratorio Carina: trazas binarias del nativo (IMU, estereo, pose, render)
   --sdk-pose-cb / --sdk-vsync-cb  Registra los callbacks de pose VIO y VSync del SDK (como macOS)
+  --recovery-still on|off   on (defecto): L1/L2 solo con la cabeza quieta
   --recovery on|observe     observe: registra disparos de recuperacion sin reset/L2 (solo laboratorio)
   --render-pose pred|poll|cb  Pose usada por el render (pred = predict_ms, por defecto)
   --spatial-fusion off|on|shadow  Fusion IMU + Carina para render y nucleo (on), solo registro (shadow) u off
@@ -331,7 +332,7 @@ cmd_run_or_record() {
           record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"; shift
         fi
         ;;
-      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid|--trace|--recovery|--render-pose|--spatial-fusion|--fusion-profile|--diag-port|--diag-sources|--diag-stereo-div|--diag-rgb-div|--diag-preroll-mb|--diag-burst-s|--diag-label)
+      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid|--trace|--recovery|--recovery-still|--render-pose|--spatial-fusion|--fusion-profile|--diag-port|--diag-sources|--diag-stereo-div|--diag-rgb-div|--diag-preroll-mb|--diag-burst-s|--diag-label)
         ar_extra+=("$1" "${2:?falta valor para $1}"); shift 2
         ;;
       --diag) ar_extra+=(--diag-port 50060); shift ;;
