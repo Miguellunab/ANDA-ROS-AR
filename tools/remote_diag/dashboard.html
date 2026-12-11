@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>ANDA · diagnóstico remoto UNO Q</title>
+<style>
+:root{--bg:#0f1318;--p:#171d25;--b:#2a323d;--t:#d8dee6;--m:#8a96a5;--ok:#3ecf7a;--bad:#ff4d4d;--warn:#f0b429;--raw:#ff7a59;--fus:#4dd2ff;--ren:#b794f6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:12px/1.35 -apple-system,Menlo,monospace}
+header{display:flex;gap:10px;align-items:center;padding:6px 10px;background:var(--p);border-bottom:1px solid var(--b);flex-wrap:wrap}
+.pill{padding:2px 8px;border-radius:10px;background:#222a34;color:var(--m)}.pill.ok{background:#12351f;color:var(--ok)}.pill.bad{background:#401818;color:var(--bad)}
+button{background:#222a34;color:var(--t);border:1px solid var(--b);border-radius:5px;padding:4px 10px;cursor:pointer;font:inherit}button:hover{background:#2c3643}
+button.rec{background:#5a1a1a;border-color:#a33}button.rec.on{background:#c0392b}
+#banner{font-size:20px;font-weight:700;padding:4px 14px;border-radius:6px}.okb{background:#12351f;color:var(--ok)}.lostb{background:#5a1a1a;color:#fff;animation:bl 0.8s infinite}
+@keyframes bl{50%{background:#a32222}}
+main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:8px;padding:8px}
+.card{background:var(--p);border:1px solid var(--b);border-radius:6px;padding:6px}h3{margin:0 0 4px;font-size:11px;color:var(--m);text-transform:uppercase;letter-spacing:.06em;display:flex;justify-content:space-between}
+.imgs{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:6px}.imgs img{width:100%;background:#000;aspect-ratio:16/10;object-fit:contain;display:block}
+canvas{width:100%;height:110px;display:block;background:#0b0f14;border-radius:3px}
+#log{height:210px;overflow:auto;font-size:11px}#log div{padding:1px 4px;border-bottom:1px solid #1d242d}.k-TRACK_LOST,.k-HANDLER_ERROR,.k-BOARD_DISCONNECT{color:var(--bad)}.k-TRACK_OK{color:var(--ok)}.k-MARK{color:var(--warn);font-weight:700}.k-PREROLL{color:var(--fus)}
+table{width:100%;border-collapse:collapse}td,th{padding:1px 6px;text-align:left;border-bottom:1px solid #1d242d}.src{display:inline-flex;align-items:center;gap:4px;margin-right:8px}
+.small{color:var(--m)}label{cursor:pointer}select{background:#222a34;color:var(--t);border:1px solid var(--b);border-radius:4px;padding:2px}
+.legend span{margin-right:10px}.legend i{display:inline-block;width:10px;height:3px;margin-right:3px;vertical-align:middle}
+</style></head><body>
+<header>
+  <b>ANDA · UNO Q</b>
+  <span id="conn" class="pill">—</span><span id="clk" class="pill">reloj —</span><span id="addr" class="small"></span>
+  <span id="banner" class="okb">…</span>
+  <span id="fus" class="pill">fusión —</span>
+  <button id="rec" class="rec">● Grabar</button>
+  <button id="mark" title="Barra espaciadora">⚑ Marca (espacio)</button>
+  <button id="burst" title="Vuelca el pre-roll y manda ritmo completo unos segundos">⏱ Ráfaga</button>
+  <span id="recinfo" class="small"></span>
+</header>
+<main>
+<section>
+  <div class="card"><h3><span>Fuentes (se activan en la placa en caliente)</span><span class="small" id="srcnote"></span></h3>
+    <div id="srcs"></div>
+    <div style="margin-top:4px">Estéreo 1 de cada <select id="sdiv"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>6</option><option>10</option></select>
+      ojos <select id="smask"><option value="3">L+R</option><option value="1">solo L</option><option value="2">solo R</option></select>
+      RGB 1 de cada <select id="rdiv"><option selected>1</option><option>2</option><option>3</option><option>5</option></select>
+      <button id="fusbtn">Alternar fusión on/shadow</button></div></div>
+  <div class="card" style="margin-top:8px"><h3><span>Imágenes originales del SDK</span><span class="small" id="imgnote"></span></h3>
+    <div class="imgs"><div><img id="rgb" alt="RGB"><div class="small" id="rgbs"></div></div>
+    <div><img id="L" alt="L"><div class="small" id="Ls"></div></div><div><img id="R" alt="R"><div class="small" id="Rs"></div></div></div></div>
+  <div class="card" style="margin-top:8px"><h3><span>Seguimiento y desviaciones (30 s)</span>
+    <span class="legend"><span><i style="background:var(--raw)"></i>Carina</span><span><i style="background:var(--fus)"></i>fusión</span><span><i style="background:var(--warn)"></i>|fusión−Carina|</span></span></h3>
+    <canvas id="c_step"></canvas><div class="small">salto entre consultas (mm) — pose cruda vs fusionada</div>
+    <canvas id="c_rot"></canvas><div class="small">giro entre consultas (°) y desviación angular de la fusión</div>
+    <canvas id="c_dev"></canvas><div class="small">desviación fusión−Carina (mm) · velocidad (m/s) · estado (franja roja = sin seguimiento)</div></div>
+</section>
+<section>
+  <div class="card"><h3><span>Mapa (marco relativo) · referencias que se dibujan</span><span class="small" id="scenenote"></span></h3><canvas id="c_map" style="height:300px"></canvas></div>
+  <div class="card" style="margin-top:8px"><h3><span>Rendimiento de la placa</span><span class="small" id="perfnote"></span></h3>
+    <canvas id="c_cpu"></canvas><div class="small">CPU por núcleo (%) · temperatura (°C, línea amarilla) · cola de imágenes</div>
+    <table id="rates"></table><div class="small" id="threads" style="margin-top:4px"></div></div>
+  <div class="card" style="margin-top:8px"><h3><span>Eventos</span><span class="small">espacio = marca</span></h3><div id="log"></div></div>
+  <div class="card" style="margin-top:8px"><h3><span>Estadísticas de imagen (calculadas en el Mac)</span></h3><table id="imst"></table></div>
+</section></main>
+<script>
+const $=id=>document.getElementById(id);const SRC=['pose','imu','stereo','rgb','scene','perf','events'];const BIT={pose:1,imu:2,stereo:4,rgb:8,scene:16,perf:32,events:64,posecb:128};
+let S=null,srcBuilt=false,lastL=-1,lastR=-1;
+$('rgb').src='/rgb.mjpg';
+function post(o){return fetch('/api/ctl',{method:'POST',body:JSON.stringify(o)}).then(r=>r.json())}
+function buildSrc(){const el=$('srcs');el.innerHTML='';for(const n of SRC){const l=document.createElement('label');l.className='src';l.innerHTML=`<input type="checkbox" data-s="${n}"> ${n} <span class="small" id="r_${n}"></span>`;el.appendChild(l)}
+ el.onchange=()=>{const on=[...el.querySelectorAll('input:checked')].map(i=>i.dataset.s);post({sources:on})};srcBuilt=true}
+buildSrc();
+$('sdiv').onchange=e=>post({stereo_div:+e.target.value});$('smask').onchange=e=>post({stereo_mask:+e.target.value});$('rdiv').onchange=e=>post({rgb_div:+e.target.value});
+$('rec').onclick=()=>post({record:!(S&&S.rec)});$('mark').onclick=()=>post({mark:'marca del operador'});$('burst').onclick=()=>post({burst_now:1});
+let fusOn=true;$('fusbtn').onclick=()=>{fusOn=!fusOn;post({spatial_fusion:fusOn})};
+addEventListener('keydown',e=>{if(e.code==='Space'&&e.target.tagName!=='SELECT'&&e.target.tagName!=='INPUT'){e.preventDefault();post({mark:'marca del operador'})}});
+function plot(cv,series,opt){const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==w*dpr){cv.width=w*dpr;cv.height=h*dpr}
+ const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);const T=opt.t,tmin=opt.tmin??-30,tmax=0;const X=t=>(t-tmin)/(tmax-tmin)*w;
+ if(opt.ok){g.fillStyle='rgba(255,60,60,.22)';let s=null;for(let i=0;i<T.length;i++){if(!opt.ok[i]&&s===null)s=T[i];if((opt.ok[i]||i===T.length-1)&&s!==null){g.fillRect(X(s),0,Math.max(2,X(T[i])-X(s)),h);s=null}}}
+ let mx=opt.max||0;if(!mx){for(const s of series)for(const v of s.v)if(v!=null&&v>mx)mx=v;mx=Math.max(mx*1.1,opt.min_max||1)}
+ g.strokeStyle='#222c37';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke()}
+ for(const s of series){g.strokeStyle=s.c;g.lineWidth=s.w||1.2;g.beginPath();let st=false;for(let i=0;i<s.v.length;i++){const v=s.v[i];if(v==null){st=false;continue}const x=s.t?X(s.t[i]):X(T[i]),y=h-4-(v/mx)*(h-8);if(!st){g.moveTo(x,y);st=true}else g.lineTo(x,y)}g.stroke()}
+ g.fillStyle='#8a96a5';g.fillText(mx.toFixed(1),3,10)}
+function colorScale(i){return['#4dd2ff','#3ecf7a','#f0b429','#b794f6','#ff7a59','#ff6b9d'][i%6]}
+function drawMap(){const cv=$('c_map'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==w*dpr){cv.width=w*dpr;cv.height=h*dpr}
+ const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);const tr=S.series.rel,rn=S.series.render;if(!tr.length)return;
+ const cur=tr[tr.length-1];let pts=[];for(const p of tr)pts.push([p[0],p[2]]);const sc=S.scene;
+ const geo=[];if(sc){for(const q of sc.quads||[])for(const v of q.slice(0,4))geo.push([v[0],v[2]]);for(const l of sc.lines||[]){geo.push([l[0][0],l[0][2]]);geo.push([l[1][0],l[1][2]])}}
+ const all=pts.concat(geo);let x0=1e9,x1=-1e9,z0=1e9,z1=-1e9;for(const p of all){x0=Math.min(x0,p[0]);x1=Math.max(x1,p[0]);z0=Math.min(z0,p[1]);z1=Math.max(z1,p[1])}
+ const pad=1.0;x0-=pad;x1+=pad;z0-=pad;z1+=pad;const s=Math.min(w/(x1-x0),h/(z1-z0));const cx=(x0+x1)/2,cz=(z0+z1)/2;const P=p=>[w/2+(p[0]-cx)*s,h/2+(p[1]-cz)*s];
+ g.strokeStyle='#1d2630';for(let m=Math.ceil(x0);m<=x1;m++){const a=P([m,z0]),b=P([m,z1]);g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke()}for(let m=Math.ceil(z0);m<=z1;m++){const a=P([x0,m]),b=P([x1,m]);g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke()}
+ if(sc){g.fillStyle='rgba(62,207,122,.25)';g.strokeStyle='#3ecf7a';for(const q of sc.quads||[]){g.beginPath();q.slice(0,4).forEach((v,i)=>{const p=P([v[0],v[2]]);i?g.lineTo(...p):g.moveTo(...p)});g.closePath();g.fill();g.stroke()}
+  g.strokeStyle='#3ecf7a';g.lineWidth=2;for(const l of sc.lines||[]){g.beginPath();g.moveTo(...P([l[0][0],l[0][2]]));g.lineTo(...P([l[1][0],l[1][2]]));g.stroke()}g.lineWidth=1}
+ g.strokeStyle='#4dd2ff';g.beginPath();pts.forEach((p,i)=>{const q=P(p);i?g.lineTo(...q):g.moveTo(...q)});g.stroke();
+ const c=P([cur[0],cur[2]]);g.fillStyle=S.pose&&S.pose.ok?'#4dd2ff':'#ff4d4d';g.beginPath();g.arc(c[0],c[1],5,0,7);g.fill();
+ g.fillStyle='#8a96a5';g.fillText('x→  z↓ (m, 1 cuadrícula = 1 m)',4,12)}
+function fmt(v,d=1){return v==null?'—':(+v).toFixed(d)}
+function ev(e){const d=document.createElement('div');d.className='k-'+e.kind;d.textContent=(e.dt==null?'     ':(e.dt>=0?'+':'')+e.dt.toFixed(1).padStart(6)+'s ')+' '+e.kind+'  '+(e.detail||'');return d}
+async function tick(){try{S=await (await fetch('/api/state')).json()}catch(e){$('conn').className='pill bad';$('conn').textContent='sin panel';return}
+ const ok=S.tel&&S.img;$('conn').className='pill '+(S.tel?(S.img?'ok':'warn'):'bad');$('conn').textContent=S.replay?'REPRODUCCIÓN':(S.tel?(S.img?'placa conectada':'telemetría (sin imágenes)'):'esperando placa…');
+ $('addr').textContent=S.addr+(S.hello?' · '+(S.hello.label||'')+' pid '+S.hello.pid:'');$('clk').textContent=S.clock?`reloj ±${fmt(S.clock.rtt_ms/2,1)} ms`:'reloj —';
+ const p=S.pose;const b=$('banner');if(!p){b.className='okb';b.textContent='sin pose'}else if(p.ok){b.className='okb';b.textContent='SEGUIMIENTO OK'}else{b.className='lostb';b.textContent='SIN SEGUIMIENTO (rc='+p.rc+' st='+p.status+')'}
+ const fm=p?['off','fusión ON','fusión shadow'][p.fus_mode]:'—';$('fus').textContent=fm+(p&&p.fus_flags?' · flags '+p.fus_flags:'');
+ const r=$('rec');r.className='rec'+(S.rec?' on':'');r.textContent=S.rec?'■ Parar ('+S.rec.elapsed+' s)':'● Grabar';$('recinfo').textContent=S.rec?S.rec.dir.split('/').pop()+' · '+S.rec.mb+' MB':'';
+ for(const n of SRC){const i=document.querySelector(`input[data-s=${n}]`);if(i&&document.activeElement!==i)i.checked=!!(S.enabled&BIT[n]);const rr=S.rates[n==='events'?'events':n];$('r_'+n).textContent=rr?fmt(rr.hz,0)+'Hz':''}
+ $('sdiv').value=S.cfg.stereo_div||3;$('smask').value=S.cfg.stereo_mask||3;$('rdiv').value=S.cfg.rgb_div||1;
+ $('srcnote').textContent=`tel ${fmt(S.rates.tel_bytes.kbps,0)} kB/s · img ${fmt(S.rates.img_bytes.kbps/1024,2)} MB/s`;
+ if(S.frames.stereo!==lastL){lastL=S.frames.stereo;$('L').src='/stereo/L.jpg?'+lastL;$('R').src='/stereo/R.jpg?'+lastL}
+ $('imgnote').textContent=`RGB ${S.frames.rgb_age==null?'—':S.frames.rgb_age+' s'} · estéreo ${S.frames.stereo_age==null?'—':S.frames.stereo_age+' s'} · huecos cb: rgb ${S.gaps.rgb.missing_cb||0} est ${S.gaps.stereo.missing_cb||0}`;
+ for(const k of['rgb','stereo_L','stereo_R']){const s=S.stats[k];const el=k==='rgb'?$('rgbs'):$(k==='stereo_L'?'Ls':'Rs');el.textContent=s?`brillo ${fmt(s.mean,0)} · nitidez ${fmt(s.lapvar,0)} · oscuro ${fmt(s.dark_frac*100,0)}% · sat ${fmt(s.sat_frac*100,0)}%`:''}
+ const se=S.series;if(se.t.length){
+  plot($('c_step'),[{v:se.step_raw,c:'#ff7a59',w:1.4},{v:se.step_fus,c:'#4dd2ff',w:1.4}],{t:se.t,ok:se.ok,min_max:5});
+  plot($('c_rot'),[{v:se.rot_raw,c:'#ff7a59',w:1.4},{v:se.rot_fus,c:'#4dd2ff',w:1.4},{v:se.dev_deg,c:'#f0b429'}],{t:se.t,ok:se.ok,min_max:0.5});
+  plot($('c_dev'),[{v:se.dev_mm,c:'#f0b429',w:1.4},{v:se.speed.map(x=>x*20),c:'#8a96a5'}],{t:se.t,ok:se.ok,min_max:10});drawMap()}
+ const ps=S.perf_series;if(ps.t.length){const nc=(ps.cpu.find(a=>a&&a.length)||[]).length;const ser=[];for(let c=0;c<nc;c++)ser.push({v:ps.cpu.map(a=>a&&a.length?a[c]:null),c:colorScale(c)});
+  ser.push({v:ps.temp.map(t=>t==null?null:t),c:'#f0b429',w:2});plot($('c_cpu'),ser,{t:ps.t,max:100,tmin:-30})}
+ const pf=S.perf;if(pf){$('perfnote').textContent=`${fmt(pf.temp_c)} °C · ${pf.freq_mhz||'—'} MHz · RAM libre ${pf.mem_avail_mb||'—'} MB · carga ${fmt(pf.load1,2)} · wifi ${pf.wifi?pf.wifi.level_dbm+' dBm':'—'}`;
+  $('threads').innerHTML='<b>Hilos de ANDA:</b> '+(pf.threads||[]).map(t=>t[0]+' '+t[1]+'%').join(' · ')+'<br><b>Otros procesos:</b> '+(pf.others||[]).map(t=>t[0]+' '+t[1]+'%').join(' · ')+`<br><b>Emisor:</b> proceso ${fmt(pf.proc_cpu)}% · drops img ${pf.diag.img_drops} tel ${pf.diag.tel_drops} · cola img ${(pf.diag.img_q/1048576).toFixed(1)} MB · anillo ${pf.diag.ring_kb} kB`}
+ let rows='<tr><th>flujo</th><th>Hz</th><th>kB/s</th></tr>';for(const k of['pose','imu','stereo','rgb','scene','perf'])rows+=`<tr><td>${k}</td><td>${fmt(S.rates[k].hz)}</td><td>${fmt(S.rates[k].kbps,0)}</td></tr>`;rows+=`<tr><td>pose: latencia consulta SDK</td><td colspan=2>${p?fmt(p.lat_ms,2)+' ms':'—'}</td></tr>`;rows+=`<tr><td>huecos de pose &gt;50 ms</td><td colspan=2>${S.gaps.pose_gap_50ms||0}</td></tr>`;$('rates').innerHTML=rows;
+ let im='<tr><th>imagen</th><th>brillo</th><th>p1</th><th>p99</th><th>oscuro%</th><th>sat%</th><th>nitidez</th><th>textura</th></tr>';for(const k of Object.keys(S.stats)){const s=S.stats[k];im+=`<tr><td>${k}</td><td>${fmt(s.mean,0)}</td><td>${fmt(s.p1,0)}</td><td>${fmt(s.p99,0)}</td><td>${fmt(s.dark_frac*100,0)}</td><td>${fmt(s.sat_frac*100,0)}</td><td>${fmt(s.lapvar,0)}</td><td>${fmt(s.tenengrad,0)}</td></tr>`}$('imst').innerHTML=im;
+ $('scenenote').textContent=S.scene?`gen ${S.scene.gen} · ${(S.scene.quads||[]).length} quads, ${(S.scene.lines||[]).length} líneas`:'sin escena';
+ const lg=$('log');const stick=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-8;lg.innerHTML='';for(const e of S.events)lg.appendChild(ev(e));if(stick)lg.scrollTop=lg.scrollHeight}
+setInterval(tick,200);tick();
+</script></body></html>
