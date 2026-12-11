@@ -10,16 +10,30 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 RUNTIME_DIR="${ANDA_UNOQ_RUNTIME:-$REPO_DIR/.runtime}"
 NATIVE_DIR="${ANDA_UNOQ_NATIVE_DIR:-$RUNTIME_DIR/native}"
 LAB_DIR="${CARINA_LAB_DIR:-$REPO_DIR/lab-runs}"
-export ANDA_VITURE_CACHE="${ANDA_VITURE_CACHE:-$RUNTIME_DIR/viture_cache}"
-mkdir -p "$LAB_DIR" "$NATIVE_DIR" "$ANDA_VITURE_CACHE"
+# SDK de Carina: 2.4.3 es la base (misma version que macOS); 2.4.1 queda como referencia experimental.
+CARINA_SDK="${CARINA_SDK:-2.4.3}"
+SDK_DIR_243="${SDK_DIR_243:-$HOME/anda-sdk/viture-2.4.3}"
+SDK_DIR_241="${SDK_DIR_241:-$HOME/VITURE_XR_Glasses_SDK_for_Linux_arm64}"
+MIN_FREE_MB="${CARINA_LAB_MIN_FREE_MB:-400}"
+mkdir -p "$LAB_DIR" "$NATIVE_DIR"
+
+sdk_dir_for() {
+  case "$1" in
+    2.4.3) echo "$SDK_DIR_243" ;;
+    2.4.1) echo "$SDK_DIR_241" ;;
+    *) echo "ERROR: SDK desconocido '$1' (usa 2.4.3 o 2.4.1)" >&2; return 1 ;;
+  esac
+}
+sdk_tag() { echo "sdk${1//./}"; }
 
 usage() {
   cat <<'EOF'
 Uso: scripts/carina-lab <comando> [opciones]
 
-  build                 compila carina_probe y anda_ar_linux (con trazas) en .runtime/native
+  build [--sdk V|all]   compila carina_probe y anda_ar_linux para cada SDK en .runtime/native/sdk-<V>/
+  sdks                  muestra los SDK instalados, sus hashes y que binarios hay compilados
   stages                lista las etapas
-  run ETAPA [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO]
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO]
                         ejecuta una etapa con el guion indicado (voz en el Mac con tools/carina_lab/carina-lab-mac)
   last                  muestra la ultima ejecucion
   report [DIR ...]      informe (numpy) de las ejecuciones indicadas o de la ultima
@@ -46,9 +60,86 @@ EOF
 }
 
 cmd_build() {
-  "$REPO_DIR/native/carina_lab/build_carina_lab.sh" --out-dir "$NATIVE_DIR"
-  ANDA_UNOQ_NATIVE_DIR="$NATIVE_DIR" "$REPO_DIR/native/anda_linux_ar/build_linux_ar.sh"
-  git -C "$REPO_DIR" rev-parse HEAD > "$NATIVE_DIR/BUILD_COMMIT" 2>/dev/null || cp -f "$REPO_DIR/BUILD_COMMIT" "$NATIVE_DIR/BUILD_COMMIT" 2>/dev/null || true
+  local which="all"
+  [[ "${1:-}" == "--sdk" ]] && which="${2:?falta version}"
+  local vers=(2.4.3 2.4.1)
+  [[ "$which" != "all" ]] && vers=("$which")
+  local v
+  for v in "${vers[@]}"; do
+    local sdk out
+    sdk="$(sdk_dir_for "$v")"
+    out="$NATIVE_DIR/sdk-$v"
+    if [[ ! -f "$sdk/include/viture_version.h" ]]; then echo "AVISO: no hay SDK $v en $sdk; se omite" >&2; continue; fi
+    mkdir -p "$out"
+    echo "== SDK $v ($sdk)"
+    VITURE_SDK_DIR="$sdk" "$REPO_DIR/native/carina_lab/build_carina_lab.sh" --out-dir "$out"
+    VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$out" "$REPO_DIR/native/anda_linux_ar/build_linux_ar.sh"
+    cat "$REPO_DIR/BUILD_COMMIT" > "$out/BUILD_COMMIT" 2>/dev/null || git -C "$REPO_DIR" rev-parse HEAD > "$out/BUILD_COMMIT" 2>/dev/null || true
+    # comprobacion: cabecera del SDK compilada y bibliotecas que resolvera el cargador
+    grep -E "VITURE_VERSION_(MAJOR|MINOR|PATCH) " "$sdk/include/viture_version.h" | awk '{printf "%s ", $3} END {print ""}' > "$out/SDK_HEADER_VERSION"
+    ldd "$out/carina_probe" | grep -E "libglasses|libcarina|libusb" > "$out/LDD.txt" || true
+    echo "   cabecera: $(cat "$out/SDK_HEADER_VERSION")"
+    sed 's/^/   /' "$out/LDD.txt"
+    if ! grep -q "$sdk" "$out/LDD.txt"; then echo "ERROR: los binarios de $v no enlazan las bibliotecas de $sdk" >&2; exit 1; fi
+  done
+  # binarios sueltos antiguos (2.4.1, antes del soporte multi-SDK): fuera para no usarlos por error
+  rm -f "$NATIVE_DIR/carina_probe" "$NATIVE_DIR/anda_ar_linux"
+}
+
+cmd_sdks() {
+  local v
+  for v in 2.4.3 2.4.1; do
+    local sdk; sdk="$(sdk_dir_for "$v")"
+    echo "== $v  $sdk"
+    if [[ -d "$sdk" ]]; then
+      local libdir="$sdk/aarch64"
+      (cd "$libdir" 2>/dev/null && sha256sum libglasses.so libcarina_vio.so libusb-1.0.so.0 2>/dev/null | sed 's/^/   /')
+    else
+      echo "   (no instalado)"
+    fi
+    local out="$NATIVE_DIR/sdk-$v"
+    if [[ -x "$out/carina_probe" ]]; then
+      echo "   compilado: commit $(cat "$out/BUILD_COMMIT" 2>/dev/null | cut -c1-8), cabecera $(cat "$out/SDK_HEADER_VERSION" 2>/dev/null)"
+      sed 's/^/   /' "$out/LDD.txt" 2>/dev/null
+    else
+      echo "   sin compilar (scripts/carina-lab build --sdk $v)"
+    fi
+  done
+  df -h "$HOME" | tail -1 | awk '{print "Disco libre en $HOME: "$4" ("$5" usado)"}'
+}
+
+sdk_manifest() {
+  # identifica la ejecucion: version, ruta y hashes de las bibliotecas y de los binarios usados
+  local v="$1" sdk="$2" nat="$3" out="$4"
+  "$PYTHON_BIN" - "$v" "$sdk" "$nat" "$out" <<'PY'
+import hashlib, json, os, sys
+v, sdk, nat, out = sys.argv[1:5]
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+libs = {}
+for n in ("libglasses.so", "libcarina_vio.so", "libusb-1.0.so.0"):
+    p = os.path.join(sdk, "aarch64", n)
+    if os.path.exists(p):
+        libs[n] = {"path": p, "sha256": sha(p)}
+bins = {}
+for n in ("carina_probe", "anda_ar_linux"):
+    p = os.path.join(nat, n)
+    if os.path.exists(p):
+        bins[n] = {"path": p, "sha256": sha(p)}
+def rd(p):
+    try:
+        return open(p).read().strip()
+    except OSError:
+        return None
+m = {"sdk_version": v, "sdk_dir": sdk, "libs": libs, "binaries": bins,
+     "header_version": rd(os.path.join(nat, "SDK_HEADER_VERSION")), "build_commit": rd(os.path.join(nat, "BUILD_COMMIT")),
+     "ldd": rd(os.path.join(nat, "LDD.txt"))}
+json.dump(m, open(os.path.join(out, "sdk.json"), "w"), indent=1)
+PY
 }
 
 busy_check() {
@@ -77,19 +168,31 @@ PY
 
 cmd_run() {
   local stage="${1:?falta ETAPA}"; shift
-  local script="estandar" note=""
+  local script="estandar" note="" sdkv="$CARINA_SDK"
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --sdk) sdkv="$2"; shift 2 ;;
       --script) script="$2"; shift 2 ;;
       --note) note="$2"; shift 2 ;;
       *) echo "opcion desconocida: $1" >&2; exit 2 ;;
     esac
   done
   busy_check
-  local out="$LAB_DIR/$(date +%Y%m%d_%H%M%S)_${stage}"
+  local sdk; sdk="$(sdk_dir_for "$sdkv")"
+  local bindir="$NATIVE_DIR/sdk-$sdkv"
+  local probe="$bindir/carina_probe" nat="$bindir/anda_ar_linux"
+  [[ -x "$probe" && -x "$nat" ]] || { echo "ERROR: falta compilar para SDK $sdkv: scripts/carina-lab build --sdk $sdkv" >&2; exit 1; }
+  local free_mb; free_mb="$(df -Pm "$HOME" | awk 'NR==2 {print $4}')"
+  if [[ "$free_mb" -lt "$MIN_FREE_MB" ]]; then
+    echo "ERROR: solo quedan ${free_mb} MB libres en la placa (minimo ${MIN_FREE_MB}). Descarga y limpia ejecuciones: carina-lab-mac prune" >&2
+    exit 1
+  fi
+  # cache VITURE propia de cada version (los formatos pueden cambiar entre versiones)
+  export ANDA_VITURE_CACHE="$RUNTIME_DIR/viture_cache-$sdkv"
+  mkdir -p "$ANDA_VITURE_CACHE"
+  local out="$LAB_DIR/$(date +%Y%m%d_%H%M%S)_${stage}_$(sdk_tag "$sdkv")"
   mkdir -p "$out/trace"
-  local probe="$NATIVE_DIR/carina_probe" nat="$NATIVE_DIR/anda_ar_linux"
-  [[ -x "$probe" && -x "$nat" ]] || { echo "ERROR: falta compilar: scripts/carina-lab build" >&2; exit 1; }
+  sdk_manifest "$sdkv" "$sdk" "$bindir" "$out"
   local cargs; read -r -a cargs <<< "$(calib_args)"
   local nat_common=(--log-file "$out/native.log" --trace "$out/trace" --display-mode keep --brightness 1
                     --udp-out-port 50061 --udp-in-port 50062 --stats-file "$out/native_metrics.json" ${cargs[@]+"${cargs[@]}"})
@@ -101,10 +204,14 @@ cmd_run() {
          ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
     E1)  cmd=("$nat" "${nat_common[@]}" --headless --recovery observe --sdk-pose-cb --sdk-vsync-cb) ;;
     E2)  cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb) ;;
-    E2cb) cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose cb) ;;
+    E2cb) if [[ "${CARINA_LAB_ALLOW_CB:-0}" != 1 ]]; then
+           echo "E2cb desactivada: el callback entrega la pose en otro marco de mundo (ver lab_conventions.py)." >&2
+           echo "Primero confirma la convencion con trazas v2 de E0; despues CARINA_LAB_ALLOW_CB=1." >&2; exit 2
+         fi
+         cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose cb) ;;
     E2p0) cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose poll) ;;
     E3)  cmd=(bash -c "\"$probe\" --load-only --load-threads 2 --load-duty 0.45 & L=\$!; trap 'kill \$L 2>/dev/null' EXIT INT TERM; \"$nat\" ${nat_common[*]} --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb") ;;
-    E4)  cmd=("$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
+    E4)  cmd=(env VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$bindir" ANDA_VITURE_CACHE="$ANDA_VITURE_CACHE" "$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
               --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb)
          sig_args=(--signal-leader) ;;
     E5)  cmd=("$probe" --out "$out" --poll-hz 200 --cycle-l2 15 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
@@ -115,14 +222,17 @@ cmd_run() {
          ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
     *) echo "etapa desconocida: $stage" >&2; stages; exit 2 ;;
   esac
-  echo "Etapa $stage -> $out"
+  echo "Etapa $stage · SDK Carina $sdkv -> $out"
   local rc=0
   "$PYTHON_BIN" "$REPO_DIR/tools/carina_lab/protocol.py" --out "$out" --stage "$stage" --script "$script" \
-    --note "$note" ${ready_args[@]+"${ready_args[@]}"} ${sig_args[@]+"${sig_args[@]}"} -- "${cmd[@]}" || rc=$?
+    --note "$note" --sdk "$sdkv" ${ready_args[@]+"${ready_args[@]}"} ${sig_args[@]+"${sig_args[@]}"} -- "${cmd[@]}" || rc=$?
   ln -sfn "$out" "$LAB_DIR/last"
   # el diario del kernel de la ventana (USB) ayuda a separar transporte de SDK
   journalctl -k -b --no-pager -o short-monotonic 2>/dev/null | grep -i -E "usb|xhci|35ca" | tail -40 > "$out/kernel_usb.log" || true
+  # manifiesto para verificar la descarga en el Mac
+  (cd "$out" && find . -type f ! -name MANIFEST.sha256 -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256)
   du -sh "$out" | awk '{print "Tamano: "$1}'
+  df -h "$HOME" | tail -1 | awk '{print "Disco libre en la placa: "$4}'
   return "$rc"
 }
 
@@ -145,6 +255,7 @@ cmd_check() {
 
 case "${1:-}" in
   build) shift; cmd_build "$@" ;;
+  sdks) cmd_sdks ;;
   stages) stages ;;
   run) shift; cmd_run "$@" ;;
   last) ls -la "$LAB_DIR/last/" ;;

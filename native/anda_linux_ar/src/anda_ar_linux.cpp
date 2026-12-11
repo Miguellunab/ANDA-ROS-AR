@@ -39,6 +39,7 @@
 #include "viture_glasses_provider.h"
 #include "viture_protocol_public.h"
 #include "viture_result.h"
+#include "viture_version.h"
 #else
 using XRDeviceProviderHandle = void*;
 using XRCameraProviderHandle = void*;
@@ -448,13 +449,25 @@ static void pose_cb_lab(float* pose, double ts) {
     g_posecb_count++;
     if (!pose) return;
     const uint64_t now_ns = steady_now_ns();
-    {
+    if (g_cfg.render_pose == "cb") {
+        // Matriz 4x4 por columnas -> [px,py,pz,qw,qx,qy,qz]. La convencion de mundo/cuerpo del callback aun se
+        // esta verificando (tools/carina_lab/lab_conventions.py); --render-pose cb es solo experimental.
+        Mat3 r{};
+        r.m[0] = pose[0]; r.m[3] = pose[1]; r.m[6] = pose[2];
+        r.m[1] = pose[4]; r.m[4] = pose[5]; r.m[7] = pose[6];
+        r.m[2] = pose[8]; r.m[5] = pose[9]; r.m[8] = pose[10];
+        float q[4];
+        mat3_to_quat(r, q);
         std::lock_guard<std::mutex> lk(g_cbpose_mtx);
-        std::memcpy(g_cbpose, pose, sizeof(g_cbpose));
+        g_cbpose[0] = pose[12]; g_cbpose[1] = pose[13]; g_cbpose[2] = pose[14];
+        g_cbpose[3] = q[0]; g_cbpose[4] = q[1]; g_cbpose[5] = q[2]; g_cbpose[6] = q[3];
         g_cbpose_ns = now_ns;
     }
     if (g_trace.enabled()) {
-        lab::PoseCbRec tr{now_ns, ts, {pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]}};
+        lab::PoseCbRec tr{};
+        tr.mono_ns = now_ns;
+        tr.sdk_ts = ts;
+        std::memcpy(tr.m, pose, sizeof(tr.m));  // matriz 4x4 por columnas
         g_trace.posecb.push(&tr);
     }
 }
@@ -1004,10 +1017,12 @@ static XRDeviceProviderHandle create_and_start_carina_linux(int pid, bool config
         }
     }
     {
-        int tids[2] = {0, 0};
+        int tids[8] = {-1, -1, -1, -1, -1, -1, -1, -1};  // 2.4.3 escribe hasta 4 (VITURE_THREAD_ID_COUNT)
         int trc = xr_device_provider_get_thread_id(h, tids);
-        ar_log("Carina provider started (pid=0x%04X configure_display=%d usb_tids=%d,%d rc=%d)", pid,
-               configure_display ? 1 : 0, tids[0], tids[1], trc);
+        ar_log("Carina provider started (pid=0x%04X configure_display=%d sdk=%s tids=%d,%d,%d,%d rc=%d)", pid,
+               configure_display ? 1 : 0, GetVersionString(), tids[0], tids[1], tids[2], tids[3], trc);
+        g_trace.event("SDK_IDENTITY", "version=%s header=%d.%d.%d libs=%s", GetVersionString(), VITURE_VERSION_MAJOR,
+                      VITURE_VERSION_MINOR, VITURE_VERSION_PATCH, lab::loaded_sdk_libs().c_str());
     }
     return h;
 }

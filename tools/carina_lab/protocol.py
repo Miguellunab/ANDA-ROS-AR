@@ -137,6 +137,7 @@ def main() -> int:
     ap.add_argument("--ready-pattern", default="", help="texto del log que indica pose estable")
     ap.add_argument("--ready-file", default="", help="fichero donde buscar --ready-pattern")
     ap.add_argument("--note", default="")
+    ap.add_argument("--sdk", default="", help="version del SDK de Carina usada (se guarda en run.json)")
     ap.add_argument("--signal-leader", action="store_true",
                     help="SIGINT solo al lanzador (que detiene a sus hijos), no a todo el grupo")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
@@ -155,7 +156,7 @@ def main() -> int:
     t_launch = time.monotonic_ns()
     log = open(os.path.join(a.out, "stage_stdout.log"), "w")
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    meta = {"stage": a.stage, "script": a.script, "cmd": cmd, "note": a.note, "launch_mono_ns": t_launch,
+    meta = {"stage": a.stage, "script": a.script, "sdk_version": a.sdk, "cmd": cmd, "note": a.note, "launch_mono_ns": t_launch,
             "host": os.uname().nodename, "start_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     rc = None
     try:
