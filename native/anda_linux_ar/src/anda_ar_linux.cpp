@@ -973,6 +973,9 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     auto next_tick = t0;
     const auto period = std::chrono::microseconds(1000000 / (g_cfg.pose_hz > 0 ? g_cfg.pose_hz : 60));
     const auto tx_period = std::chrono::microseconds(1000000 / (g_cfg.udp_tx_hz > 0 ? g_cfg.udp_tx_hz : 30));
+    // Tolerancia de medio tick: con el bucle a 60 Hz y UDP a 30 Hz, el jitter del reloj hacia que 2 ticks
+    // midieran 33.2 ms < 33.3 ms y el envio esperaba un tercer tick (~21 Hz reales en vez de 30 Hz).
+    const auto tx_gate = tx_period - period / 2;
     auto last_udp_tx_tp = t0 - tx_period;
     int prev_tx_status = -1;
     uint64_t prev_tx_gen = 0;
@@ -1565,7 +1568,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                        t_sec, sw, sh, ml, mr);
             }
 
-            const bool send_udp_now = ((now - last_udp_tx_tp) >= tx_period) ||
+            const bool send_udp_now = ((now - last_udp_tx_tp) >= tx_gate) ||
                                       (status != prev_tx_status) ||
                                       (gen_out != prev_tx_gen);
             if (send_udp_now) {
@@ -1681,7 +1684,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             }
 
             // Latido UDP con status=1 para que el nucleo, la grabacion y el estado sigan vivos y vean la perdida.
-            if (tx_sock >= 0 && (now - last_udp_tx_tp) >= tx_period) {
+            if (tx_sock >= 0 && (now - last_udp_tx_tp) >= tx_gate) {
                 last_udp_tx_tp = now;
                 float raw_copy[7] = {};
                 float rel_hb[7] = {};
