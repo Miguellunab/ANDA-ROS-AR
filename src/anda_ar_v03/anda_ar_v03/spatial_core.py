@@ -55,6 +55,9 @@ def _point_to_segment_2d_dist(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> fl
     return float(np.linalg.norm(p - proj))
 
 
+_SEGMENT_INTERSECTION_EPS = 1e-9
+
+
 def _segments_intersect_2d(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> bool:
     def ccw(p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> float:
         return float((p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0]))
@@ -67,7 +70,7 @@ def _segments_intersect_2d(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: n
         (d3 > 0.0 and d4 < 0.0) or (d3 < 0.0 and d4 > 0.0)
     ):
         return True
-    eps = 1e-9
+    eps = _SEGMENT_INTERSECTION_EPS
     if abs(d1) <= eps and _point_to_segment_2d_dist(b0, a0, a1) <= eps:
         return True
     if abs(d2) <= eps and _point_to_segment_2d_dist(b1, a0, a1) <= eps:
@@ -89,6 +92,12 @@ def segment_2d_distance(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.n
         _point_to_segment_2d_dist(b0, a0, a1),
         _point_to_segment_2d_dist(b1, a0, a1),
     )
+
+
+def _segment_bounds(a: np.ndarray, b: np.ndarray) -> Tuple[float, float, float, float]:
+    ax, ay = map(float, a)
+    bx, by = map(float, b)
+    return min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
 
 
 @dataclass
@@ -143,11 +152,11 @@ class SpatialLine:
         c_xy = self.corners_xy()
         return np.column_stack([c_xy, np.full(4, float(self.z_floor_m), dtype=np.float64)])
 
-    def to_gl_quad(self) -> List[float]:
+    def to_gl_quad(self, corners_xy: Optional[np.ndarray] = None) -> List[float]:
         """Serializa el quad en coordenadas Carina OpenGL (13 floats: 4 vértices + opacidad)."""
         flat: List[float] = []
         z_fl = float(self.z_floor_m)
-        for xy in self.corners_xy():
+        for xy in (self.corners_xy() if corners_xy is None else corners_xy):
             gx, gy, gz = ros_point_to_gl((float(xy[0]), float(xy[1]), z_fl))
             flat.extend([round(gx, 4), round(gy, 4), round(gz, 4)])
         flat.append(round(float(self.opacity), 3))
@@ -655,6 +664,7 @@ class SpatialFloorCore:
         show_tile_grid: bool = False,
         batch_projection: bool = False,
         compute_rgb_visibility: bool = True,
+        optimize_geometry: bool = False,
     ) -> None:
         self.calib = calib
         self.cfg = calib.spatial_dev
@@ -666,7 +676,8 @@ class SpatialFloorCore:
         if heading_mode is not None:
             self.cfg.heading_mode = str(heading_mode)
         self.show_tile_grid = bool(show_tile_grid)
-        self.batch_projection = batch_projection
+        self.batch_projection = batch_projection or optimize_geometry
+        self.optimize_geometry = optimize_geometry
         self.compute_rgb_visibility = bool(compute_rgb_visibility)
 
         self.pose_buffer = PoseBuffer(max_age_s=2.5, max_samples=360)
@@ -1370,10 +1381,14 @@ class SpatialFloorCore:
         active_segs = [
             ln.endpoints_xy()
             for ln in active_sorted
-            if (ln.local_opacity > 0.05 or (float(now_s) - ln.created_s) >= (ln.spawn_delay_s - 0.12))
+            if (self._retiring_lines or not self.optimize_geometry)
+            and (ln.local_opacity > 0.05 or (float(now_s) - ln.created_s) >= (ln.spawn_delay_s - 0.12))
         ]
         overlap_dist = float(self.cfg.retire_overlap_dist_m)
         overlap_dur = max(0.06, float(self.cfg.retire_fade_overlap_s))
+        active_bounds = [_segment_bounds(a, b) for a, b in active_segs] if self.optimize_geometry else []
+        # La intersección exacta admite contacto dentro de un épsilon.
+        overlap_limit = overlap_dist + _SEGMENT_INTERSECTION_EPS
 
         kept_retiring: List[SpatialLine] = []
         for rln in self._retiring_lines:
@@ -1385,7 +1400,13 @@ class SpatialFloorCore:
 
             if active_segs:
                 ra, rb = rln.endpoints_xy()
-                for aa, ab in active_segs:
+                if active_bounds:
+                    min_x, max_x, min_y, max_y = _segment_bounds(ra, rb)
+                for idx, (aa, ab) in enumerate(active_segs):
+                    if active_bounds:
+                        left, right, bottom, top = active_bounds[idx]
+                        if max(left - max_x, min_x - right, bottom - max_y, min_y - top) > overlap_limit:
+                            continue
                     if segment_2d_distance(ra, rb, aa, ab) <= overlap_dist:
                         rln.retire_duration_s = min(rln.retire_duration_s, overlap_dur)
                         break
@@ -1733,7 +1754,13 @@ class SpatialFloorCore:
         gaze_hidden = bool(self.cfg.down_gaze_enabled) and (self._gaze_opacity <= 0.01)
 
         cam_tf = display_camera_transform_gl(latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics)
-        if self.batch_projection:
+        corners: Optional[np.ndarray] = None
+        if self.optimize_geometry and gaze_hidden and not self.compute_rgb_visibility:
+            glasses_vis = rgb_vis = 0
+            for ln in lines:
+                ln.opacity = 0.0
+                ln.in_glasses_fov = ln.in_rgb_fov = False
+        elif self.batch_projection:
             glasses_vis = rgb_vis = 0
             if lines:
                 corners = np.stack([ln.corners_world() for ln in lines])
@@ -1799,7 +1826,6 @@ class SpatialFloorCore:
         elif glasses_vis > 0:
             state_code = "ACTIVE_VISIBLE"
             vis_reason = "OK (en campo visual gafas)"
-            quads_gl = [ln.to_gl_quad() for ln in lines]
         else:
             state_code = "ACTIVE_OUT_OF_FOV"
             if pitch_deg < 15.0:
@@ -1808,7 +1834,12 @@ class SpatialFloorCore:
                 vis_reason = f"MIRANDO A UN LADO (desvio={self.heading_tracker.head_vs_track_deg:+.1f} deg)"
             else:
                 vis_reason = f"FUERA DE FOV GAFAS (pitch={pitch_deg:+.1f} deg)"
-            quads_gl = [ln.to_gl_quad() for ln in lines]
+
+        if not gaze_hidden:
+            if self.optimize_geometry and corners is not None:
+                quads_gl = [ln.to_gl_quad(c[:, :2]) for ln, c in zip(lines, corners)]
+            else:
+                quads_gl = [ln.to_gl_quad() for ln in lines]
 
         oled_near_bound_m, _ = display_floor_near_bound_along_track(
             latest.pos_ros,

@@ -36,9 +36,9 @@ def _gl_pose(pos_ros: np.ndarray, yaw_deg: float, pitch_deg: float) -> List[floa
     return [float(-pos_ros[1]), float(pos_ros[2]), float(-pos_ros[0]), float(w), float(-y), float(z), float(-x)]
 
 
-def run_sequence() -> Dict[str, Any]:
+def run_sequence(*, optimize_geometry: bool = False) -> Dict[str, Any]:
     calib = load_calibration_config(str(PROFILE))
-    core = SpatialFloorCore(calib, auto_calibrate_on_lock=True)
+    core = SpatialFloorCore(calib, auto_calibrate_on_lock=True, optimize_geometry=optimize_geometry)
     steps: List[Dict[str, Any]] = []
     t = 1.0
     x = 0.0
@@ -110,9 +110,10 @@ def main(argv: Any = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="", help="Guarda la huella (linea base)")
     ap.add_argument("--compare", default="", help="Compara contra una huella base")
+    ap.add_argument("--performance", choices=("original", "optimized"), default="original")
     args = ap.parse_args(argv)
     t0 = time.perf_counter()
-    cur = run_sequence()
+    cur = run_sequence(optimize_geometry=args.performance == "optimized")
     dt = time.perf_counter() - t0
     st = [s["state"] for s in cur["steps"]]
     print(f"Secuencia: {cur['n_steps']} pasos en {dt:.2f}s | estados: "
