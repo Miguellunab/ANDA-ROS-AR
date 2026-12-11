@@ -371,6 +371,15 @@ cmd_run_or_record() {
     return 2
   fi
 
+  local native_sdk_env=()
+  if [[ -n "${ANDA_UNOQ_SDK_LIBDIR:-}" ]]; then
+    if [[ ! -r "$ANDA_UNOQ_SDK_LIBDIR/libglasses.so" || ! -r "$ANDA_UNOQ_SDK_LIBDIR/libcarina_vio.so" ]]; then
+      echo "ERROR: bibliotecas Carina ausentes en $ANDA_UNOQ_SDK_LIBDIR." >&2
+      return 1
+    fi
+    native_sdk_env=(env "LD_LIBRARY_PATH=$ANDA_UNOQ_SDK_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}")
+  fi
+
   if [[ ! -x "$NATIVE_DIR/anda_ar_linux" ]]; then
     echo "Binario nativo no compilado; ejecutando build..."
     cmd_build
@@ -386,6 +395,13 @@ cmd_run_or_record() {
         return 1
       fi
     done < "$PID_FILE"
+  fi
+  if [[ -n "${ANDA_UNOQ_SDK_LIBDIR:-}" ]]; then
+    echo "Bibliotecas Carina: $ANDA_UNOQ_SDK_LIBDIR"
+    if [[ -n "$record_dir" ]]; then
+      mkdir -p "$record_dir"
+      sha256sum "$NATIVE_DIR/anda_ar_linux" "$ANDA_UNOQ_SDK_LIBDIR"/lib*.so* > "$record_dir/carina-sdk.sha256"
+    fi
   fi
   rm -f "$NATIVE_METRICS" "$CORE_METRICS"
 
@@ -570,7 +586,7 @@ cmd_run_or_record() {
   [[ "$rgb_cam" == "1" && -z "$rgb_device" ]] && native_args+=(--rgb-cam --rgb-fps "$rgb_fps")
 
   echo "Lanzando anda_ar_linux (GLES2/EGL, driver=${video_driver}, display_mode=${display_mode})..."
-  "${NATIVE_TASKSET[@]+"${NATIVE_TASKSET[@]}"}" "$NATIVE_DIR/anda_ar_linux" \
+  "${NATIVE_TASKSET[@]+"${NATIVE_TASKSET[@]}"}" "${native_sdk_env[@]+"${native_sdk_env[@]}"}" "$NATIVE_DIR/anda_ar_linux" \
     "${native_args[@]}" \
     ${calib_flags[@]+"${calib_flags[@]}"} \
     ${ar_extra[@]+"${ar_extra[@]}"} &

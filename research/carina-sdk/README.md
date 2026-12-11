@@ -63,3 +63,19 @@ PYTHONPATH="$anda_root/recorder-runtime/stereo-lab-deps" \
 ```
 
 El gráfico usa el primer hueco de al menos dos segundos como marcador. En las sesiones seleccionadas corresponde al primer L2 registrado. Los contadores se expresan como diferencia respecto al primer paquete recibido tras el hueco.
+
+## Cambiar de SDK en el UNO Q
+
+La [actualización del runtime optimizado](/Volumes/HumanDev/ANDA/Results/carina-sdk-update-20261211/INFORME.md) mantiene dos instalaciones en paralelo. El entorno de despliegue carga `unoq-version.env`. La selección se aplica al proceso nativo y el modo grabación guarda los hashes del ejecutable y las bibliotecas en `carina-sdk.sha256`. La caché del SDK queda separada por versión.
+
+En el UNO Q, con las gafas asignadas a la sesión de prueba:
+
+```sh
+cd ~/ANDA-UNOQ-v036-perf
+ANDA_CARINA_VERSION=2.4.1 ./scripts/anda-unoq record --eco --direct --performance optimized --no-replace
+ANDA_CARINA_VERSION=2.4.3 ./scripts/anda-unoq record --eco --direct --performance optimized --no-replace
+```
+
+Completa y cierra un pase antes de iniciar el otro. El valor por defecto es 2.4.3. Las dos ejecuciones conservan el mismo binario de ANDA.
+
+El laboratorio de Claude usa 2.4.1 en su ruta original. Su sonda y su puente llaman a `xr_device_provider_get_thread_id` con dos enteros. Para experimentar con 2.4.3 en ese laboratorio debe ampliar esos búferes a cuatro enteros y recompilar los dos binarios contra los encabezados correctos en un entorno separado. Cambiar únicamente el buscador de bibliotecas en esa sonda provocaría una escritura fuera del búfer.
