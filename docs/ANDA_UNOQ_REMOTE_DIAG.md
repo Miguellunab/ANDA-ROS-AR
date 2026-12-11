@@ -1,7 +1,7 @@
 # ANDA UNO Q · Diagnóstico remoto (la placa emite, el Mac observa y graba)
 
 Rama `agent/claude/unoq-remote-diag` (base `agent/claude/unoq-spatial-fusion`).
-Estado: **probado en el Mac con el emisor C++ real y el binario nativo en modo `--mock`; sin probar todavía en la placa ni con las gafas** (ver §8).
+Estado: **compila y corre en la placa (2026-12-11, SDK 2.4.3 y 2.4.1) y se probó en el Mac y por wifi con el binario en `--mock` y con imágenes sintéticas; sin probar todavía con las gafas** (ver §8).
 
 Objetivo: entender qué pasa, visualmente y en los números, **antes, durante y después** de cada pérdida de seguimiento de Carina, con ANDA corriendo en la UNO Q y el Mac como estación de diagnóstico, cargando lo mínimo a la placa.
 
@@ -40,7 +40,9 @@ Cada fuente se activa y desactiva **en caliente desde el Mac**, y el estéreo/RG
 * **Pre-roll sin pagar todo el ancho de banda.** Con diezmado 1/3, los cuadros que se saltan se guardan en un anillo acotado (16 MB por defecto). Al perder el seguimiento (o con la tecla de marca) se **vuelcan al Mac marcados como pre-roll** y se envía a ritmo nativo durante `burst_s` (4 s). Así hay imágenes a ritmo completo justo antes, durante y después de la pérdida, y el resto del tiempo viaja 1/3.
 * La placa **se desconecta sola** del cliente si el Mac se cae; ANDA sigue.
 
-Coste medido en el Mac (M-series, `-O2`; en el A53 espera ~5–10×): `push_pose` 0,48 µs, `push_imu` 0,17 µs, `push_stereo` (2×640×400) 155 µs (un `memcpy`). **Pendiente de medir en la placa** (`perf` del panel muestra el CPU del proceso y de cada hilo, incluido el emisor).
+Coste medido en el Mac (M-series, `-O2`; en el A53 espera ~5–10×): `push_pose` 0,48 µs, `push_imu` 0,17 µs, `push_stereo` (2×640×400) 155 µs (un `memcpy`). En la placa (A53, wifi 192.168.0.x, ANDA `--mock --headless`, pose 60 Hz + IMU 1 kHz + perf): el proceso entero usa ~5–7 % de un núcleo y el hilo emisor no llega al 0,5 % (no aparece en la lista de hilos activos); 0 descartes de telemetría, ~105 kB/s. El coste del estéreo/RGB **reales** sigue sin medir (el `memcpy` de cada cuadro, ~1 ms estimado en el A53).
+
+**Ancho de banda del wifi medido** (emisor sintético en la placa, estéreo 2×640×400 a ~20 Hz + JPEG ~12 Hz, hacia el Mac): con `stereo_div 3` llegan ~6 MB/s sin pérdidas apreciables (1 descarte en 14 s). Con `stereo_div 1` el wifi sostiene ~4,5 MB/s y el emisor descarta (221 cuadros en 14 s): el ritmo completo **no** se aguanta de forma continua, por eso el diseño usa diezmado + pre-roll/ráfaga.
 
 Ancho de banda (estéreo = 2 planos × w×h): 640×400 a 25 Hz sería ~12,8 MB/s completo; con 1/3 ≈ 4,3 MB/s (~34 Mb/s). Si el wifi no sostiene eso, sube `stereo_div`, usa un solo ojo (`--eyes l`) o el perfil `ligero`. El panel muestra `kB/s` reales y los descartes.
 
@@ -111,7 +113,9 @@ Una sesión por conexión: al caerse la placa se cierra y se vuelve a esperar; n
 
 Verificado (Mac): 6 pruebas (`anda-diag test`): disposición binaria C++↔Python de `PoseRec`/subcabeceras, resincronización del parser, sesión completa con pérdida y pre-roll contra el emisor C++ real, informe e `inspect`, activación/desactivación de fuentes en caliente (el estéreo se detiene y vuelve con otro diezmado), reproducción y cierre limpio al caer la placa; binario nativo `--mock --headless --diag-port` hacia el receptor (1097 poses con fusión `shadow`, eventos y perf); compilación de todo `anda_ar_linux.cpp` con las cabeceras reales del SDK 2.4.3 (`-fsyntax-only`, sin avisos).
 
-**No verificado:** compilación y ejecución en la placa; callbacks reales de estéreo/RGB (tamaño real de los planos, ritmo, `l1/r1`); coste real en el A53; ancho de banda sostenible por el wifi; el panel con gafas puestas. `/proc/stat`, térmica y wlan0 solo se leen en Linux, así que el bloque `perf` en el Mac sale vacío (las pruebas no lo cubren). La primera ejecución en la placa debería hacerse con el perfil `ligero` y subir fuentes mirando el CPU del emisor en el panel.
+Verificado además en la placa: compilación con ambos SDK, `--mock --headless --diag-port 50060` (2019 poses recibidas por wifi, `perf` de Linux con CPU por núcleo/hilos/temperatura) y ancho de banda con imágenes sintéticas (§2).
+
+**No verificado:** callbacks reales de estéreo/RGB (tamaño real de los planos, ritmo, `l1/r1`); coste real del `memcpy` de esos cuadros en el A53; el panel con gafas puestas; el campo `wifi` (señal) salió vacío en la placa (`/proc/net/wireless` no se interpretó: pendiente). En el Mac el bloque `perf` sale vacío porque `/proc` es de Linux. La primera ejecución en la placa debería hacerse con el perfil `ligero` y subir fuentes mirando el CPU del emisor en el panel.
 
 ## 9. Límites conocidos
 
