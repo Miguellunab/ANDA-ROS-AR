@@ -33,7 +33,7 @@ Uso: scripts/carina-lab <comando> [opciones]
   build [--sdk V|all]   compila carina_probe y anda_ar_linux para cada SDK en .runtime/native/sdk-<V>/
   sdks                  muestra los SDK instalados, sus hashes y que binarios hay compilados
   stages                lista las etapas
-  run ETAPA [--sdk 2.4.3|2.4.1] [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO] [--diag]
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO] [--diag] [--vio-pin]
             [--fusion-profile conservador|medio|firme]   (E2f/E4f; medio por defecto)
   bench EVENTOS         coste de la fusion espacial en la placa (sin gafas): compila sf_replay y lo mide
                         ejecuta una etapa con el guion indicado (voz en el Mac con tools/carina_lab/carina-lab-mac)
@@ -172,9 +172,10 @@ PY
 
 cmd_run() {
   local stage="${1:?falta ETAPA}"; shift
-  local script="estandar" note="" sdkv="$CARINA_SDK" fprof="medio" diag=0
+  local script="estandar" note="" sdkv="$CARINA_SDK" fprof="medio" diag=0 viopin=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --vio-pin) viopin=1; shift ;;   # nucleo exclusivo para MsckfVio (scripts/unoq-vio-pin)
       --diag) diag=1; shift ;;   # diagnostico remoto: el Mac se conecta a 50060/50061 (tools/remote_diag/anda-diag live)
       --sdk) sdkv="$2"; shift 2 ;;
       --fusion-profile) fprof="$2"; shift 2 ;;
@@ -241,9 +242,14 @@ cmd_run() {
     *) echo "etapa desconocida: $stage" >&2; stages; exit 2 ;;
   esac
   echo "Etapa $stage · SDK Carina $sdkv -> $out"
-  local rc=0
+  local rc=0 pinpid=""
+  if [[ "$viopin" == 1 ]]; then
+    "$REPO_DIR/scripts/unoq-vio-pin" "$out/vio_pin.log" & pinpid=$!
+    echo "vio-pin: MsckfVio en nucleo exclusivo (log $out/vio_pin.log)"
+  fi
   "$PYTHON_BIN" "$REPO_DIR/tools/carina_lab/protocol.py" --out "$out" --stage "$stage" --script "$script" \
     --note "$note" --sdk "$sdkv" ${ready_args[@]+"${ready_args[@]}"} ${sig_args[@]+"${sig_args[@]}"} -- "${cmd[@]}" || rc=$?
+  [[ -n "$pinpid" ]] && kill "$pinpid" 2>/dev/null
   ln -sfn "$out" "$LAB_DIR/last"
   # el diario del kernel de la ventana (USB) ayuda a separar transporte de SDK
   journalctl -k -b --no-pager -o short-monotonic 2>/dev/null | grep -i -E "usb|xhci|35ca" | tail -40 > "$out/kernel_usb.log" || true
