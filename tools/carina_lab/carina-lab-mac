@@ -48,7 +48,9 @@ cmd_deploy() {
   "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR && find ~/$REMOTE_DIR -mindepth 1 -maxdepth 1 ! -name lab-runs ! -name .runtime -exec rm -rf {} +"
   git -C "$REPO_DIR" archive --format=tar HEAD | "${SSH[@]}" "tar -x -C ~/$REMOTE_DIR"
   "${SSH[@]}" "cd ~/$REMOTE_DIR && echo $commit > BUILD_COMMIT && \
-    grep -E '^(PYTHON_BIN|VITURE_SDK_DIR)=|^export PKG_CONFIG_PATH' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
+    grep -E '^PYTHON_BIN=|^export PKG_CONFIG_PATH' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
+    echo '# SDK: lo fija carina-lab por ejecucion (CARINA_SDK); aqui solo un valor por defecto que no pisa al llamador' >> .anda_unoq.env && \
+    echo 'VITURE_SDK_DIR=\"\${VITURE_SDK_DIR:-\$HOME/anda-sdk/viture-2.4.3}\"' >> .anda_unoq.env && \
     echo 'ANDA_RECORDINGS_DIR=\$HOME/$REMOTE_DIR/lab-runs/sessions' >> .anda_unoq.env && \
     nice -n 5 scripts/carina-lab build"
 }
