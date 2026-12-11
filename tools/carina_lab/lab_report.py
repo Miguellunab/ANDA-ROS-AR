@@ -345,7 +345,12 @@ def cpu_by_thread(system: List[Dict], t0: int, t1: int) -> Dict:
         tot = defaultdict(float)
         for pid, d in s.get("procs", {}).items():
             cmd = d.get("cmd", "")
-            proc = "python" if "python" in cmd else ("probe" if "carina_probe" in cmd else "native")
+            if "anda_carina_owner" in cmd:
+                proc = "owner"
+            elif "carina_probe" in cmd:
+                proc = "probe"
+            else:
+                proc = "python" if "python" in cmd else "native"
             for k, v in d.get("thr", {}).items():
                 name = k.split(":", 1)[1] if ":" in k else k
                 tot[f"{proc}:{name}"] += v[0]
@@ -370,7 +375,9 @@ def analyze_run(run_dir: str) -> Dict:
         res["sdk_mismatch"] = True
     res["events"] = [e for e in run["events"] if e.get("kind") not in ("SDK_CALL_BEGIN", "NATIVE_LOG")][:200]
     res["native_log_events"] = [e["detail"] for e in run["events"] if e.get("kind") == "NATIVE_LOG"
-                                and any(k in e["detail"] for k in ("Guard", "Level", "frozen", "teardown", "observe"))][:200]
+                                and any(k in e["detail"] for k in (
+                                    "Guard", "Level", "frozen", "teardown", "observe", "Carina lifecycle",
+                                    "Carina L1 ", "Carina L2 ", "Carina L3 ", "Carina owner"))][:200]
     for name, t0, t1 in phases(run):
         ph = {"dur_s": (t1 - t0) * NS}
         imu = sl(run["imu"], "mono_ns", t0, t1)

@@ -103,3 +103,29 @@ def test_robust_heading_and_health_coexist_in_steady_walk():
 def test_heights_relation_defaults():
     phys, render = resolve_heights(stature_m=1.70)
     assert phys == pytest.approx(1.65, abs=0.01) and render == pytest.approx(2.15, abs=0.02)
+
+
+def test_unoq_sdk_epoch_requires_fresh_floor_confirmation():
+    core = _core()
+    assert core.accept_sdk_epoch(100, 1.0)
+    st, t, _ = _walk(core, 1.0, 12.0)
+    assert st.state_code == "ACTIVE_VISIBLE"
+    assert core.calibrate_standing(t)
+    height = core.eye_height_m
+
+    assert core.accept_sdk_epoch(200, t)
+    assert not core.accept_sdk_epoch(100, t)
+    assert core.pose_buffer.latest is None
+    assert core.z_floor_m is None and core.track is None
+    assert not core.calibrate_standing(t)
+
+    st, t, _ = _walk(core, t, 5.0, gen=2)
+    assert core.eye_height_m == height
+    assert core.floor_calib_state == "UNSET"
+    assert core.z_floor_m is None and not st.quads_gl
+    assert not core.calibrate_standing(t + 0.2)
+    assert core.accept_sdk_epoch(200, t)
+    assert core.calibrate_standing(t)
+    assert core.floor_calib_state == "CALIBRATED_STANDING"
+    st, _, _ = _walk(core, t, 3.0, gen=2)
+    assert st.state_code == "ACTIVE_VISIBLE"

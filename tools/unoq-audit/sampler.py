@@ -16,7 +16,7 @@ def procs():
     r = {}
     for p in glob.glob('/proc/[0-9]*'):
         c = rd(p + '/cmdline', '').replace('\0', ' ')
-        if 'anda_ar_linux' in c or 'direct_runtime' in c or 'anda_ar_v03' in c:
+        if any(name in c for name in ('anda_ar_linux', 'anda_carina_owner', 'direct_runtime', 'anda_ar_v03')):
             if 'sampler' in c or 'pgrep' in c: continue
             th = {}
             for t in glob.glob(p + '/task/*'):

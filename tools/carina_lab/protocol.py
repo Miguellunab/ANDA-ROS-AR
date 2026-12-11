@@ -49,7 +49,7 @@ SCRIPTS = {
     ],
 }
 
-MATCH = ("anda_ar_linux", "direct_runtime", "carina_probe", "anda_ar_v03")
+MATCH = ("anda_ar_linux", "anda_carina_owner", "direct_runtime", "carina_probe", "anda_ar_v03")
 
 
 def rd(p, d=None):
@@ -136,6 +136,7 @@ def main() -> int:
     ap.add_argument("--warmup-max", type=float, default=25.0, help="espera maxima a la primera pose estable (s)")
     ap.add_argument("--ready-pattern", default="", help="texto del log que indica pose estable")
     ap.add_argument("--ready-file", default="", help="fichero donde buscar --ready-pattern")
+    ap.add_argument("--require-ready", action="store_true", help="omite las fases físicas si no se adquiere pose")
     ap.add_argument("--note", default="")
     ap.add_argument("--sdk", default="", help="version del SDK de Carina usada (se guarda en run.json)")
     ap.add_argument("--signal-leader", action="store_true",
@@ -176,7 +177,9 @@ def main() -> int:
             time.sleep(0.2)
         meta["ready"] = ready
         meta["ready_after_s"] = round(time.monotonic() - t0, 2)
-        if proc.poll() is None:
+        if not ready and a.require_ready:
+            mark("sin_seguimiento", "No se adquirió seguimiento. Deja las gafas en el soporte.")
+        elif proc.poll() is None:
             for phase, dur, text in SCRIPTS[a.script]:
                 mark(phase, text)
                 t_end = time.monotonic() + dur
@@ -211,6 +214,8 @@ def main() -> int:
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
         rc = proc.returncode
+        if a.require_ready and meta.get("ready") is False and not rc and not meta.get("interrupted"):
+            rc = 3
         sampler.stop_ev.set()
         sampler.join(2)
         meta["exit_code"] = rc

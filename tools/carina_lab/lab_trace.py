@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
@@ -74,6 +75,15 @@ def load_run(run_dir: str) -> Dict:
     td = find_trace_dir(run_dir)
     run = {name: read_stream(os.path.join(td, f"{name}.bin"), name) for name in DTYPES}
     run["events"] = read_jsonl(os.path.join(td, "lab_events.jsonl"))
+    owners = sorted(Path(td).glob("owner-*"))
+    if owners:
+        for name in ("imu", "stereo", "posecb", "vsync"):
+            parts = [run[name], *(read_stream(str(d / f"{name}.bin"), name) for d in owners)]
+            merged = np.concatenate(parts)
+            run[name] = merged[np.argsort(merged["mono_ns"], kind="stable")]
+        for owner in owners:
+            run["events"].extend(read_jsonl(str(owner / "lab_events.jsonl")))
+        run["events"].sort(key=lambda e: e["mono_ns"])
     run["markers"] = read_jsonl(os.path.join(run_dir, "markers.jsonl"))
     run["system"] = read_jsonl(os.path.join(run_dir, "system.jsonl"))
     mp = os.path.join(run_dir, "run.json")
