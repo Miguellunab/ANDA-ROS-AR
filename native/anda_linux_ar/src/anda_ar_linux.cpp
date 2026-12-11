@@ -1560,7 +1560,12 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         static_cast<double>(imu_copy[5]) * imu_copy[5]);
 
         const double still_s = stillness.update(t_sec, acc_mag_cur, gyr_cur);
-        const bool head_still = still_s >= carina_tracking::still_needed_s;
+        // Reiniciar solo con la cabeza quieta y la vista despejada (S5: un L1 con las camaras
+        // tapadas no sirve y escala a un L2 de 3 s).
+        const bool view_clear = !carina_tracking::fresh(
+            steady_now_ns(), g_state.stereo_low_tex_ns.load(std::memory_order_relaxed),
+            carina_tracking::low_texture_hold_ns);
+        const bool head_still = still_s >= carina_tracking::still_needed_s && view_clear;
 
         const bool usable_rc = rc == VITURE_GLASSES_SUCCESS && finite_ok;
         bool sensors_live = false;
@@ -1666,8 +1671,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     if (motion_gate && lost_s >= 2.0 &&
                         std::chrono::duration<double>(now - last_wait_still_log).count() >= 3.0) {
                         last_wait_still_log = now;
-                        ar_log("VIO perdido %.1fs con la cabeza en movimiento: se espera quietud para reiniciar (quieta %.2fs)",
-                               lost_s, still_s);
+                        ar_log("VIO perdido %.1fs: se espera quietud y vista despejada para reiniciar (quieta %.2fs, vista %s)",
+                               lost_s, still_s, view_clear ? "ok" : "tapada");
                     }
                     if (g_cfg.recovery_still && sensors_live && head_still && usb_alive && g_running &&
                         !level1_pending && !waiting_for_acquisition && !divergence_hold.active() && t_sec >= 3.5) {
