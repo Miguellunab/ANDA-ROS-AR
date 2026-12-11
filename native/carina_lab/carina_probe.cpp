@@ -38,6 +38,7 @@
 #include "viture_glasses_provider.h"
 #include "viture_protocol_public.h"
 #include "viture_result.h"
+#include "viture_version.h"
 #endif
 
 namespace {
@@ -152,7 +153,10 @@ void cb_stereo(char* l0, char* r0, char*, char*, double ts, int w, int h) {
 void cb_pose(float* pose, double ts) {
     g_posecb_n++;
     if (!pose) return;
-    lab::PoseCbRec r{lab::mono_ns(), ts, {pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]}};
+    lab::PoseCbRec r{};
+    r.mono_ns = lab::mono_ns();
+    r.sdk_ts = ts;
+    std::memcpy(r.m, pose, sizeof(r.m));
     g_trace.posecb.push(&r);
 }
 
@@ -224,10 +228,14 @@ XRDeviceProviderHandle create_provider(int pid, int idx) {
         rc = xr_device_provider_set_auto_exposure_carina(h);
         g_trace.event("EXPOSURE", "auto rc=%d", rc);
     }
-    int tids[2] = {0, 0};
+    // 2.4.1 escribe 2 enteros y 2.4.3 hasta 4 (VITURE_THREAD_ID_COUNT): buffer holgado, sin desbordes.
+    int tids[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     int trc = xr_device_provider_get_thread_id(h, tids);
-    g_trace.event("SDK_THREADS", "provider=%d rc=%d usb_tid0=%d usb_tid1=%d", idx, trc, tids[0], tids[1]);
-    logf("provider #%d started pid=0x%04X usb_tids=%d,%d", idx, pid, tids[0], tids[1]);
+    g_trace.event("SDK_THREADS", "provider=%d rc=%d tids=%d,%d,%d,%d", idx, trc, tids[0], tids[1], tids[2], tids[3]);
+    g_trace.event("SDK_IDENTITY", "version=%s header=%d.%d.%d libs=%s", GetVersionString(), VITURE_VERSION_MAJOR,
+                  VITURE_VERSION_MINOR, VITURE_VERSION_PATCH, lab::loaded_sdk_libs().c_str());
+    logf("provider #%d started pid=0x%04X sdk=%s tids=%d,%d,%d,%d", idx, pid, GetVersionString(), tids[0], tids[1],
+         tids[2], tids[3]);
     return h;
 }
 

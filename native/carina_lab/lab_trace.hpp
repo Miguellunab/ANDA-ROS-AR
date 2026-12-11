@@ -43,10 +43,10 @@ struct StereoRec {       // stereo.bin, 1 por callback estereo
     float mean_l, mean_r;   // brillo medio (rejilla 1/8)
     float grad_l, grad_r;   // gradiente medio |dx|+|dy| (textura/desenfoque), rejilla 1/8
 };
-struct PoseCbRec {       // posecb.bin, pose del VIO a ritmo de camara (callback opcional del SDK)
+struct PoseCbRec {       // posecb.bin v2, pose del VIO a ritmo de camara (callback opcional del SDK)
     uint64_t mono_ns;
     double sdk_ts;
-    float pose[7];
+    float m[16];         // el SDK entrega una matriz 4x4 por columnas (no los 7 floats que documenta el header)
 };
 struct VsyncRec {        // vsync.bin
     uint64_t mono_ns;
@@ -77,12 +77,11 @@ struct RenderRec {       // render.bin, 1 por cuadro del bucle GLES
 class Stream {
 public:
     Stream() = default;
-    bool open(const std::string& path, uint32_t rec_size) {
+    bool open(const std::string& path, uint32_t rec_size, uint32_t ver = 1) {
         fp_ = std::fopen(path.c_str(), "wb");
         if (!fp_) return false;
         rec_size_ = rec_size;
         char hdr[16] = {'A', 'N', 'D', 'A', 'L', 'A', 'B', '1'};
-        uint32_t ver = 1;
         std::memcpy(hdr + 8, &rec_size, 4);
         std::memcpy(hdr + 12, &ver, 4);
         std::fwrite(hdr, 1, 16, fp_);
@@ -134,7 +133,7 @@ public:
         dir_ = dir;
         bool ok = imu.open(dir + "/imu.bin", sizeof(ImuRec)) &&
                   stereo.open(dir + "/stereo.bin", sizeof(StereoRec)) &&
-                  posecb.open(dir + "/posecb.bin", sizeof(PoseCbRec)) &&
+                  posecb.open(dir + "/posecb.bin", sizeof(PoseCbRec), 2) &&
                   vsync.open(dir + "/vsync.bin", sizeof(VsyncRec)) &&
                   poll.open(dir + "/poll.bin", sizeof(PollRec)) &&
                   render.open(dir + "/render.bin", sizeof(RenderRec));
@@ -193,6 +192,31 @@ private:
     std::mutex ev_m_;
     FILE* ev_fp_ = nullptr;
 };
+
+// Rutas de las bibliotecas del SDK realmente cargadas (desde /proc/self/maps). Identifica sin ambiguedad
+// que libglasses, libcarina_vio y libusb usa el proceso, aunque haya varias versiones instaladas.
+static inline std::string loaded_sdk_libs() {
+    std::string out;
+    FILE* f = std::fopen("/proc/self/maps", "r");
+    if (!f) return out;
+    char line[1024];
+    std::vector<std::string> seen;
+    while (std::fgets(line, sizeof(line), f)) {
+        const char* p = std::strchr(line, '/');
+        if (!p) continue;
+        std::string path(p);
+        while (!path.empty() && (path.back() == '\n' || path.back() == ' ')) path.pop_back();
+        if (path.find("libglasses") == std::string::npos && path.find("libcarina_vio") == std::string::npos &&
+            path.find("libusb") == std::string::npos)
+            continue;
+        if (std::find(seen.begin(), seen.end(), path) != seen.end()) continue;
+        seen.push_back(path);
+        if (!out.empty()) out += ";";
+        out += path;
+    }
+    std::fclose(f);
+    return out;
+}
 
 // Estadisticos baratos de una imagen gris u8 (rejilla de paso 8): brillo medio y gradiente medio.
 static inline void image_stats(const uint8_t* p, int w, int h, float& mean, float& grad) {

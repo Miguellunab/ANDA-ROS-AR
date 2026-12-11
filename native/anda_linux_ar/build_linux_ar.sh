@@ -102,7 +102,8 @@ else
     exit 1
   fi
   CXXFLAGS+=(-I"$SDK_INC")
-  LDFLAGS+=(-L"$SDK_LIB" -lglasses -Wl,-rpath,"$SDK_LIB")
+  # RPATH (no RUNPATH): tambien resuelve las dependencias de libglasses (el SDK 2.4.3 trae su propia libusb)
+  LDFLAGS+=(-L"$SDK_LIB" -lglasses -Wl,--disable-new-dtags -Wl,-rpath,"$SDK_LIB")
 fi
 
 echo "Building anda_ar_linux -> $OUT_DIR/anda_ar_linux ($CXX)..."

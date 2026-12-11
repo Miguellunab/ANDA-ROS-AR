@@ -23,7 +23,8 @@ else
   SDK="${VITURE_SDK_DIR:?VITURE_SDK_DIR no definido}"
   LIBDIR="$SDK/aarch64"; [[ -f "$LIBDIR/libglasses.so" ]] || LIBDIR="$(dirname "$(find "$SDK" -maxdepth 4 -name libglasses.so | head -1)")"
   FLAGS+=(-I"$SDK/include")
-  LIBS+=(-L"$LIBDIR" -lglasses -Wl,-rpath,"$LIBDIR")
+  # RPATH (no RUNPATH): tambien resuelve las dependencias de libglasses (2.4.3 trae su propia libusb)
+  LIBS+=(-L"$LIBDIR" -lglasses -Wl,--disable-new-dtags -Wl,-rpath,"$LIBDIR")
 fi
 "$CXX" "${FLAGS[@]}" "$SCRIPT_DIR/carina_probe.cpp" "${LIBS[@]}" -o "$OUT_DIR/carina_probe"
 echo "Build OK: $OUT_DIR/carina_probe"

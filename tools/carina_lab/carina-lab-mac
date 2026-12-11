@@ -25,13 +25,17 @@ Uso: tools/carina_lab/carina-lab-mac <comando>
 
   deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-carina-lab en el UNO Q y compila
   check                 prueba sin gafas en la placa (compilacion simulada + trazas)
-  run ETAPA [--script S] [--note T]
-                        ejecuta la etapa con voz; al terminar descarga y genera el informe
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T]
+                        ejecuta la etapa con voz (SDK 2.4.3 por defecto); al terminar descarga, verifica
+                        con SHA-256 y genera el informe
+  sdks                  SDK instalados en la placa, hashes y binarios compilados
+  prune [--yes]         borra de la placa las ejecuciones ya descargadas y verificadas (sin --yes solo las lista)
   fetch [RUN]           descarga una ejecucion (o todas las que falten)
   report [RUN ...]      informe de ejecuciones ya descargadas (por defecto todas)
   stages                lista de etapas
 
 Etapas: E0 E0n E1 E2 E2cb E2p0 E3 E4 E5 E5d E5r   Guiones: estandar marcha quieto recuperacion oclusion
+SDK: 2.4.3 por defecto (CARINA_SDK=2.4.1 o --sdk 2.4.1 para la referencia)
 EOF
 }
 
@@ -63,7 +67,7 @@ cmd_run() {
     elif [[ "$line" == RESULT* ]]; then
       out_line="$line"
     fi
-  done < <("${SSH[@]}" -tt "cd ~/$REMOTE_DIR && scripts/carina-lab run $stage ${remote_args[*]:-}" 2>&1 || true)
+  done < <("${SSH[@]}" -tt "cd ~/$REMOTE_DIR && scripts/carina-lab run $stage $(printf '%q ' ${remote_args[@]+"${remote_args[@]}"})" 2>&1 || true)
   local remote_out="${out_line##*out=}"
   if [[ -z "$remote_out" || "$out_line" == "" ]]; then
     echo "No se recibio el resultado; usa '$0 fetch' para descargar." >&2
@@ -86,7 +90,44 @@ cmd_fetch() {
     echo "Descargando $r ..."
     mkdir -p "$RESULTS/$r"
     "${SSH[@]}" "tar -C ~/$REMOTE_DIR/lab-runs/$r --exclude=viture_cache -cf - ." | tar -x -C "$RESULTS/$r"
+    verify_run "$RESULTS/$r" || echo "AVISO: $r no coincide con su manifiesto" >&2
   done
+}
+
+verify_run() {
+  local d="$1"
+  if [[ ! -f "$d/MANIFEST.sha256" ]]; then
+    echo "   (sin MANIFEST.sha256: ejecucion anterior al manifiesto)"
+    return 0
+  fi
+  if (cd "$d" && shasum -a 256 -c MANIFEST.sha256 >/dev/null 2>&1); then
+    echo "   verificado: $(wc -l < "$d/MANIFEST.sha256" | tr -d ' ') ficheros coinciden (SHA-256)"
+    touch "$d/.verified"
+    return 0
+  fi
+  return 1
+}
+
+cmd_prune() {
+  local doit=0
+  [[ "${1:-}" == "--yes" ]] && doit=1
+  local r todel=()
+  while IFS= read -r r; do
+    [[ -z "$r" ]] && continue
+    if [[ -f "$RESULTS/$r/.verified" ]] && verify_run "$RESULTS/$r" >/dev/null; then
+      todel+=("$r")
+    else
+      echo "se conserva en la placa (no descargada o sin verificar): $r"
+    fi
+  done < <("${SSH[@]}" "ls ~/$REMOTE_DIR/lab-runs | grep -E '^[0-9]{8}_[0-9]{6}_'")
+  if [[ ${#todel[@]} -eq 0 ]]; then echo "Nada que limpiar."; return 0; fi
+  printf 'verificada en el Mac: %s\n' "${todel[@]}"
+  if [[ "$doit" -eq 0 ]]; then
+    echo "Para borrarlas de la placa: $0 prune --yes"
+    return 0
+  fi
+  local list; list="$(printf '%q ' "${todel[@]}")"
+  "${SSH[@]}" "cd ~/$REMOTE_DIR/lab-runs && rm -rf -- $list && df -h ~ | tail -1"
 }
 
 cmd_report() {
@@ -106,6 +147,8 @@ case "${1:-}" in
   fetch) shift; cmd_fetch "$@" ;;
   report) shift; cmd_report "$@" ;;
   stages) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab stages" ;;
+  sdks) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab sdks" ;;
+  prune) shift; cmd_prune "$@" ;;
   -h|--help|"") usage ;;
   *) echo "comando desconocido: $1" >&2; usage; exit 2 ;;
 esac

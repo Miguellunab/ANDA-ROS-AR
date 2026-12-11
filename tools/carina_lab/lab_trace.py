@@ -15,7 +15,8 @@ DTYPES = {
     "imu": np.dtype([("mono_ns", "<u8"), ("sdk_ts", "<f8"), ("v", "<f4", (6,))]),
     "stereo": np.dtype([("mono_ns", "<u8"), ("sdk_ts", "<f8"), ("w", "<i4"), ("h", "<i4"), ("mean_l", "<f4"),
                         ("mean_r", "<f4"), ("grad_l", "<f4"), ("grad_r", "<f4")]),
-    "posecb": np.dtype([("mono_ns", "<u8"), ("sdk_ts", "<f8"), ("pose", "<f4", (7,))]),
+    # v2: matriz 4x4 por columnas (lo que entrega el SDK); v1 (E0 del 11-dic) solo copiaba 7 floats
+    "posecb": np.dtype([("mono_ns", "<u8"), ("sdk_ts", "<f8"), ("m", "<f4", (16,))]),
     "vsync": np.dtype([("mono_ns", "<u8"), ("sdk_ts", "<f8")]),
     "poll": np.dtype([("t_req_ns", "<u8"), ("t_done_ns", "<u8"), ("rc", "<i4"), ("status", "<i4"), ("pose", "<f4", (7,)),
                       ("predict_s", "<f4"), ("pred_rc", "<i4"), ("pred_status", "<i4"), ("pred", "<f4", (7,)),
@@ -24,6 +25,9 @@ DTYPES = {
                         ("pose", "<f4", (7,)), ("n_quads", "<i4"), ("n_lines", "<i4"), ("swapped", "<i4"),
                         ("pose_source", "<i4")]),
 }
+
+
+POSECB_V1 = np.dtype([("mono_ns", "<u8"), ("sdk_ts", "<f8"), ("pose", "<f4", (7,))])
 
 
 def read_stream(path: str, name: str) -> np.ndarray:
@@ -35,6 +39,8 @@ def read_stream(path: str, name: str) -> np.ndarray:
     if len(raw) < HDR or raw[:8] != MAGIC:
         return np.zeros(0, dtype=dt)
     rec = int.from_bytes(raw[8:12], "little")
+    if name == "posecb" and rec == POSECB_V1.itemsize:
+        dt = POSECB_V1
     if rec != dt.itemsize:
         raise ValueError(f"{path}: registro de {rec} B, se esperaban {dt.itemsize} B")
     body = raw[HDR:]
@@ -72,5 +78,9 @@ def load_run(run_dir: str) -> Dict:
     run["system"] = read_jsonl(os.path.join(run_dir, "system.jsonl"))
     mp = os.path.join(run_dir, "run.json")
     run["meta"] = json.load(open(mp)) if os.path.exists(mp) else {}
+    sp = os.path.join(run_dir, "sdk.json")
+    run["sdk"] = json.load(open(sp)) if os.path.exists(sp) else {}
+    ident = [e.get("detail", "") for e in run["events"] if e.get("kind") == "SDK_IDENTITY"]
+    run["sdk_runtime"] = ident[0] if ident else ""
     run["dir"] = run_dir
     return run
