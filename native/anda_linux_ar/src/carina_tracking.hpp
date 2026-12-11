@@ -182,4 +182,9 @@ private:
 // Con quietud sostenida: L1 a los min_lost_s; si sigue perdido, L2 tras l2_after_l1_s.
 constexpr double still_needed_s = 0.8;
 
+// Oclusion/ceguera: min(grad L, grad R) < 4.5 en 2 cuadros seguidos. En seguimiento normal
+// S1-S3 el p0.1 fue 5.9-8.8; con la mano encima 2-3. Se mantiene 0.5 s tras el ultimo cuadro.
+constexpr float low_texture_grad = 4.5f;
+constexpr uint64_t low_texture_hold_ns = 500'000'000;
+
 }  // namespace carina_tracking
