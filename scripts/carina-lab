@@ -30,7 +30,7 @@ usage() {
   cat <<'EOF'
 Uso: scripts/carina-lab <comando> [opciones]
 
-  build [--sdk V|all]   compila carina_probe y anda_ar_linux para cada SDK en .runtime/native/sdk-<V>/
+  build [--sdk V|all]   compila carina_probe, anda_ar_linux y anda_carina_owner para cada SDK en .runtime/native/sdk-<V>/
   sdks                  muestra los SDK instalados, sus hashes y que binarios hay compilados
   stages                lista las etapas
   run ETAPA [--sdk 2.4.3|2.4.1] [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO]
@@ -46,10 +46,10 @@ EOF
 stages() {
   cat <<'EOF'
 E0     Carina solo: carina_probe, sin render ni Python. get_gl_pose a 500 Hz + callbacks pose/VSync del SDK.
-E0n    Igual que E0 pero sin callbacks de pose/VSync (como el port Linux actual).
+E0n    Igual que E0 con callbacks de pose/VSync desactivados, como en el port Linux anterior.
 E1     Integracion nativa sin render: anda_ar_linux --headless, sin Python, recuperacion en observacion.
 E2     + render GLES con ancla fija en el suelo (--diag-anchor), sin Python. Mira el ancla mientras caminas.
-E2cb   E2 dibujando con la pose del callback VIO (25 Hz) en vez de get_gl_pose+prediccion.
+E2cb   Se conserva en la rama original del laboratorio. El marco del callback solo se analiza en trazas.
 E2p0   E2 dibujando con get_gl_pose sin prediccion (predict 0).
 E3     E2 + carga sintetica de CPU equivalente a Python (2 hilos al 45 %).
 E4     ANDA completo (Python + nativo) grabando sesion + trazas; recuperacion normal.
@@ -77,13 +77,16 @@ cmd_build() {
     cat "$REPO_DIR/BUILD_COMMIT" > "$out/BUILD_COMMIT" 2>/dev/null || git -C "$REPO_DIR" rev-parse HEAD > "$out/BUILD_COMMIT" 2>/dev/null || true
     # comprobacion: cabecera del SDK compilada y bibliotecas que resolvera el cargador
     grep -E "VITURE_VERSION_(MAJOR|MINOR|PATCH) " "$sdk/include/viture_version.h" | awk '{printf "%s ", $3} END {print ""}' > "$out/SDK_HEADER_VERSION"
-    ldd "$out/carina_probe" | grep -E "libglasses|libcarina|libusb" > "$out/LDD.txt" || true
+    ldd "$out/anda_carina_owner" | grep -E "libglasses|libcarina|libusb" > "$out/LDD.txt"
+    if ldd "$out/anda_ar_linux" | grep libglasses >/dev/null; then
+      echo "ERROR: anda_ar_linux no debe cargar el SDK" >&2; exit 1
+    fi
     echo "   cabecera: $(cat "$out/SDK_HEADER_VERSION")"
     sed 's/^/   /' "$out/LDD.txt"
     if ! grep -q "$sdk" "$out/LDD.txt"; then echo "ERROR: los binarios de $v no enlazan las bibliotecas de $sdk" >&2; exit 1; fi
   done
   # binarios sueltos antiguos (2.4.1, antes del soporte multi-SDK): fuera para no usarlos por error
-  rm -f "$NATIVE_DIR/carina_probe" "$NATIVE_DIR/anda_ar_linux"
+  rm -f "$NATIVE_DIR/carina_probe" "$NATIVE_DIR/anda_ar_linux" "$NATIVE_DIR/anda_carina_owner"
 }
 
 cmd_sdks() {
@@ -126,7 +129,7 @@ for n in ("libglasses.so", "libcarina_vio.so", "libusb-1.0.so.0"):
     if os.path.exists(p):
         libs[n] = {"path": p, "sha256": sha(p)}
 bins = {}
-for n in ("carina_probe", "anda_ar_linux"):
+for n in ("carina_probe", "anda_ar_linux", "anda_carina_owner"):
     p = os.path.join(nat, n)
     if os.path.exists(p):
         bins[n] = {"path": p, "sha256": sha(p)}
@@ -143,9 +146,9 @@ PY
 }
 
 busy_check() {
-  if pgrep -f "anda_ar_linux|carina_probe|direct_runtime" >/dev/null 2>&1; then
+  if pgrep -f "anda_ar_linux|anda_carina_owner|carina_probe|direct_runtime" >/dev/null 2>&1; then
     echo "ERROR: ya hay un proceso de ANDA o del laboratorio en ejecucion:" >&2
-    pgrep -af "anda_ar_linux|carina_probe|direct_runtime" >&2 || true
+    pgrep -af "anda_ar_linux|anda_carina_owner|carina_probe|direct_runtime" >&2 || true
     exit 1
   fi
 }
@@ -181,7 +184,7 @@ cmd_run() {
   local sdk; sdk="$(sdk_dir_for "$sdkv")"
   local bindir="$NATIVE_DIR/sdk-$sdkv"
   local probe="$bindir/carina_probe" nat="$bindir/anda_ar_linux"
-  [[ -x "$probe" && -x "$nat" ]] || { echo "ERROR: falta compilar para SDK $sdkv: scripts/carina-lab build --sdk $sdkv" >&2; exit 1; }
+  [[ -x "$probe" && -x "$nat" && -x "$bindir/anda_carina_owner" ]] || { echo "ERROR: falta compilar para SDK $sdkv: scripts/carina-lab build --sdk $sdkv" >&2; exit 1; }
   local free_mb; free_mb="$(df -Pm "$HOME" | awk 'NR==2 {print $4}')"
   if [[ "$free_mb" -lt "$MIN_FREE_MB" ]]; then
     echo "ERROR: solo quedan ${free_mb} MB libres en la placa (minimo ${MIN_FREE_MB}). Descarga y limpia ejecuciones: carina-lab-mac prune" >&2
@@ -204,15 +207,13 @@ cmd_run() {
          ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
     E1)  cmd=("$nat" "${nat_common[@]}" --headless --recovery observe --sdk-pose-cb --sdk-vsync-cb) ;;
     E2)  cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb) ;;
-    E2cb) if [[ "${CARINA_LAB_ALLOW_CB:-0}" != 1 ]]; then
-           echo "E2cb desactivada: el callback entrega la pose en otro marco de mundo (ver lab_conventions.py)." >&2
-           echo "Primero confirma la convencion con trazas v2 de E0; despues CARINA_LAB_ALLOW_CB=1." >&2; exit 2
-         fi
-         cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose cb) ;;
+    E2cb) echo "E2cb desactivada: el callback usa un marco de mundo distinto. Analiza E0 con lab_conventions.py." >&2; exit 2 ;;
     E2p0) cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose poll) ;;
     E3)  cmd=(bash -c "\"$probe\" --load-only --load-threads 2 --load-duty 0.45 & L=\$!; trap 'kill \$L 2>/dev/null' EXIT INT TERM; \"$nat\" ${nat_common[*]} --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb") ;;
     E4)  cmd=(env VITURE_SDK_DIR="$sdk" ANDA_UNOQ_NATIVE_DIR="$bindir" ANDA_VITURE_CACHE="$ANDA_VITURE_CACHE" "$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
               --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb)
+         ready_args=(--ready-pattern "First Carina pose stable" --ready-file "$out/session/native.log"
+                     --warmup-max 100 --require-ready)
          sig_args=(--signal-leader) ;;
     E5)  cmd=("$probe" --out "$out" --poll-hz 200 --cycle-l2 15 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
          ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;

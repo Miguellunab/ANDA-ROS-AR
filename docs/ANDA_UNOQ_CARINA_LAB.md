@@ -1,5 +1,7 @@
 # Laboratorio Carina en Arduino UNO Q
 
+En la rama de Codex, el despliegue E4 y la prueba de recuperación usan el [procedimiento del ciclo de vida supervisado](ANDA_UNOQ_CARINA_LIFECYCLE.md).
+
 Rama `agent/claude/unoq-carina-lab`, creada desde `agent/codex/unoq-v036-perf` (`d995d6a`). Copia de pruebas en la placa: `~/ANDA-UNOQ-carina-lab` (binarios, caché VITURE y ejecuciones propios). `~/ANDA-UNOQ`, `~/ANDA-ROS-AR` y `~/ANDA-UNOQ-v036-perf` no se tocan.
 
 El objetivo es averiguar de dónde vienen la vibración, el desplazamiento del anclaje con cada paso, las divergencias de Carina y las recuperaciones lentas o bloqueadas. El laboratorio separa el SDK, la integración nativa, la competencia por CPU, la latencia, el sistema de coordenadas y el núcleo de ANDA, y añade capas una a una.

@@ -35,7 +35,8 @@ if ! command -v "$CXX" >/dev/null 2>&1; then
   fi
 fi
 
-CXXFLAGS=(-std=c++17 -O2 -Wall -Wextra -pthread)
+BASE_FLAGS=(-std=c++17 -O2 -Wall -Wextra -pthread)
+CXXFLAGS=("${BASE_FLAGS[@]}")
 LDFLAGS=(-pthread)
 
 if [[ "$NO_SDL" -eq 1 ]]; then
@@ -87,9 +88,7 @@ find_sdk_lib() {
   return 1
 }
 
-if [[ "$NO_SDK" -eq 1 ]]; then
-  CXXFLAGS+=(-DANDA_NO_VITURE_SDK=1)
-else
+if [[ "$NO_SDK" -eq 0 ]]; then
   SDK_DIR="${VITURE_SDK_DIR:-}"
   if [[ -z "$SDK_DIR" || ! -d "$SDK_DIR" ]]; then
     echo "ERROR: VITURE_SDK_DIR is not set or does not exist. Run ./scripts/setup_uno_q.sh --viture-sdk <path> or build with --no-sdk." >&2
@@ -101,11 +100,14 @@ else
     echo "ERROR: Could not locate viture_glasses_provider.h or libglasses.so inside $SDK_DIR" >&2
     exit 1
   fi
-  CXXFLAGS+=(-I"$SDK_INC")
-  # RPATH (no RUNPATH): tambien resuelve las dependencias de libglasses (el SDK 2.4.3 trae su propia libusb)
-  LDFLAGS+=(-L"$SDK_LIB" -lglasses -Wl,--disable-new-dtags -Wl,-rpath,"$SDK_LIB")
+  # RPATH also resolves dependencies of libglasses, including 2.4.3's libusb.
+  echo "Building anda_carina_owner -> $OUT_DIR/anda_carina_owner ($CXX)..."
+  "$CXX" "${BASE_FLAGS[@]}" -I"$SDK_INC" "$SCRIPT_DIR/src/carina_owner.cpp" \
+    -L"$SDK_LIB" -lglasses -Wl,--disable-new-dtags -Wl,-rpath,"$SDK_LIB" -o "$OUT_DIR/anda_carina_owner"
+else
+  rm -f "$OUT_DIR/anda_carina_owner"
 fi
 
 echo "Building anda_ar_linux -> $OUT_DIR/anda_ar_linux ($CXX)..."
-"$CXX" "${CXXFLAGS[@]}" "$SRC_FILE" "${LDFLAGS[@]}" -o "$OUT_DIR/anda_ar_linux"
+"$CXX" "${CXXFLAGS[@]}" "$SRC_FILE" "$SCRIPT_DIR/src/carina_process.cpp" "${LDFLAGS[@]}" -o "$OUT_DIR/anda_ar_linux"
 echo "Build OK: $OUT_DIR/anda_ar_linux"

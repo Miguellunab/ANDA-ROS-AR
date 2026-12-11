@@ -6,10 +6,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HOST="${UNOQ_HOST:-anda-unoq}"
-REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-carina-lab}"
+REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-carina-lifecycle}"
 ENV_FROM="${UNOQ_ENV_FROM:-ANDA-ROS-AR}"
 ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
-RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-carina-lab-20261211/runs}"
+RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/carina-lifecycle-20261211/runs}"
 PY="${ANDA_PY:-$ANDA_ROOT/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
 VOICE="${CARINA_LAB_VOICE:-}"
 SSH=(ssh -o ConnectTimeout=8 "$HOST")
@@ -23,7 +23,7 @@ usage() {
   cat <<'EOF'
 Uso: tools/carina_lab/carina-lab-mac <comando>
 
-  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-carina-lab en el UNO Q y compila
+  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-carina-lifecycle en el UNO Q y compila 2.4.3
   check                 prueba sin gafas en la placa (compilacion simulada + trazas)
   run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T]
                         ejecuta la etapa con voz (SDK 2.4.3 por defecto); al terminar descarga, verifica
@@ -45,14 +45,14 @@ cmd_deploy() {
     echo "AVISO: hay cambios sin confirmar; se despliega HEAD ($commit) sin ellos." >&2
   fi
   echo "Desplegando $commit en $HOST:~/$REMOTE_DIR ..."
-  "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR && find ~/$REMOTE_DIR -mindepth 1 -maxdepth 1 ! -name lab-runs ! -name .runtime -exec rm -rf {} +"
+  "${SSH[@]}" "df -Pm \"\$HOME\" | awk 'NR==2 {seen=1; if (\$4 < 400) {print \"Se requieren 400 MB libres\">\"/dev/stderr\"; exit 1}} END {if (!seen) exit 1}' && mkdir -p ~/$REMOTE_DIR"
   git -C "$REPO_DIR" archive --format=tar HEAD | "${SSH[@]}" "tar -x -C ~/$REMOTE_DIR"
   "${SSH[@]}" "cd ~/$REMOTE_DIR && echo $commit > BUILD_COMMIT && \
     grep -E '^PYTHON_BIN=|^export PKG_CONFIG_PATH' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
     echo '# SDK: lo fija carina-lab por ejecucion (CARINA_SDK); aqui solo un valor por defecto que no pisa al llamador' >> .anda_unoq.env && \
     echo 'VITURE_SDK_DIR=\"\${VITURE_SDK_DIR:-\$HOME/anda-sdk/viture-2.4.3}\"' >> .anda_unoq.env && \
     echo 'ANDA_RECORDINGS_DIR=\$HOME/$REMOTE_DIR/lab-runs/sessions' >> .anda_unoq.env && \
-    nice -n 5 scripts/carina-lab build"
+    nice -n 5 scripts/carina-lab build --sdk 2.4.3"
 }
 
 cmd_run() {

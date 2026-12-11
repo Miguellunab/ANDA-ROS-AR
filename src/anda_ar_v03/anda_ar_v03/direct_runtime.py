@@ -542,7 +542,8 @@ class DirectSpatialRuntime:
                 mono_ns = int(pkt.get("mono_ns", time.monotonic_ns()))
                 gen = int(pkt.get("gen", 1))
                 status = int(pkt.get("status", 1))
-                if self._optimized:
+                sdk_epoch = int(pkt.get("sdk_epoch", 0))
+                if self._optimized or sdk_epoch:
                     captured_s = mono_ns * 1e-9
                     latest = self.spatial_core.pose_buffer.latest
                     if (not -0.01 <= t_s - captured_s <= self._pose_timeout_s
@@ -554,7 +555,11 @@ class DirectSpatialRuntime:
                     ):
                         self.spatial_core.reset_motion_after_pose_gap()
                     t_s = min(t_s, captured_s)
-                self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, t_s, imu_6=imu if (imu and len(imu) == 6) else None)
+                if not self.spatial_core.accept_sdk_epoch(sdk_epoch, t_s):
+                    self._pose_packets_dropped += 1
+                    return
+                imu_valid = imu and len(imu) == 6 and (not sdk_epoch or (imu_agg and imu_agg[-1] > 0))
+                self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, t_s, imu_6=imu if imu_valid else None)
 
             if imu_agg and len(imu_agg) == 6:
                 self.spatial_core.ingest_imu_agg(
