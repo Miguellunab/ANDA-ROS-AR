@@ -19,7 +19,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -55,6 +54,7 @@ using XRCameraProviderHandle = void*;
 
 #include "../../carina_lab/lab_trace.hpp"
 #include "../../viture_bridge/include/anda_spatial_fusion.hpp"
+#include "carina_tracking.hpp"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -284,6 +284,8 @@ struct SharedState {
     std::atomic<uint64_t> pose_poll_err{0};
     std::atomic<uint64_t> imu_cb_count{0};
     std::atomic<uint64_t> stereo_cb_count{0};
+    std::atomic<uint64_t> imu_arrival_ns{0};
+    std::atomic<uint64_t> stereo_arrival_ns{0};
     std::atomic<uint64_t> rgb_cb_count{0};
     std::atomic<uint64_t> udp_tx_count{0};
     std::atomic<uint64_t> udp_tx_err{0};
@@ -419,6 +421,7 @@ static void imu_cb(float* imu, double ts) {
     g_imu.last_imu_ts = ts;
     if (std::isfinite(imu[0]) && std::isfinite(imu[1]) && std::isfinite(imu[2]) &&
         std::isfinite(imu[3]) && std::isfinite(imu[4]) && std::isfinite(imu[5])) {
+        if (std::isfinite(ts)) g_state.imu_arrival_ns.store(now_ns, std::memory_order_relaxed);
         g_imu.imu_acc_sum[0] += imu[0];
         g_imu.imu_acc_sum[1] += imu[1];
         g_imu.imu_acc_sum[2] += imu[2];
@@ -496,9 +499,13 @@ static void vsync_cb_lab(double ts) {
 
 static void stereo_cb(char* l0, char* r0, char* /*l1*/, char* /*r1*/,
                       double ts, int w, int h) {
+    const uint64_t now_ns = steady_now_ns();
+    if (l0 && r0 && w > 0 && h > 0) {
+        g_state.stereo_arrival_ns.store(now_ns, std::memory_order_relaxed);
+    }
     if (g_trace.enabled()) {
         lab::StereoRec tr{};
-        tr.mono_ns = steady_now_ns();
+        tr.mono_ns = now_ns;
         tr.sdk_ts = ts;
         tr.w = w;
         tr.h = h;
@@ -997,7 +1004,12 @@ static XRDeviceProviderHandle create_and_start_carina_linux(int pid, bool config
         ar_log("ERROR: xr_device_provider_create(pid=0x%04X) failed", pid);
         return nullptr;
     }
-    xr_device_provider_set_dof_type_carina(h, 1); // 6DoF
+    const int rc_dof = xr_device_provider_set_dof_type_carina(h, 1); // 6DoF
+    if (rc_dof != VITURE_GLASSES_SUCCESS) {
+        ar_log("ERROR: xr_device_provider_set_dof_type_carina failed rc=%d", rc_dof);
+        xr_device_provider_destroy(h);
+        return nullptr;
+    }
     int rc_init = xr_device_provider_initialize(h, nullptr, g_cfg.cache_dir.c_str());
     if (rc_init != VITURE_GLASSES_SUCCESS) {
         ar_log("ERROR: xr_device_provider_initialize failed rc=%d (revisa udev y libcarina_vio.so)", rc_init);
@@ -1005,8 +1017,17 @@ static XRDeviceProviderHandle create_and_start_carina_linux(int pid, bool config
         return nullptr;
     }
     xr_device_provider_register_state_callback(h, state_cb);
-    xr_device_provider_register_callbacks_carina(h, g_cfg.sdk_pose_cb ? pose_cb_lab : nullptr,
-                                                 g_cfg.sdk_vsync_cb ? vsync_cb_lab : nullptr, imu_cb, stereo_cb);
+    const int rc_callbacks = xr_device_provider_register_callbacks_carina(
+        h, g_cfg.sdk_pose_cb ? pose_cb_lab : nullptr, g_cfg.sdk_vsync_cb ? vsync_cb_lab : nullptr,
+        imu_cb, stereo_cb);
+    if (rc_callbacks != VITURE_GLASSES_SUCCESS) {
+        ar_log("ERROR: xr_device_provider_register_callbacks_carina failed rc=%d", rc_callbacks);
+        xr_device_provider_shutdown(h);
+        xr_device_provider_destroy(h);
+        return nullptr;
+    }
+    g_state.imu_arrival_ns = 0;
+    g_state.stereo_arrival_ns = 0;
     int rc_start = xr_device_provider_start(h);
     if (rc_start != VITURE_GLASSES_SUCCESS) {
         ar_log("ERROR: xr_device_provider_start failed rc=%d", rc_start);
@@ -1020,7 +1041,10 @@ static XRDeviceProviderHandle create_and_start_carina_linux(int pid, bool config
         xr_device_provider_set_volume_level(h, g_cfg.volume);
     }
     xr_device_provider_set_film_mode(h, 0.0f);
-    xr_device_provider_set_auto_exposure_carina(h);
+    const int rc_exposure = xr_device_provider_set_auto_exposure_carina(h);
+    if (rc_exposure != VITURE_GLASSES_SUCCESS) {
+        ar_log("Warning: xr_device_provider_set_auto_exposure_carina failed rc=%d", rc_exposure);
+    }
     if (configure_display) {
         int cur_mode = xr_device_provider_get_display_mode(h);
         ar_log("Current VITURE display mode: 0x%02X (requested=%s)", cur_mode, g_cfg.display_mode.c_str());
@@ -1101,12 +1125,10 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     std::vector<LineSeg3D> parsed_lines;
 
     // ---- Recuperacion Carina, guardia de divergencia y salud (portado de macOS v0.3.6)
-    struct PoseWinSample { double t_s; float x, y, z; double acc_dev; double gyr; };
-    std::deque<PoseWinSample> pose_win;
-    std::deque<std::pair<double, double>> v_hist;
-    int hi_speed_bucket = 0;
-    int ramp_bucket = 0;
-    auto div_latch_until = t0;
+    carina_tracking::DivergenceGuard divergence_guard;
+    carina_tracking::DivergenceHold divergence_hold;
+    auto provider_started = t0;
+    bool acquired = false;
     bool err_timer_active = false;
     auto err_since = t0;
     auto last_err_log_tp = t0 - std::chrono::seconds(10);
@@ -1127,13 +1149,6 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     double tx_gyr_sq = 0.0;
     double tx_jerk_max = 0.0;
     uint32_t tx_agg_n = 0;
-
-    auto clear_div_state = [&]() {
-        pose_win.clear();
-        v_hist.clear();
-        hi_speed_bucket = 0;
-        ramp_bucket = 0;
-    };
 
     auto hide_lines_now = [&]() {
         std::lock_guard<std::mutex> lk(g_state.mtx);
@@ -1158,7 +1173,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             hide_lines_now();
             return;
         }
-        clear_div_state();
+        divergence_guard.clear();
+        divergence_hold.clear();
         hide_lines_now();
         uint64_t imu0 = g_state.imu_cb_count.load();
         uint64_t stereo0 = g_state.stereo_cb_count.load();
@@ -1199,7 +1215,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             last_level2_tp = now_tp;
             return false;
         }
-        clear_div_state();
+        divergence_guard.clear();
+        divergence_hold.clear();
         hide_lines_now();
         ++vio_level2_count;
         ar_log("VIO Level2 Restart #%llu (%s): stopping/recreating Carina provider...",
@@ -1232,6 +1249,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
 #endif
         auto c1 = std::chrono::steady_clock::now();
         double elapsed_ms = std::chrono::duration<double, std::milli>(c1 - c0).count();
+        provider_started = c1;
+        acquired = false;
         next_tick = c1;
         last_level2_tp = c1;
         last_vio_reset_tp = c1;
@@ -1335,12 +1354,9 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
         }
 
         if (g_state.reset_vio_req.exchange(false)) {
-#ifndef ANDA_NO_VITURE_SDK
-            if (!g_cfg.mock_mode && handle != nullptr) {
-                xr_device_provider_reset_pose_carina(handle);
-                printf("Carina VIO reset requested.\n");
-            }
-#endif
+            trigger_level1_reset("manual_reset_vio", now);
+            now = std::chrono::steady_clock::now();
+            t_sec = std::chrono::duration<double>(now - t0).count();
             {
                 std::lock_guard<std::mutex> lk(g_state.mtx);
                 g_state.recenter_req = true;
@@ -1365,6 +1381,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
         int pred_rc = VITURE_GLASSES_ERROR_INVALID_PARAM;
         uint64_t sample_mono_ns = steady_now_ns();
         const uint64_t poll_req_ns = sample_mono_ns;
+        const bool fusion_live = g_fusion && g_fusion_live.load();
         // Instante de la pose para la fusion: get_gl_pose propaga hasta la ultima IMU recibida (reloj del SDK)
         double fusion_pose_t = 0.0;
         if (g_fusion) {
@@ -1395,7 +1412,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
 #ifndef ANDA_NO_VITURE_SDK
             rc = xr_device_provider_get_gl_pose_carina(handle, pose, 0.0, &status);
             sample_mono_ns = steady_now_ns();
-            if (rc == VITURE_GLASSES_SUCCESS && status == 0 && g_cfg.predict_ms > 0.0 &&
+            if (rc == VITURE_GLASSES_SUCCESS && status == 0 && !fusion_live &&
+                g_cfg.render_pose != "poll" && g_cfg.predict_ms > 0.0 &&
                 (g_cfg.diag_anchor || g_state.has_nonempty_scene.load())) {
                 double predict_s = g_cfg.predict_ms * 1e-3;
                 pred_rc = xr_device_provider_get_gl_pose_carina(handle, pred_pose, predict_s, &pred_status);
@@ -1480,83 +1498,61 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         static_cast<double>(imu_copy[4]) * imu_copy[4] +
                         static_cast<double>(imu_copy[5]) * imu_copy[5]);
 
-        if (rc == VITURE_GLASSES_SUCCESS && finite_ok) {
-            err_timer_active = false;
+        const bool usable_rc = rc == VITURE_GLASSES_SUCCESS && finite_ok;
+        bool sensors_live = false;
+        bool waiting_for_acquisition = false;
+        if (!g_cfg.mock_mode) {
+            const carina_tracking::SensorArrival arrivals{
+                g_state.imu_arrival_ns.load(std::memory_order_relaxed),
+                g_state.stereo_arrival_ns.load(std::memory_order_relaxed),
+            };
+            sensors_live = arrivals.live(steady_now_ns());
+            waiting_for_acquisition = carina_tracking::acquiring(now - provider_started, acquired, sensors_live);
+            const bool sdk_stable = usable_rc && status == 0 && sensors_live;
+            carina_tracking::Divergence divergence{};
+            if (sdk_stable) {
+                divergence = divergence_guard.update(t_sec, pose, acc_dev_cur, gyr_cur);
+            } else {
+                divergence_guard.clear();
+            }
 
-            if (status == 0 && now < div_latch_until) {
+            const bool was_held = divergence_hold.active();
+            divergence_hold.update(now, divergence.reason != nullptr, sdk_stable);
+            if (!was_held && divergence_hold.active()) {
+                hide_lines_now();
+                ar_log("VIO Divergence Guard (%s): step=%.3fm v_win=%.2fm/s dv08=%.2f gyr=%.2f acc_dev=%.2f -> hiding lines (status=1)",
+                       divergence.reason, divergence.step_m, divergence.speed_mps, divergence.speed_increase,
+                       gyr_cur, divergence.mean_accel_deviation);
+            } else if (was_held && !divergence_hold.active()) {
+                ar_log("VIO divergence cleared with stable poses, without SDK reset");
+            }
+
+            const bool held = divergence_hold.active();
+            if (!sdk_stable || held) {
                 status = 1;
                 pred_ok = false;
             }
-
-            if (status == 0 && !g_cfg.mock_mode) {
-                float step_d = 0.0f;
-                if (!pose_win.empty() && (t_sec - pose_win.back().t_s) <= 0.25) {
-                    const auto& prev_s = pose_win.back();
-                    float dx = pose[0] - prev_s.x;
-                    float dy = pose[1] - prev_s.y;
-                    float dz = pose[2] - prev_s.z;
-                    step_d = std::sqrt(dx * dx + dy * dy + dz * dz);
-                }
-                pose_win.push_back({t_sec, pose[0], pose[1], pose[2], acc_dev_cur, gyr_cur});
-                while (pose_win.size() > 2 && (t_sec - pose_win.front().t_s) > 0.28) pose_win.pop_front();
-
-                double dt_w = t_sec - pose_win.front().t_s;
-                double v_win = 0.0;
-                if (dt_w >= 0.14) {
-                    const auto& ws = pose_win.front();
-                    double dxw = static_cast<double>(pose[0]) - ws.x;
-                    double dyw = static_cast<double>(pose[1]) - ws.y;
-                    double dzw = static_cast<double>(pose[2]) - ws.z;
-                    v_win = std::sqrt(dxw * dxw + dyw * dyw + dzw * dzw) / dt_w;
-                }
-                double acc_dev_sum = 0.0;
-                for (const auto& sp : pose_win) acc_dev_sum += sp.acc_dev;
-                double acc_dev_mean = acc_dev_sum / static_cast<double>(pose_win.size());
-
-                v_hist.push_back({t_sec, v_win});
-                while (v_hist.size() > 2 && (t_sec - v_hist.front().first) > 0.85) v_hist.pop_front();
-                double dv_08 = (t_sec - v_hist.front().first >= 0.55) ? (v_win - v_hist.front().second) : 0.0;
-
-                if (v_win > 1.75) {
-                    if (hi_speed_bucket < 20) hi_speed_bucket++;
-                } else if (hi_speed_bucket > 0) {
-                    hi_speed_bucket--;
-                }
-                if (v_win > 1.35 && dv_08 >= 0.65 && gyr_cur < 1.0 && acc_dev_mean < 1.3) {
-                    if (ramp_bucket < 20) ramp_bucket++;
-                } else if (ramp_bucket > 0) {
-                    ramp_bucket--;
-                }
-
-                bool div_jump = (step_d > 0.14f);
-                bool div_speed = (hi_speed_bucket >= 6);
-                bool div_ramp = (ramp_bucket >= 6);
-                if (div_jump || div_speed || div_ramp) {
-                    const char* div_tag = div_jump ? "jump" : (div_speed ? "speed" : "ramp");
-                    ar_log("VIO Divergence Guard (%s): step=%.3fm v_win=%.2fm/s dv08=%.2f gyr=%.2f acc_dev=%.2f -> hiding lines (status=1)",
-                           div_tag, step_d, v_win, dv_08, gyr_cur, acc_dev_mean);
-                    status = 1;
-                    pred_ok = false;
-                    div_latch_until = now + std::chrono::milliseconds(450);
-                    clear_div_state();
-                    hide_lines_now();
-                    if (t_sec >= 3.5 && std::chrono::duration<double>(now - last_vio_reset_tp).count() >= 2.0) {
-                        trigger_level1_reset("divergence_guard", now);
-                    }
-                }
+            if (!waiting_for_acquisition && divergence_hold.needs_reset(now, sensors_live) &&
+                now - last_vio_reset_tp >= std::chrono::seconds(2)) {
+                trigger_level1_reset("divergence_guard_persistent", now);
+                // The current sample was taken before the reset.
+                now = std::chrono::steady_clock::now();
             }
+        }
 
+        if (usable_rc) {
+            err_timer_active = false;
             if (status == 0) {
                 lost_timer_active = false;
                 level1_pending = false;
                 if (!stable_timer_active) {
                     stable_timer_active = true;
                     stable_since = now;
-                } else if (std::chrono::duration<double>(now - stable_since).count() >= 2.0) {
-                    level1_attempts_since_stable = 0;
+                } else {
+                    if (now - stable_since >= std::chrono::milliseconds(500)) acquired = true;
+                    if (now - stable_since >= std::chrono::seconds(2)) level1_attempts_since_stable = 0;
                 }
             } else if (!g_cfg.mock_mode) {
-                clear_div_state();
                 stable_timer_active = false;
                 if (!lost_timer_active) {
                     lost_timer_active = true;
@@ -1595,11 +1591,15 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                             level1_pending = false;
                         }
                     }
-                    if (usb_alive && g_running && !level1_pending && t_sec >= 3.5) {
+                    if (usb_alive && g_running && !level1_pending && !waiting_for_acquisition &&
+                        !divergence_hold.active() && t_sec >= 3.5) {
                         double since_l1_rst = std::chrono::duration<double>(now - last_vio_reset_tp).count();
                         double since_l2_rst = std::chrono::duration<double>(now - last_level2_tp).count();
                         if (level1_attempts_since_stable == 0) {
-                            if (lost_s >= 1.0 && since_l1_rst >= 2.0) trigger_level1_reset("auto_recovery_fast", now);
+                            if (carina_tracking::first_loss_needs_reset(now - lost_since, sensors_live) &&
+                                since_l1_rst >= 2.0) {
+                                trigger_level1_reset(sensors_live ? "tracking_not_reacquired" : "sensor_gap", now);
+                            }
                         } else if (level1_attempts_since_stable == 1) {
                             if (lost_s >= 2.5 && since_l1_rst >= 2.5) trigger_level1_reset("auto_recovery_retry", now);
                         } else {
@@ -1639,7 +1639,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     ar_log("Spatial fusion: salto de Carina mostrado de golpe (innov %.3fm %.1fdeg flags=%d)",
                            fus.innov_m, fus.innov_deg, fus.flags);
                 }
-                fused_ok = fus.valid && status == 0 && g_fusion_live.load();
+                fused_ok = fus.valid && status == 0 && fusion_live;
                 if (g_trace.enabled()) {
                     lab::FusionRec tr{};
                     tr.mono_ns = sample_mono_ns;
@@ -1659,7 +1659,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     tr.innov_deg = static_cast<float>(fus.innov_deg);
                     tr.valid = fus.valid ? 1 : 0;
                     tr.flags = fus.flags;
-                    tr.live = g_fusion_live.load() ? 1 : 0;
+                    tr.live = fusion_live ? 1 : 0;
                     tr.status = status;
                     g_trace.fusion.push(&tr);
                 }
@@ -1867,7 +1867,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         imu_copy[0], imu_copy[1], imu_copy[2], imu_copy[3], imu_copy[4], imu_copy[5], imu_ts_copy,
                         agg_ax_t, agg_ay_t, agg_az_t, agg_gyr_rms_t, agg_jerk_t, agg_n_t,
                         status,
-                        g_fusion ? (g_fusion_live.load() ? 1 : 2) : 0, fused_ok ? 1 : 0, fus.flags,
+                        g_fusion ? (fusion_live ? 1 : 2) : 0, fused_ok ? 1 : 0, fus.flags,
                         fus.dev_m * 1000.0, fus.dev_deg, fus.innov_m * 1000.0, fus.innov_deg,
                         static_cast<unsigned long long>(g_state.imu_cb_count.load()),
                         static_cast<unsigned long long>(g_state.stereo_cb_count.load()),
@@ -1902,7 +1902,6 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             g_state.vio_drift_suspect = false;
 
             g_state.pose_poll_err++;
-            clear_div_state();
             hide_lines_now();
             stable_timer_active = false;
             if (!err_timer_active) {
@@ -1971,7 +1970,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         break;
                     }
                 }
-                if (usb_alive && ((!in_grace && err_s >= 1.0) || (level1_pending && err_s >= 1.5))) {
+                if (usb_alive && !waiting_for_acquisition && !divergence_hold.active() &&
+                    ((!in_grace && err_s >= 1.0) || (level1_pending && err_s >= 1.5))) {
                     if (!trigger_level2_restart("sdk_pose_error_usb_alive", now) && !g_running) break;
                 }
             }
@@ -2343,6 +2343,9 @@ static int run_gles2_render_loop() {
             status = g_state.pose_status;
             cur_gen = g_state.recenter_gen;
             pose_ns = g_state.latest_pose_ns;
+            if (!carina_tracking::fresh(steady_now_ns(), pose_ns, carina_tracking::max_pose_age_ns)) {
+                status = 1;
+            }
             if (status == 0) {
                 if (g_cfg.diag_anchor) {
                     quads.push_back(diagnostic_anchor_quad(g_cfg.eye_height));
@@ -2740,7 +2743,7 @@ int main(int argc, const char* argv[]) {
 #ifndef ANDA_NO_VITURE_SDK
     if (!g_cfg.mock_mode) {
         xr_device_provider_set_log_hook(sdk_log_hook);
-        xr_device_provider_set_log_level(2);
+        xr_device_provider_set_log_level(g_trace.enabled() || g_cfg.vio_diag ? 2 : 1);
         auto pids = find_carina_pids_linux();
         if (pids.empty()) {
             ar_log("ERROR: No VITURE Carina device found over USB (/sys/bus/usb/devices, VID 0x35ca).");
