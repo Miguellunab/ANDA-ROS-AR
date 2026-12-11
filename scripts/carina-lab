@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Laboratorio Carina en Arduino UNO Q: aisla Carina del resto de ANDA y anade capas una a una.
+# Guia: docs/ANDA_UNOQ_CARINA_LAB.md
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+[[ -f "$REPO_DIR/.anda_unoq.env" ]] && source "$REPO_DIR/.anda_unoq.env"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+RUNTIME_DIR="${ANDA_UNOQ_RUNTIME:-$REPO_DIR/.runtime}"
+NATIVE_DIR="${ANDA_UNOQ_NATIVE_DIR:-$RUNTIME_DIR/native}"
+LAB_DIR="${CARINA_LAB_DIR:-$REPO_DIR/lab-runs}"
+export ANDA_VITURE_CACHE="${ANDA_VITURE_CACHE:-$RUNTIME_DIR/viture_cache}"
+mkdir -p "$LAB_DIR" "$NATIVE_DIR" "$ANDA_VITURE_CACHE"
+
+usage() {
+  cat <<'EOF'
+Uso: scripts/carina-lab <comando> [opciones]
+
+  build                 compila carina_probe y anda_ar_linux (con trazas) en .runtime/native
+  stages                lista las etapas
+  run ETAPA [--script estandar|marcha|quieto|recuperacion|oclusion] [--note TEXTO]
+                        ejecuta una etapa con el guion indicado (voz en el Mac con tools/carina_lab/carina-lab-mac)
+  last                  muestra la ultima ejecucion
+  report [DIR ...]      informe (numpy) de las ejecuciones indicadas o de la ultima
+  check                 comprobacion sin gafas: compila sin SDK y prueba las trazas en modo simulado
+
+Las salidas quedan en lab-runs/<fecha>_<etapa>/ (trace/, markers.jsonl, system.jsonl, run.json, logs).
+EOF
+}
+
+stages() {
+  cat <<'EOF'
+E0     Carina solo: carina_probe, sin render ni Python. get_gl_pose a 500 Hz + callbacks pose/VSync del SDK.
+E0n    Igual que E0 pero sin callbacks de pose/VSync (como el port Linux actual).
+E1     Integracion nativa sin render: anda_ar_linux --headless, sin Python, recuperacion en observacion.
+E2     + render GLES con ancla fija en el suelo (--diag-anchor), sin Python. Mira el ancla mientras caminas.
+E2cb   E2 dibujando con la pose del callback VIO (25 Hz) en vez de get_gl_pose+prediccion.
+E2p0   E2 dibujando con get_gl_pose sin prediccion (predict 0).
+E3     E2 + carga sintetica de CPU equivalente a Python (2 hilos al 45 %).
+E4     ANDA completo (Python + nativo) grabando sesion + trazas; recuperacion normal.
+E5     Recuperacion aislada: carina_probe recrea el proveedor cada 15 s (Nivel 2) con las gafas quietas.
+E5d    E5 con 1,5 s de pausa entre destruir y recrear.
+E5r    carina_probe con reset de pose (Nivel 1) cada 10 s.
+EOF
+}
+
+cmd_build() {
+  "$REPO_DIR/native/carina_lab/build_carina_lab.sh" --out-dir "$NATIVE_DIR"
+  ANDA_UNOQ_NATIVE_DIR="$NATIVE_DIR" "$REPO_DIR/native/anda_linux_ar/build_linux_ar.sh"
+  git -C "$REPO_DIR" rev-parse HEAD > "$NATIVE_DIR/BUILD_COMMIT" 2>/dev/null || cp -f "$REPO_DIR/BUILD_COMMIT" "$NATIVE_DIR/BUILD_COMMIT" 2>/dev/null || true
+}
+
+busy_check() {
+  if pgrep -f "anda_ar_linux|carina_probe|direct_runtime" >/dev/null 2>&1; then
+    echo "ERROR: ya hay un proceso de ANDA o del laboratorio en ejecucion:" >&2
+    pgrep -af "anda_ar_linux|carina_probe|direct_runtime" >&2 || true
+    exit 1
+  fi
+}
+
+calib_args() {
+  # optica y altura de render del perfil V0.3.6 (mismos valores que pasa anda-unoq al nativo)
+  "$PYTHON_BIN" - "$REPO_DIR/config/v036/viture_v036_profile.yaml" <<'PY'
+import sys, yaml
+from pathlib import Path
+p = Path(sys.argv[1])
+d = yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
+disp = d.get("display_optics") or {}
+gait = d.get("gait") or {}
+print(f"--hfov {disp.get('hfov_deg', 44.5)} --cx-offset {disp.get('cx_offset_px', 0.0)} "
+      f"--cy-offset {disp.get('cy_offset_px', 0.0)} --pitch-offset-deg {disp.get('pitch_offset_deg', 0.0)} "
+      f"--yaw-offset-deg {disp.get('yaw_offset_deg', 0.0)} --roll-offset-deg {disp.get('roll_offset_deg', 0.0)} "
+      f"--predict-ms {disp.get('predict_ms', 12.0)} --eye-height {gait.get('eye_height_m', 2.15)}")
+PY
+}
+
+cmd_run() {
+  local stage="${1:?falta ETAPA}"; shift
+  local script="estandar" note=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --script) script="$2"; shift 2 ;;
+      --note) note="$2"; shift 2 ;;
+      *) echo "opcion desconocida: $1" >&2; exit 2 ;;
+    esac
+  done
+  busy_check
+  local out="$LAB_DIR/$(date +%Y%m%d_%H%M%S)_${stage}"
+  mkdir -p "$out/trace"
+  local probe="$NATIVE_DIR/carina_probe" nat="$NATIVE_DIR/anda_ar_linux"
+  [[ -x "$probe" && -x "$nat" ]] || { echo "ERROR: falta compilar: scripts/carina-lab build" >&2; exit 1; }
+  local cargs; read -r -a cargs <<< "$(calib_args)"
+  local nat_common=(--log-file "$out/native.log" --trace "$out/trace" --display-mode keep --brightness 1
+                    --udp-out-port 50061 --udp-in-port 50062 --stats-file "$out/native_metrics.json" ${cargs[@]+"${cargs[@]}"})
+  local cmd=() ready_args=() sig_args=()
+  case "$stage" in
+    E0)  cmd=("$probe" --out "$out" --poll-hz 500 --predict-ms 12 --cache-dir "$ANDA_VITURE_CACHE")
+         ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
+    E0n) cmd=("$probe" --out "$out" --poll-hz 500 --predict-ms 12 --no-pose-cb --no-vsync-cb --cache-dir "$ANDA_VITURE_CACHE")
+         ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
+    E1)  cmd=("$nat" "${nat_common[@]}" --headless --recovery observe --sdk-pose-cb --sdk-vsync-cb) ;;
+    E2)  cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb) ;;
+    E2cb) cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose cb) ;;
+    E2p0) cmd=("$nat" "${nat_common[@]}" --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb --render-pose poll) ;;
+    E3)  cmd=(bash -c "\"$probe\" --load-only --load-threads 2 --load-duty 0.45 & L=\$!; trap 'kill \$L 2>/dev/null' EXIT INT TERM; \"$nat\" ${nat_common[*]} --diag-anchor --recovery observe --sdk-pose-cb --sdk-vsync-cb") ;;
+    E4)  cmd=("$REPO_DIR/scripts/anda-unoq" record --eco --direct --no-replace --record "$out/session"
+              --trace "$out/trace" --sdk-pose-cb --sdk-vsync-cb)
+         sig_args=(--signal-leader) ;;
+    E5)  cmd=("$probe" --out "$out" --poll-hz 200 --cycle-l2 15 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
+         ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
+    E5d) cmd=("$probe" --out "$out" --poll-hz 200 --cycle-l2 15 --l2-delay-ms 1500 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
+         ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
+    E5r) cmd=("$probe" --out "$out" --poll-hz 200 --cycle-reset 10 --cache-dir "$ANDA_VITURE_CACHE"); script="recuperacion"
+         ready_args=(--ready-pattern "primera pose estable" --ready-file "$out/probe.log") ;;
+    *) echo "etapa desconocida: $stage" >&2; stages; exit 2 ;;
+  esac
+  echo "Etapa $stage -> $out"
+  local rc=0
+  "$PYTHON_BIN" "$REPO_DIR/tools/carina_lab/protocol.py" --out "$out" --stage "$stage" --script "$script" \
+    --note "$note" ${ready_args[@]+"${ready_args[@]}"} ${sig_args[@]+"${sig_args[@]}"} -- "${cmd[@]}" || rc=$?
+  ln -sfn "$out" "$LAB_DIR/last"
+  # el diario del kernel de la ventana (USB) ayuda a separar transporte de SDK
+  journalctl -k -b --no-pager -o short-monotonic 2>/dev/null | grep -i -E "usb|xhci|35ca" | tail -40 > "$out/kernel_usb.log" || true
+  du -sh "$out" | awk '{print "Tamano: "$1}'
+  return "$rc"
+}
+
+cmd_report() {
+  local dirs=("$@")
+  [[ ${#dirs[@]} -eq 0 ]] && dirs=("$LAB_DIR/last")
+  "$PYTHON_BIN" "$REPO_DIR/tools/carina_lab/lab_report.py" "${dirs[@]}"
+}
+
+cmd_check() {
+  local tmp; tmp="$(mktemp -d)"
+  "$REPO_DIR/native/carina_lab/build_carina_lab.sh" --no-sdk --out-dir "$tmp" >/dev/null
+  ANDA_UNOQ_NATIVE_DIR="$tmp" "$REPO_DIR/native/anda_linux_ar/build_linux_ar.sh" --no-sdk --no-sdl >/dev/null
+  "$tmp/carina_probe" --out "$tmp/probe" --duration 1 >/dev/null
+  "$tmp/anda_ar_linux" --mock --headless --duration 2 --trace "$tmp/mock/trace" --udp-out-port 50071 --udp-in-port 50072 >/dev/null 2>&1
+  "$PYTHON_BIN" "$REPO_DIR/tools/carina_lab/lab_report.py" "$tmp/probe" "$tmp/mock" | head -6
+  rm -rf "$tmp"
+  echo "check OK"
+}
+
+case "${1:-}" in
+  build) shift; cmd_build "$@" ;;
+  stages) stages ;;
+  run) shift; cmd_run "$@" ;;
+  last) ls -la "$LAB_DIR/last/" ;;
+  report) shift; cmd_report "$@" ;;
+  check) cmd_check ;;
+  -h|--help|"") usage ;;
+  *) echo "comando desconocido: $1" >&2; usage; exit 2 ;;
+esac
