@@ -89,6 +89,7 @@ class DirectSpatialRuntime:
         rgb_device: str = "",
         rgb_fps: int = 15,
         floor_algorithm: str = "original",
+        performance: str = "original",
     ) -> None:
         prof = Path(profile_path) if profile_path else DEFAULT_PROFILE
         self.calib = load_calibration_config(prof if prof.is_file() else None)
@@ -130,18 +131,26 @@ class DirectSpatialRuntime:
             self.calib.spatial_dev.motion_filter_fs_hz = round(1.0 / self.plan_period_s, 3)
 
         self.glasses_clean_mode = bool(glasses_clean_mode or self.calib.spatial_dev.glasses_clean_mode)
+        if performance not in ("original", "optimized"):
+            raise ValueError(f"Modo de rendimiento desconocido: {performance}")
+        self.performance = performance
+        self._efficient = performance == "optimized"
         self.floor_algorithm = floor_algorithm
         self._optimized = floor_algorithm == "optimized"
         self._pose_timeout_s = 0.20 if self._optimized else 0.45
         self._pose_packets_dropped = 0
         self.dev_fps = max(1.0, float(dev_fps))
-        compute_rgb_vis = bool(enable_rgb or bool(rgb_device) or int(web_port) > 0 or bool(record_dir))
+        self._has_rgb_source = bool(enable_rgb or rgb_device)
+        compute_rgb_vis = self._has_rgb_source or (
+            not self._efficient and bool(web_port or record_dir)
+        )
         self.spatial_core = SpatialFloorCore(
             self.calib,
             auto_calibrate_on_lock=bool(auto_calibrate),
             heading_mode=self.calib.spatial_dev.heading_mode,
             show_tile_grid=bool(show_tile_grid),
-            batch_projection=self._optimized,
+            batch_projection=self._optimized or self._efficient,
+            optimize_geometry=self._efficient,
             compute_rgb_visibility=compute_rgb_vis,
         )
 
@@ -269,7 +278,13 @@ class DirectSpatialRuntime:
             self._rec_start_ns = time.monotonic_ns()
             self._recorder = SessionRecorder(
                 out,
-                meta={"version": "0.3.6-unoq-direct", "engine_mode": "spatial_dev", "calibration": self.calib.to_dict()},
+                meta={
+                    "version": "0.3.6-unoq-direct",
+                    "engine_mode": "spatial_dev",
+                    "performance": self.performance,
+                    "floor_algorithm": self.floor_algorithm,
+                    "calibration": self.calib.to_dict(),
+                },
             )
             self._recorder.write_event(
                 self._rec_start_ns,
@@ -277,7 +292,7 @@ class DirectSpatialRuntime:
                 {"param_rev": self._param_rev, "calibration": self.calib.to_dict()},
             )
             with self._video_lock:
-                self._video_dir = out
+                self._video_dir = out if self._has_rgb_source or not self._efficient else None
                 self._video = None
             return out
 
@@ -658,6 +673,7 @@ class DirectSpatialRuntime:
         metrics = {
             "runtime": "direct",
             "floor_algorithm": self.floor_algorithm,
+            "performance": self.performance,
             "compute_rgb_visibility": compute_rgb_vis,
             "pose_packets_dropped": self._pose_packets_dropped,
             "pose_age_ms": round(max(0.0, (now_s - latest.mono_ns * 1e-9) * 1000), 2)
@@ -778,7 +794,7 @@ class DirectSpatialRuntime:
     def _ingest_rgb_jpeg(
         self, jpeg: np.ndarray, cap_mono_ns: int, sdk_ts_ns: int, seq: int, width: int, height: int
     ) -> None:
-        if self._optimized:
+        if self._optimized or self._efficient:
             # El plano del suelo no utiliza píxeles RGB. Conserva el MJPEG original de la grabación.
             with self._recorder_lock:
                 if self._recorder is not None:
@@ -815,15 +831,17 @@ class DirectSpatialRuntime:
                 break
             need_web = self.web_server is not None and self.web_server.has_stream_clients()
             with self._video_lock:
-                rec_wanted = self._video_dir is not None
+                video_dir = self._video_dir
+            rec_wanted = video_dir is not None
             if not (need_web or rec_wanted):
                 continue
 
             now_m = time.monotonic()
-            if (not rec_wanted) and need_web and (now_m - last_web_render_tp) < min_render_dt:
+            web_due = need_web and (now_m - last_web_render_tp) >= min_render_dt
+            if not rec_wanted and not web_due:
                 continue
 
-            if self._optimized:
+            if self._optimized or self._efficient:
                 # Bajo carga, el visor toma el JPEG más reciente y no acumula cuadros por decodificar.
                 with self._lock:
                     pending, self._pending_rgb = self._pending_rgb, None
@@ -839,16 +857,22 @@ class DirectSpatialRuntime:
                 st_src = self._last_status
                 if st_src is None:
                     continue
+                rgb_ns = self.spatial_core.latest_rgb_mono_ns
+                new_video_frame = rec_wanted and rgb_ns > 0 and rgb_ns != last_rec_rgb_ns
+                if self._efficient and not (web_due or new_video_frame):
+                    continue
                 st_loc = dataclasses.replace(
                     st_src, lines_snapshot=[copy.copy(ln) for ln in st_src.lines_snapshot]
                 )
                 snap = RenderSnapshot(self.spatial_core, st_loc.recenter_gen)
+            with self._recorder_lock:
+                recording = self._recorder is not None
             toast = self._save_toast if time.monotonic() <= self._save_toast_until else ""
             try:
                 dash = compose_v033_dashboard(
                     snap,
                     st_loc,
-                    recording=rec_wanted,
+                    recording=recording,
                     selected_param=self._selected_param,
                     save_toast=toast,
                     highlight_projection_area=self._highlight_proj,
@@ -857,25 +881,27 @@ class DirectSpatialRuntime:
             except Exception:
                 continue
             self._render_count += 1
-            if need_web:
+            publish_web = web_due if self._efficient else need_web
+            if publish_web:
                 last_web_render_tp = time.monotonic()
 
-            if rec_wanted and snap.latest_rgb_mono_ns > 0 and snap.latest_rgb_mono_ns != last_rec_rgb_ns:
-                last_rec_rgb_ns = snap.latest_rgb_mono_ns
+            if new_video_frame:
                 with self._video_lock:
-                    if self._video_dir is not None and self._video is None:
-                        vid = AsyncVideoRecorder(
-                            self._video_dir / f"{self._video_dir.name}.mp4", dash.shape[1], dash.shape[0]
-                        )
-                        if vid.start():
-                            self._video = vid
-                        else:
-                            self._video_dir = None
-                    cur_vid = self._video
-                if cur_vid is not None:
-                    cur_vid.submit(dash)
+                    # Un render en curso puede pertenecer a una grabación que ya terminó.
+                    if self._video_dir is video_dir and video_dir is not None:
+                        last_rec_rgb_ns = rgb_ns
+                        if self._video is None:
+                            vid = AsyncVideoRecorder(
+                                video_dir / f"{video_dir.name}.mp4", dash.shape[1], dash.shape[0]
+                            )
+                            if vid.start():
+                                self._video = vid
+                            else:
+                                self._video_dir = None
+                        if self._video is not None:
+                            self._video.submit(dash)
 
-            if need_web and self.web_server is not None:
+            if publish_web and self.web_server is not None:
                 ok, enc = cv2.imencode(".jpg", dash, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                 if ok:
                     self.web_server.update_frame_jpeg(enc.tobytes())
@@ -893,7 +919,7 @@ class DirectSpatialRuntime:
         elif self.enable_rgb:
             self._rgb_thread = threading.Thread(target=self._rgb_tcp_loop, name="anda-direct-rgb", daemon=True)
             self._rgb_thread.start()
-        if self.web_server is not None or self._video_dir is not None:
+        if self.web_server is not None or self._video_dir is not None or self._has_rgb_source:
             self._render_thread = threading.Thread(target=self._render_loop, name="anda-direct-render", daemon=True)
             self._render_thread.start()
 
@@ -968,6 +994,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--enable-rgb", action="store_true")
     parser.add_argument("--rgb-device", default="", help="Dispositivo de cámara RGB V4L2")
     parser.add_argument("--floor-algorithm", choices=("original", "optimized"), default="original")
+    parser.add_argument("--performance", choices=("original", "optimized"), default="original")
     parser.add_argument("--rgb-fps", type=int, default=15, help="Frecuencia solicitada a V4L2")
     parser.add_argument("--dev-fps", type=float, default=6.0, help="Limite FPS de composicion del visor web")
     parser.add_argument("--web-port", type=int, default=0)
@@ -1009,6 +1036,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         rgb_device=args.rgb_device,
         rgb_fps=args.rgb_fps,
         floor_algorithm=args.floor_algorithm,
+        performance=args.performance,
     )
 
     def _sig(_signum: int, _frame: Any) -> None:

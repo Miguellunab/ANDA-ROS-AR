@@ -58,6 +58,7 @@ Comandos:
   run [opts]       Ejecuta ANDA en UNO Q (por defecto --eco)
   record [opts]    Ejecuta grabando sesion completa en ANDA_RECORDINGS_DIR
   set <accion>     Cambia modo o parametro en vivo via UDP (:50054)
+  benchmark SESION...  Compara las rutas directa original/optimizada sin gafas ni RGB
   perf [opts]      Mide rendimiento real (CPU, RAM, GPU, temp, FPS, plan_hz, latencia)
   desktop-paths    Rutas locales para la aplicacion de escritorio (separadas por NUL)
   verify [opts]    Sin opciones: equivalencia sintetica con macOS v0.3.6 (marcha, perdida y recuperacion).
@@ -73,6 +74,7 @@ Opciones de run / record:
   --dev                     Perfil desarrollo: activa visor web (:8080) y camara RGB
   --ros2                    Usa nodo ROS 2 (por defecto si ROS_SETUP esta configurado)
   --direct                  Usa runtime espacial directo sin ROS 2
+  --performance MODO        optimized (defecto en --direct) u original para comparar
   --floor-algorithm MODO    original u optimized (directo; original por defecto)
   --hybrid                  Modo de rumbo Hibrido progresivo
   --stable                  Modo de rumbo Estable progresivo
@@ -242,6 +244,7 @@ cmd_run_or_record() {
   local video_driver="auto"
   local display_index="-1"
   local floor_algorithm="original"
+  local performance=""
   local rgb_cam="auto"
   local rgb_fps="15"
   local rgb_device=""
@@ -264,6 +267,7 @@ cmd_run_or_record() {
       --dev) profile="dev"; shift ;;
       --ros2) runtime_mode="ros2"; shift ;;
       --direct) runtime_mode="direct"; shift ;;
+      --performance) performance="${2:?falta modo de rendimiento}"; shift 2 ;;
       --floor-algorithm) floor_algorithm="${2:?falta algoritmo}"; shift 2 ;;
       --hybrid) heading_mode="hybrid_preview"; shift ;;
       --stable) heading_mode="move_aligned"; shift ;;
@@ -334,11 +338,6 @@ cmd_run_or_record() {
   else
     [[ "$rgb_cam" == "auto" ]] && rgb_cam="0"
   fi
-  if [[ -n "$record_dir" && "$rgb_cam" == "0" ]]; then
-    # Si graba sesion, solo habilita RGB si el usuario no lo nego
-    :
-  fi
-
   if [[ "$runtime_mode" == "auto" ]]; then
     if [[ -n "$ROS_SETUP" && -f "$ROS_SETUP" && -d "$WS_DIR/install/anda_ar_v03" ]]; then
       runtime_mode="ros2"
@@ -346,6 +345,16 @@ cmd_run_or_record() {
       runtime_mode="direct"
     fi
   fi
+
+  if [[ -n "$performance" && "$runtime_mode" != "direct" ]]; then
+    echo "ERROR: --performance requiere --direct." >&2
+    return 2
+  fi
+  performance="${performance:-optimized}"
+  case "$performance" in
+    original|optimized) ;;
+    *) echo "ERROR: --performance debe ser original u optimized." >&2; return 2 ;;
+  esac
 
   case "$floor_algorithm" in
     original) ;;
@@ -494,7 +503,7 @@ cmd_run_or_record() {
       WEB_BG_PID=$!
     fi
   else
-    local direct_args=(--floor-algorithm "$floor_algorithm" --profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --dev-fps "$dev_fps" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
+    local direct_args=(--performance "$performance" --floor-algorithm "$floor_algorithm" --profile "$CALIB_YAML" --spacing "$step_spacing" --eye-height "$eye_height" --dev-fps "$dev_fps" --core-metrics "$CORE_METRICS" --native-metrics "$NATIVE_METRICS")
     [[ -n "$heading_mode" ]] && direct_args+=(--heading-mode "$heading_mode")
     [[ -n "$stature_arg" ]] && direct_args+=(--estatura "$stature_arg")
     [[ -n "$heading_estimator_arg" ]] && direct_args+=(--heading-estimator "$heading_estimator_arg")
@@ -513,7 +522,7 @@ cmd_run_or_record() {
       direct_args+=(--record-dir "$record_dir")
     fi
 
-    echo "Iniciando ANDA UNO Q v0.3.6 [runtime=direct, perfil=${profile}, algoritmo=${floor_algorithm}]..."
+    echo "Iniciando ANDA UNO Q v0.3.6 [runtime=direct, perfil=${profile}, rendimiento=${performance}, algoritmo=${floor_algorithm}]..."
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" "${CORE_TASKSET[@]+"${CORE_TASKSET[@]}"}" "$PYTHON_BIN" -m anda_ar_v03.direct_runtime "${direct_args[@]}" >"$core_log" 2>&1 &
     CORE_BG_PID=$!
     write_pid_file "$CORE_BG_PID"
@@ -643,6 +652,11 @@ case "$SUBCMD" in
   run) shift; cmd_run_or_record run "$@" ;;
   record) shift; cmd_run_or_record record "$@" ;;
   set) shift; cmd_set "$@" ;;
+  benchmark)
+    shift
+    unset ANDA_CORE_METRICS_PATH ANDA_NATIVE_METRICS_PATH
+    PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.benchmark_unoq_v036 "$@"
+    ;;
   perf)
     shift
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.perf_monitor \
@@ -655,7 +669,11 @@ case "$SUBCMD" in
     shift
     if [[ $# -eq 0 ]]; then
       PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.verify_unoq_v036 \
-        --compare "$REPO_DIR/config/uno_q/v036_mac_baseline.json"
+        --compare "$REPO_DIR/config/uno_q/v036_mac_baseline.json" --performance optimized
+    fi
+    if [[ "$1" == "--performance" ]]; then
+      PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.verify_unoq_v036 \
+        --compare "$REPO_DIR/config/uno_q/v036_mac_baseline.json" "$@"
     fi
     PYTHONPATH="$PYPATH:${PYTHONPATH:-}" exec "$PYTHON_BIN" -m anda_ar_v03.verify_v033_preview "$@"
     ;;
