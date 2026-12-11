@@ -6,8 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HOST="${UNOQ_HOST:-anda-unoq}"
-# Rama de fusion espacial: directorio propio en la placa y resultados propios (no pisa el laboratorio base)
-REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-spatial-fusion}"
+# Rama de diagnostico remoto: directorio propio en la placa (no pisa ~/ANDA-UNOQ-spatial-fusion ni el laboratorio base)
+REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-remote-diag}"
 ENV_FROM="${UNOQ_ENV_FROM:-ANDA-ROS-AR}"
 ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
 RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-spatial-fusion-20261211/runs}"
@@ -24,9 +24,10 @@ usage() {
   cat <<'EOF'
 Uso: tools/carina_lab/carina-lab-mac <comando>
 
-  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-spatial-fusion (UNOQ_LAB_DIR) y compila
+  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-remote-diag (UNOQ_LAB_DIR) y compila
   check                 prueba sin gafas en la placa (compilacion simulada + trazas)
-  run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T] [--fusion-profile conservador|medio|firme]
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T] [--fusion-profile conservador|medio|firme] [--diag]
+                        --diag: emite al Mac (tools/remote_diag/anda-diag live, en otra terminal) camaras, poses, eventos y rendimiento
                         ejecuta la etapa con voz (SDK 2.4.3 por defecto); al terminar descarga, verifica
                         con SHA-256 y genera el informe (y el de fusion espacial si hay fusion.bin)
   bench [RUN]           coste de la fusion espacial en la placa con los eventos reales de RUN (sin gafas)
