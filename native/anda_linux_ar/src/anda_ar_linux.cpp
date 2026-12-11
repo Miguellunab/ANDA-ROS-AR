@@ -286,6 +286,8 @@ struct SharedState {
 
     int stereo_w = 0;
     int stereo_h = 0;
+    std::atomic<uint32_t> stereo_low_tex_streak{0};
+    std::atomic<uint64_t> stereo_low_tex_ns{0};
     double stereo_mean_l = 0.0;
     double stereo_mean_r = 0.0;
 
@@ -518,14 +520,27 @@ static void stereo_cb(char* l0, char* r0, char* /*l1*/, char* /*r1*/,
     if (l0 && r0 && w > 0 && h > 0) {
         g_state.stereo_arrival_ns.store(now_ns, std::memory_order_relaxed);
     }
+    // Textura por ojo (muestreo 1/8, ~µs): una camara tapada o cegada baja el gradiente medio
+    // de ~10 a 2-3 antes de que Carina declare la perdida (S4 2026-12-11).
+    float mean_l = 0.0f, grad_l = 0.0f, mean_r = 0.0f, grad_r = 0.0f;
+    lab::image_stats(reinterpret_cast<const uint8_t*>(l0), w, h, mean_l, grad_l);
+    lab::image_stats(reinterpret_cast<const uint8_t*>(r0), w, h, mean_r, grad_r);
+    if (l0 && r0 && w > 0 && h > 0) {
+        if (std::min(grad_l, grad_r) < carina_tracking::low_texture_grad) {
+            if (g_state.stereo_low_tex_streak.fetch_add(1, std::memory_order_relaxed) + 1 >= 2) {
+                g_state.stereo_low_tex_ns.store(now_ns, std::memory_order_relaxed);
+            }
+        } else {
+            g_state.stereo_low_tex_streak.store(0, std::memory_order_relaxed);
+        }
+    }
     if (g_trace.enabled()) {
         lab::StereoRec tr{};
         tr.mono_ns = now_ns;
         tr.sdk_ts = ts;
         tr.w = w;
         tr.h = h;
-        lab::image_stats(reinterpret_cast<const uint8_t*>(l0), w, h, tr.mean_l, tr.grad_l);
-        lab::image_stats(reinterpret_cast<const uint8_t*>(r0), w, h, tr.mean_r, tr.grad_r);
+        tr.mean_l = mean_l; tr.grad_l = grad_l; tr.mean_r = mean_r; tr.grad_r = grad_r;
         g_trace.stereo.push(&tr);
     }
     if (g_diag_on) g_diag.push_stereo(steady_now_ns(), ts, w, h, l0, r0);
@@ -1563,6 +1578,12 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                 divergence = divergence_guard.update(t_sec, pose, acc_dev_cur, gyr_cur);
             } else {
                 divergence_guard.clear();
+            }
+            // Camaras tapadas/cegadas: Carina sigue con status=0 propagando solo con la IMU.
+            const uint64_t low_tex_ns = g_state.stereo_low_tex_ns.load(std::memory_order_relaxed);
+            if (sdk_stable && !divergence.reason &&
+                carina_tracking::fresh(steady_now_ns(), low_tex_ns, carina_tracking::low_texture_hold_ns)) {
+                divergence.reason = "occlusion";
             }
 
             const bool was_held = divergence_hold.active();
