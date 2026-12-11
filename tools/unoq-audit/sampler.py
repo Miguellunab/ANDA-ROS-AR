@@ -39,6 +39,7 @@ while time.time() - t0 < dur:
     mi = {l.split(':')[0]: int(l.split()[1]) for l in open('/proc/meminfo')}
     s['mem_avail_mb'] = mi['MemAvailable'] // 1024; s['swap_used_mb'] = (mi['SwapTotal'] - mi['SwapFree']) // 1024
     s['load1'] = float(open('/proc/loadavg').read().split()[0])
+    s['viture_usb'] = int(any(rd(d + '/idVendor') == '35ca' for d in glob.glob('/sys/bus/usb/devices/*')))
     pr = {}
     for pid, d in cp.items():
         old = pp.get(pid, {}).get('threads', {})

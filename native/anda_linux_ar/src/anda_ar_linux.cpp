@@ -359,6 +359,8 @@ static void sdk_log_hook(int level, const char* tag, const char* message) {
 #endif
 
 static void sig_handler(int) {
+    // Segunda senal con el cierre colgado (SDK bloqueado en USB): salir ya, sin esperar al SDK.
+    if (!g_running.load()) _exit(130);
     g_running = false;
 }
 
@@ -1421,10 +1423,14 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         bool cb_frozen = (g_state.imu_cb_count.load() == level1_imu_cnt ||
                                           (level1_stereo_cnt > 0 && g_state.stereo_cb_count.load() == level1_stereo_cnt));
                         if (since_l1 >= 1.2 && cb_frozen) {
-                            ar_log("VIO Level1 callbacks frozen after %.2fs (imu=%llu stereo=%llu) -> escalating to Level2",
-                                   since_l1,
-                                   static_cast<unsigned long long>(g_state.imu_cb_count.load()),
-                                   static_cast<unsigned long long>(g_state.stereo_cb_count.load()));
+                            static auto last_frozen_log = now - std::chrono::seconds(10);
+                            if ((now - last_frozen_log) >= std::chrono::seconds(2)) {
+                                last_frozen_log = now;
+                                ar_log("VIO Level1 callbacks frozen after %.2fs (imu=%llu stereo=%llu) -> escalating to Level2",
+                                       since_l1,
+                                       static_cast<unsigned long long>(g_state.imu_cb_count.load()),
+                                       static_cast<unsigned long long>(g_state.stereo_cb_count.load()));
+                            }
                             if (!trigger_level2_restart("level1_callbacks_frozen", now) && !g_running) break;
                         } else if (since_l1 >= 2.0) {
                             level1_pending = false;
@@ -2324,6 +2330,15 @@ int main(int argc, const char* argv[]) {
     std::signal(SIGPIPE, SIG_IGN);
     std::signal(SIGINT, sig_handler);
     std::signal(SIGTERM, sig_handler);
+    // Vigilante de cierre: si tras pedir la parada el proceso no termina en 5 s (p. ej. xr_device_provider_stop
+    // bloqueado por USB), se sale a la fuerza para no dejar la terminal congelada ni las gafas ocupadas.
+    std::thread([]() {
+        while (g_running.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        ar_log("Cierre colgado >5 s (SDK bloqueado): salida forzada.");
+        close_native_log();
+        _exit(g_exit_code.load() != 0 ? g_exit_code.load() : 1);
+    }).detach();
 
     if (const char* env_cache = std::getenv("ANDA_VITURE_CACHE")) {
         g_cfg.cache_dir = env_cache;

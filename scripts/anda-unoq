@@ -385,8 +385,10 @@ cmd_run_or_record() {
   local CORE_BG_PID=""
   local WEB_BG_PID=""
   local AR_BG_PID=""
+  local SYS_BG_PID=""
 
   cleanup() {
+    [[ -n "$SYS_BG_PID" ]] && kill "$SYS_BG_PID" 2>/dev/null || true
     for pvar in "$AR_BG_PID" "$WEB_BG_PID" "$CORE_BG_PID"; do
       if [[ -n "$pvar" ]] && kill -0 "$pvar" 2>/dev/null; then
         stop_pid_tree "$pvar" "INT"
@@ -565,6 +567,11 @@ cmd_run_or_record() {
     ${ar_extra[@]+"${ar_extra[@]}"} &
   AR_BG_PID=$!
   write_pid_file "$CORE_BG_PID" "$WEB_BG_PID" "$AR_BG_PID"
+  if [[ -n "$record_dir" && -f "$REPO_DIR/tools/unoq-audit/sampler.py" ]]; then
+    # Telemetria de sistema 1 Hz (CPU, temperatura, frecuencia, USB de las gafas) junto a la sesion; solo lectura.
+    "$PYTHON_BIN" "$REPO_DIR/tools/unoq-audit/sampler.py" 86400 "$record_dir/system.jsonl" >/dev/null 2>&1 &
+    SYS_BG_PID=$!
+  fi
 
   local ar_rc=0
   wait "$AR_BG_PID" || ar_rc=$?
