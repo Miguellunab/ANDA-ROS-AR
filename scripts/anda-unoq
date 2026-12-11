@@ -118,6 +118,8 @@ Opciones de run / record:
   --sdk-pose-cb / --sdk-vsync-cb  Registra los callbacks de pose VIO y VSync del SDK (como macOS)
   --recovery on|observe     observe: registra disparos de recuperacion sin reset/L2 (solo laboratorio)
   --render-pose pred|poll|cb  Pose usada por el render (pred = predict_ms, por defecto)
+  --spatial-fusion off|on|shadow  Fusion IMU + Carina para render y nucleo (on), solo registro (shadow) u off
+  --fusion-profile conservador|medio|firme  Cuanto se confia en la IMU frente a Carina (medio por defecto)
 
 Ejemplos de 'set':
   ./scripts/anda-unoq set mode stable|hybrid|locked
@@ -326,7 +328,7 @@ cmd_run_or_record() {
           record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"; shift
         fi
         ;;
-      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid|--trace|--recovery|--render-pose)
+      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid|--trace|--recovery|--render-pose|--spatial-fusion|--fusion-profile)
         ar_extra+=("$1" "${2:?falta valor para $1}"); shift 2
         ;;
       --hud|--diag-anchor|--windowed|--headless|--mock|--vio-diag|--always-swap|--sdk-pose-cb|--sdk-vsync-cb)

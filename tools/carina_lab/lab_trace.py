@@ -24,6 +24,11 @@ DTYPES = {
     "render": np.dtype([("f_start_ns", "<u8"), ("swap_done_ns", "<u8"), ("pose_ns", "<u8"), ("gen", "<u8"),
                         ("pose", "<f4", (7,)), ("n_quads", "<i4"), ("n_lines", "<i4"), ("swapped", "<i4"),
                         ("pose_source", "<i4")]),
+    # fusion espacial (anda_spatial_fusion.hpp), solo con --spatial-fusion on|shadow
+    "fusion": np.dtype([("mono_ns", "<u8"), ("t_pose", "<f8"), ("raw", "<f4", (7,)), ("fused", "<f4", (7,)),
+                        ("vel", "<f4", (3,)), ("omega", "<f4", (3,)), ("dev_m", "<f4"), ("dev_deg", "<f4"),
+                        ("innov_m", "<f4"), ("innov_deg", "<f4"), ("valid", "<i4"), ("flags", "<i4"), ("live", "<i4"),
+                        ("status", "<i4"), ("ba", "<f4", (3,)), ("bg", "<f4", (3,))]),
 }
 
 
