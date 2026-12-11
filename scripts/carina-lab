@@ -93,7 +93,7 @@ cmd_sdks() {
     echo "== $v  $sdk"
     if [[ -d "$sdk" ]]; then
       local libdir="$sdk/aarch64"
-      (cd "$libdir" 2>/dev/null && sha256sum libglasses.so libcarina_vio.so libusb-1.0.so.0 2>/dev/null | sed 's/^/   /')
+      (cd "$libdir" 2>/dev/null && sha256sum libglasses.so libcarina_vio.so libusb-1.0.so.0 2>/dev/null | sed 's/^/   /')  || true
     else
       echo "   (no instalado)"
     fi
