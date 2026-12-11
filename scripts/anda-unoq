@@ -114,6 +114,10 @@ Opciones de run / record:
   --no-replace              No detener una sesion previa del lanzador
   --local-viewer            En modo --ros2 --dev abre tambien dev_viewer_node OpenCV
   --duration S              Duracion maxima en segundos (util para benchmarks)
+  --trace DIR               Laboratorio Carina: trazas binarias del nativo (IMU, estereo, pose, render)
+  --sdk-pose-cb / --sdk-vsync-cb  Registra los callbacks de pose VIO y VSync del SDK (como macOS)
+  --recovery on|observe     observe: registra disparos de recuperacion sin reset/L2 (solo laboratorio)
+  --render-pose pred|poll|cb  Pose usada por el render (pred = predict_ms, por defecto)
 
 Ejemplos de 'set':
   ./scripts/anda-unoq set mode stable|hybrid|locked
@@ -322,10 +326,10 @@ cmd_run_or_record() {
           record_dir="$ANDA_RECORDINGS_DIR/session_$(date +%Y%m%d_%H%M%S)"; shift
         fi
         ;;
-      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid)
+      --duration|--hz|--pose-hz|--hfov|--predict-ms|--pid|--trace|--recovery|--render-pose)
         ar_extra+=("$1" "${2:?falta valor para $1}"); shift 2
         ;;
-      --hud|--diag-anchor|--windowed|--headless|--mock|--vio-diag|--always-swap)
+      --hud|--diag-anchor|--windowed|--headless|--mock|--vio-diag|--always-swap|--sdk-pose-cb|--sdk-vsync-cb)
         ar_extra+=("$1"); shift
         ;;
       *) echo "Opcion desconocida: $1" >&2; return 2 ;;

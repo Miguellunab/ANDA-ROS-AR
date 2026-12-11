@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Laboratorio Carina desde el Mac: despliega en el UNO Q, ejecuta etapas con instrucciones habladas,
+# descarga los datos y genera el informe.  Guia: docs/ANDA_UNOQ_CARINA_LAB.md
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+HOST="${UNOQ_HOST:-anda-unoq}"
+REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-carina-lab}"
+ENV_FROM="${UNOQ_ENV_FROM:-ANDA-UNOQ-v036-perf}"
+ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
+RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-carina-lab-20261211/runs}"
+PY="${ANDA_PY:-$ANDA_ROOT/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
+VOICE="${CARINA_LAB_VOICE:-}"
+SSH=(ssh -o ConnectTimeout=8 "$HOST")
+
+say_text() {
+  command -v say >/dev/null 2>&1 || return 0
+  if [[ -n "$VOICE" ]]; then say -v "$VOICE" "$1" & else say "$1" & fi
+}
+
+usage() {
+  cat <<'EOF'
+Uso: tools/carina_lab/carina-lab-mac <comando>
+
+  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-carina-lab en el UNO Q y compila
+  check                 prueba sin gafas en la placa (compilacion simulada + trazas)
+  run ETAPA [--script S] [--note T]
+                        ejecuta la etapa con voz; al terminar descarga y genera el informe
+  fetch [RUN]           descarga una ejecucion (o todas las que falten)
+  report [RUN ...]      informe de ejecuciones ya descargadas (por defecto todas)
+  stages                lista de etapas
+
+Etapas: E0 E0n E1 E2 E2cb E2p0 E3 E4 E5 E5d E5r   Guiones: estandar marcha quieto recuperacion oclusion
+EOF
+}
+
+cmd_deploy() {
+  local commit; commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  if [[ -n "$(git -C "$REPO_DIR" status --porcelain)" ]]; then
+    echo "AVISO: hay cambios sin confirmar; se despliega HEAD ($commit) sin ellos." >&2
+  fi
+  echo "Desplegando $commit en $HOST:~/$REMOTE_DIR ..."
+  "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR && find ~/$REMOTE_DIR -mindepth 1 -maxdepth 1 ! -name lab-runs ! -name .runtime -exec rm -rf {} +"
+  git -C "$REPO_DIR" archive --format=tar HEAD | "${SSH[@]}" "tar -x -C ~/$REMOTE_DIR"
+  "${SSH[@]}" "cd ~/$REMOTE_DIR && echo $commit > BUILD_COMMIT && \
+    grep -E '^(PYTHON_BIN|VITURE_SDK_DIR)=' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
+    echo 'ANDA_RECORDINGS_DIR=\$HOME/$REMOTE_DIR/lab-runs/sessions' >> .anda_unoq.env && \
+    nice -n 5 scripts/carina-lab build"
+}
+
+cmd_run() {
+  local stage="${1:?falta ETAPA}"; shift
+  local remote_args=("$@")
+  echo "Ejecutando $stage en $HOST (Ctrl-C detiene la prueba y guarda lo grabado)."
+  local out_line="" line
+  # -tt: Ctrl-C llega al guion remoto, que cierra la prueba ordenadamente
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    echo "$line"
+    if [[ "$line" == CUE* ]]; then
+      say_text "${line#*| }"
+    elif [[ "$line" == RESULT* ]]; then
+      out_line="$line"
+    fi
+  done < <("${SSH[@]}" -tt "cd ~/$REMOTE_DIR && scripts/carina-lab run $stage ${remote_args[*]:-}" 2>&1 || true)
+  local remote_out="${out_line##*out=}"
+  if [[ -z "$remote_out" || "$out_line" == "" ]]; then
+    echo "No se recibio el resultado; usa '$0 fetch' para descargar." >&2
+    return 1
+  fi
+  cmd_fetch "$(basename "$remote_out")"
+  cmd_report "$RESULTS/$(basename "$remote_out")"
+}
+
+cmd_fetch() {
+  mkdir -p "$RESULTS"
+  local runs=()
+  if [[ $# -gt 0 ]]; then
+    runs=("$@")
+  else
+    while IFS= read -r r; do runs+=("$r"); done < <("${SSH[@]}" "ls ~/$REMOTE_DIR/lab-runs | grep -E '^[0-9]{8}_[0-9]{6}_'")
+  fi
+  for r in "${runs[@]}"; do
+    if [[ -f "$RESULTS/$r/run.json" ]]; then continue; fi
+    echo "Descargando $r ..."
+    mkdir -p "$RESULTS/$r"
+    "${SSH[@]}" "tar -C ~/$REMOTE_DIR/lab-runs/$r --exclude=viture_cache -cf - ." | tar -x -C "$RESULTS/$r"
+  done
+}
+
+cmd_report() {
+  local runs=("$@")
+  if [[ ${#runs[@]} -eq 0 ]]; then
+    while IFS= read -r r; do runs+=("$r"); done < <(ls -d "$RESULTS"/2*_* 2>/dev/null)
+  fi
+  local stamp; stamp="$(date +%H%M%S)"
+  "$PY" "$SCRIPT_DIR/lab_report.py" "${runs[@]}" --json "$RESULTS/../informe_$stamp.json" --md "$RESULTS/../informe_$stamp.md"
+  echo "Informe: $RESULTS/../informe_$stamp.md"
+}
+
+case "${1:-}" in
+  deploy) cmd_deploy ;;
+  check) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab check" ;;
+  run) shift; cmd_run "$@" ;;
+  fetch) shift; cmd_fetch "$@" ;;
+  report) shift; cmd_report "$@" ;;
+  stages) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab stages" ;;
+  -h|--help|"") usage ;;
+  *) echo "comando desconocido: $1" >&2; usage; exit 2 ;;
+esac
