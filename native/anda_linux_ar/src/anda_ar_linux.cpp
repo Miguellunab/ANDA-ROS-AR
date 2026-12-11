@@ -911,7 +911,7 @@ static XRDeviceProviderHandle create_and_start_carina_linux(int pid, bool config
         return nullptr;
     }
     xr_device_provider_register_state_callback(h, state_cb);
-    xr_device_provider_register_callbacks_carina(h, nullptr, nullptr, imu_cb, g_cfg.vio_diag ? stereo_cb : nullptr);
+    xr_device_provider_register_callbacks_carina(h, nullptr, nullptr, imu_cb, stereo_cb);
     int rc_start = xr_device_provider_start(h);
     if (rc_start != VITURE_GLASSES_SUCCESS) {
         ar_log("ERROR: xr_device_provider_start failed rc=%d", rc_start);
