@@ -71,7 +71,7 @@ El motor es C++ con entrada por stdin y sin ROS. Falta compilarlo en aarch64 y m
 
 CPU del estimador = visión + IMU/predicción, sin decodificar PNG; % de un núcleo en tiempo real, media de 3 corridas. Precisión de `original`/`eco`/`min` en el tramo válido común (EuRoC: desde ~45 s).
 
-| | Perfil | CPU % | Visión (Hz) | 1.ª pose válida (s) | ATE (m) | 0,044–0,053 | 0,095–0,119 |
+| | Perfil | CPU % | Visión (Hz) | 1.ª pose válida (s) | ATE (m) | Orientación (°) | Inclinación (°) | Deriva 1 s p95 (m) | Salto máx. (mm) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | TUM-VI room1 | original | 22,2 | 19,1 | 7,5 | 0,046 | 1,42 | 0,27 | 0,036 | 8,7 |
 | | eco | 10,8 | 9,5 | 6,7 | 0,044 | 1,55 | 0,37 | 0,047 | 11,5 |
