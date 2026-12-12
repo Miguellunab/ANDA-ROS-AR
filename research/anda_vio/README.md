@@ -67,6 +67,25 @@ Tras oscuridad de 1 s o 2 s sin cámaras vuelve solo en 0,1–1,2 s. Tras descon
 
 El motor es C++ con entrada por stdin y sin ROS. Falta compilarlo en aarch64 y medirlo en la placa (las cifras de x86 no sirven para los A53), un puente del SDK VITURE que emita `stream.h` con `sent_ns` a la llegada, y la calibración por unidad en formato Kalibr.
 
+## v2: mapa local y relocalización (12 dic 2026, experimental)
+
+`live.py` usa por defecto el perfil `v2` (imagen `localhost/anda-vio:v2`, `reloc=1 reloc_rinf=100`). La versión anterior sigue disponible con `--profile v1` (imagen `:exp`). Con las claves v2 apagadas el motor nuevo reproduce v1.
+
+- **Relocalización** (`relocal.h`): keyframes cada 0,4 m o 20° con ORB de la cámara izquierda triangulados con la derecha. Al volver a una zona (pasados 3 s), proyecta sus puntos con la pose predicha, los empareja en una ventana de 24 px y PnP-RANSAC selecciona inliers. Un ajuste ponderado de 4 GDL (guiñada y traslación; la gravedad ya fija la inclinación) alimenta un Kalman sobre la corrección VIO → mundo. La corrección se muestra suavizada (500 ms).
+- **Otras claves del motor** (apagadas por defecto, neutras en las pruebas): `warm_init`, `tilt_sigma_deg`, `hold_still`, `smooth_rot_ms`, `jump_deg`, `still_vel`, `vision_hz_fast`, `reloc_rate_dps`.
+- **Métricas** (`anchor_metrics.py`): cada segundo se ancla un punto del suelo a 2 m y se mide su error angular 1, 3, 10 y 30 s después (`a1`…`a30`), además del temblor y la deriva de pie. `sweep.py` lanza barridos en paralelo y resume en `Cache/vio/runs/v2/<barrido>/summary.md`.
+
+Resultados (Ryzen, simulador a ×3, una corrida por celda; el ruido entre corridas es de ±0,05–0,1°):
+
+| | a1 (°) | a3 (°) | a10 (°) | a30 (°) | ATE (m) | CPU (% núcleo) |
+|---|---:|---:|---:|---:|---:|---:|
+| v1, media room1/3/5 + MH01 | 0,37 | 0,48 | 0,82 | 1,55 | 0,096 | 13,5 |
+| v2, ídem | 0,39 | 0,54 | 0,70 | 0,96 | 0,058 | 16,8 |
+| v2, solo salas TUM-VI | 0,40 | 0,52 | 0,57 | 0,71 | 0,034 | 17,7 |
+| v2, MH01 | 0,38 | 0,62 | 1,07 | 1,72 | 0,129 | 13,9 |
+
+En las salas, v2 reduce a la mitad la deriva del anclaje a 30 s y el ATE en dos tercios. En MH01 (dron, nave grande, puntos lejanos) no mejora y el ATE empeora. A 3 s v2 queda algo peor: las correcciones aún se notan. room2 se reservó como validación y no está medida con v2.
+
 ## Resultados offline (12 dic 2026, Ryzen 7 5700, `--cpus 1`)
 
 CPU del estimador = visión + IMU/predicción, sin decodificar PNG; % de un núcleo en tiempo real, media de 3 corridas. Precisión de `original`/`eco`/`min` en el tramo válido común (EuRoC: desde ~45 s).

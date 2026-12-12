@@ -1,10 +1,21 @@
 // Motor ANDA VIO en vivo: paquetes IMU/estéreo por stdin (stream.h), poses JSON a 200 Hz por stdout.
-// Hilo principal: lee la entrada y propaga la pose a ritmo de IMU. Hilo visual: OpenVINS a 10 Hz.
+// Hilo principal: lee la entrada y propaga la pose a ritmo de IMU. Hilo visual: OpenVINS a vision_hz.
 // El hilo visual es el único que toca OpenVINS; entrega una copia del estado (Snapshot) al principal.
+//
+// v2 (todo por parámetro; los valores por defecto reproducen v1):
+//  - warm_init: arranque inmediato con la inclinación del acelerómetro y los sesgos del estimador anterior,
+//    en lugar de esperar a la inicialización estática/dinámica de OpenVINS (1 = solo quieto, 2 = siempre).
+//  - tilt_sigma_deg / pos_sigma_m: la pose solo es válida si la covarianza del filtro lo respalda.
+//  - hold_still: con la IMU quieta la salida conserva la posición (la rotación sigue al giróscopo).
+//  - smooth_rot_ms: la corrección visual de rotación se reparte en el tiempo, como la de posición.
+//  - jump_deg / jump_m: una corrección visual mayor apaga la salida (negro) en vez de mostrar el salto.
+//  - still_vel: quieto según la IMU pero el filtro cree que se mueve más rápido -> divergencia.
+//  - vision_hz_fast / fast_dps: más visión durante giros rápidos de cabeza.
 #include <sys/resource.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -19,6 +30,8 @@
 #include "cam/CamBase.h"
 #include "core/VioManager.h"
 #include "state/State.h"
+#include "state/StateHelper.h"
+#include "relocal.h"
 #include "stream.h"
 #include "utils/print.h"
 #include "utils/quat_ops.h"
@@ -46,10 +59,21 @@ struct Snapshot {
   Vector3d bg = Vector3d::Zero(), ba = Vector3d::Zero();
   Matrix3d gyro = Matrix3d::Identity(), acc = Matrix3d::Identity(), tg = Matrix3d::Zero();
   double gravity = 9.81;
+  double sig_tilt = 1e9, sig_yaw = 1e9, sig_pos = 1e9; // grados, grados, m (1 sigma, marco mundo)
+  Correction corr; // mundo VIO -> mundo corregido (relocalización)
   bool initialized = false, healthy = false;
   int epoch = 0, support = 0;
   long serial = 0;
 };
+
+static std::map<std::string, double> arg = {
+    {"vision_hz", 10}, {"smooth_ms", 100}, {"min_support", 4}, {"lost_reset_s", 8}, {"max_speed", 4},
+    // v2
+    {"warm_init", 0}, {"tilt_sigma_deg", 0}, {"pos_sigma_m", 0}, {"hold_still", 0}, {"smooth_rot_ms", 0},
+    {"jump_deg", 0}, {"jump_m", 0.25}, {"still_vel", 0}, {"vision_hz_fast", 0}, {"fast_dps", 60},
+    {"still_gyro_dps", 1.2}, {"still_acc", 0.12}, {"warm_vel_sigma", 0.5},
+    {"reloc", 0}, {"reloc_every", 2}, {"reloc_qyaw", 0.05}, {"reloc_qpos", 0.01}, {"reloc_px", 1.5}, {"reloc_rinf", 2}, {"reloc_age", 3}, {"reloc_smooth_ms", 500}, {"reloc_rate_dps", 0}, {"reloc_rate_mps", 0.02}};
+static RelocStats reloc_stats;
 
 static std::mutex mtx;
 static std::condition_variable wake;
@@ -57,8 +81,9 @@ static std::deque<Imu> vision_imu;   // pendiente de entregar a OpenVINS
 static Frame mailbox;                // un solo hueco: gana el par más reciente
 static bool has_frame = false, quit = false, reset_requested = false;
 static Snapshot published;
-static double vision_ms = 0;
-static long vision_updates = 0;
+static Snapshot last_good;           // último estado sano: sesgos para el arranque en caliente
+static double vision_ms = 0, reloc_ms = 0;
+static long vision_updates = 0, warm_starts = 0;
 static std::vector<double> update_ms;
 
 static void print_line(const std::string &line) {
@@ -69,11 +94,86 @@ static void print_line(const std::string &line) {
   fflush(stdout);
 }
 
+// Quietud a partir de una ventana de IMU (sin sesgo de giróscopo conocido se usa el dado).
+static bool imu_still(const std::deque<Imu> &w, const Vector3d &bg, Vector3d *mean_acc = nullptr) {
+  if (w.size() < 10 || w.back().t - w.front().t < 0.15)
+    return false;
+  Vector3d ma = Vector3d::Zero(), mw = Vector3d::Zero();
+  for (const auto &s : w)
+    ma += s.a, mw += s.w;
+  ma /= w.size(), mw /= w.size();
+  double va = 0, peak = 0;
+  for (const auto &s : w) {
+    va += (s.a - ma).squaredNorm();
+    peak = std::max(peak, (s.w - bg).norm());
+  }
+  va = std::sqrt(va / w.size());
+  if (mean_acc)
+    *mean_acc = ma;
+  return va < arg["still_acc"] && (mw - bg).norm() < arg["still_gyro_dps"] * M_PI / 180 && peak < 3 * arg["still_gyro_dps"] * M_PI / 180;
+}
+
+// Arranque en caliente: inclinación del acelerómetro, guiñada libre (es la libertad de gauge), sesgos previos.
+static bool warm_start(ov_msckf::VioManager &vio, const std::deque<Imu> &recent, double t) {
+  std::deque<Imu> w;
+  for (const auto &s : recent)
+    if (s.t > t - 0.25 && s.t <= t + 0.005)
+      w.push_back(s);
+  Vector3d bg = Vector3d::Zero(), ba = Vector3d::Zero();
+  bool have_bias;
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    have_bias = last_good.initialized;
+    if (have_bias)
+      bg = last_good.bg, ba = last_good.ba;
+  }
+  Vector3d mean_acc;
+  const bool still = imu_still(w, bg, &mean_acc);
+  if (w.size() < 10 || (!still && arg["warm_init"] < 2))
+    return false;
+  if (!still) {
+    mean_acc.setZero();
+    for (const auto &s : w)
+      mean_acc += s.a;
+    mean_acc /= w.size();
+  }
+  const Vector3d up = (mean_acc - ba).normalized();
+  const Quaterniond q_ItoG = Quaterniond::FromTwoVectors(up, Vector3d::UnitZ());
+  Eigen::Matrix<double, 17, 1> x;
+  x(0) = t;
+  x.segment<4>(1) << q_ItoG.x(), q_ItoG.y(), q_ItoG.z(), q_ItoG.w(); // JPL q_GtoI = Hamilton q_ItoG
+  x.segment<3>(5).setZero();
+  x.segment<3>(8).setZero();
+  x.segment<3>(11) = bg;
+  x.segment<3>(14) = ba;
+  vio.initialize_with_gt(x);
+  auto state = vio.get_state();
+  Eigen::MatrixXd cov = Eigen::MatrixXd::Zero(15, 15);
+  const double tilt = (still ? 1.0 : 4.0) * M_PI / 180;
+  cov.block<3, 3>(0, 0) = Eigen::Vector3d(tilt * tilt, tilt * tilt, std::pow(1.0 * M_PI / 180, 2)).asDiagonal();
+  cov.block<3, 3>(3, 3) = std::pow(0.001, 2) * Matrix3d::Identity();
+  const double sv = still ? 0.03 : arg["warm_vel_sigma"];
+  cov.block<3, 3>(6, 6) = sv * sv * Matrix3d::Identity();
+  cov.block<3, 3>(9, 9) = std::pow(have_bias ? 0.003 : 0.02, 2) * Matrix3d::Identity();
+  cov.block<3, 3>(12, 12) = std::pow(have_bias ? 0.05 : 0.2, 2) * Matrix3d::Identity();
+  // El error de orientación de OpenVINS es local (marco IMU): se lleva desde el marco mundo.
+  const Matrix3d R_GtoI = q_ItoG.toRotationMatrix().transpose();
+  cov.block<3, 3>(0, 0) = R_GtoI * cov.block<3, 3>(0, 0) * R_GtoI.transpose();
+  std::vector<std::shared_ptr<ov_type::Type>> order = {state->_imu};
+  ov_msckf::StateHelper::set_initial_covariance(state, cov, order);
+  ++warm_starts;
+  return true;
+}
+
 static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_support) {
   auto vio = std::make_unique<ov_msckf::VioManager>(const_cast<ov_msckf::VioManagerOptions &>(options));
   int epoch = 0, good = 0, bad = 0;
   long serial = 0;
-  bool healthy = false;
+  bool healthy = false, started = false;
+  std::deque<Imu> recent; // IMU ya entregada, para el arranque en caliente
+  Relocalizer reloc;
+  reloc.P.min_age = arg["reloc_age"], reloc.P.q_yaw_deg = arg["reloc_qyaw"], reloc.P.q_pos_m = arg["reloc_qpos"], reloc.P.px_sigma = arg["reloc_px"], reloc.P.r_inflate = arg["reloc_rinf"];
+  long frame_count = 0;
   while (true) {
     Frame frame;
     {
@@ -85,12 +185,14 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
       if (reset_requested) {
         reset_requested = false;
         vio = std::make_unique<ov_msckf::VioManager>(const_cast<ov_msckf::VioManagerOptions &>(options));
-        healthy = false, good = bad = 0;
+        healthy = started = false, good = bad = 0;
+        reloc.clear();
         published = Snapshot();
         published.epoch = ++epoch;
         published.serial = ++serial;
         has_frame = false;
         vision_imu.clear();
+        recent.clear();
         continue;
       }
       frame = mailbox;
@@ -109,7 +211,12 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
       ov_core::ImuData data;
       data.timestamp = s.t, data.wm = s.w, data.am = s.a;
       vio->feed_measurement_imu(data);
+      recent.push_back(s);
     }
+    while (!recent.empty() && recent.front().t < frame.t - 0.5)
+      recent.pop_front();
+    if (!started && arg["warm_init"] > 0)
+      started = warm_start(*vio, recent, frame.t);
     ov_core::CameraData data;
     data.timestamp = frame.t;
     for (int id : {0, 1}) {
@@ -124,6 +231,7 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
     snap.epoch = epoch;
     snap.gravity = options.gravity_mag;
     if (vio->initialized()) {
+      started = true;
       auto state = vio->get_state();
       const int support = state->_features_SLAM.size() + vio->get_good_features_MSCKF().size();
       if (support < min_support)
@@ -144,31 +252,74 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
       snap.gyro = state->_calib_imu_GYROtoIMU->Rot() * ov_msckf::State::Dm(model, state->_calib_imu_dw->value());
       snap.acc = state->_calib_imu_ACCtoIMU->Rot() * ov_msckf::State::Dm(model, state->_calib_imu_da->value());
       snap.tg = ov_msckf::State::Tg(state->_calib_imu_tg->value());
+      // Incertidumbre en el marco mundo: inclinación (x,y), guiñada (z) y posición.
+      std::vector<std::shared_ptr<ov_type::Type>> vars = {state->_imu->q(), state->_imu->p()};
+      const Eigen::MatrixXd P = ov_msckf::StateHelper::get_marginal_covariance(state, vars);
+      const Matrix3d R = snap.nav.q.toRotationMatrix();
+      const Matrix3d Pq = R * P.block<3, 3>(0, 0) * R.transpose();
+      snap.sig_tilt = std::sqrt(std::max(Pq(0, 0), Pq(1, 1))) * 180 / M_PI;
+      snap.sig_yaw = std::sqrt(Pq(2, 2)) * 180 / M_PI;
+      snap.sig_pos = std::sqrt(P.block<3, 3>(3, 3).trace());
+      if (arg["reloc"] > 0 && healthy) {
+        const int64_t r0 = clock_ns();
+        Relocalizer::View view;
+        for (int c : {0, 1}) {
+          view.img[c] = c ? frame.right : frame.left;
+          view.mask[c] = options.use_mask ? options.masks.at(c) : cv::Mat();
+          view.cam[c] = state->_cam_intrinsics_cameras.at(c);
+          view.R_ItoC[c] = state->_calib_IMUtoCAM.at(c)->Rot();
+          view.p_IinC[c] = state->_calib_IMUtoCAM.at(c)->pos();
+        }
+        reloc.process(frame.t, view, snap.nav.q.toRotationMatrix(), snap.nav.p, ++frame_count % (int)arg["reloc_every"] == 0);
+        reloc_ms += (clock_ns() - r0) * 1e-6;
+      }
+      snap.corr = reloc.corr;
     }
     std::lock_guard<std::mutex> lock(mtx);
     snap.serial = ++serial;
     published = snap;
+    if (snap.initialized && snap.healthy)
+      last_good = snap;
     vision_ms += spent;
+    reloc_stats = reloc.stats;
+    for (const auto &e : reloc.stats.log) {
+      char buf[300];
+      snprintf(buf, sizeof buf, "{\"k\":\"r\",\"t\":%.3f,\"dyaw\":%.4f,\"dp\":[%.4f,%.4f,%.4f],\"n\":%.0f,\"fit\":%.2f,\"m2\":%.2f,\"sR\":%.4f,\"sP\":%.4f}",
+               e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9]);
+      print_line(buf);
+    }
+    reloc.stats.log.clear();
     ++vision_updates;
     update_ms.push_back(spent);
   }
 }
 
-static void propagate(const Snapshot &s, const Imu &a, const Imu &b, Nav &nav) {
+static Quaterniond qexp(const Vector3d &v) {
+  const double n = v.norm();
+  return n > 1e-12 ? Quaterniond(Eigen::AngleAxisd(n, v / n)) : Quaterniond::Identity();
+}
+
+static Vector3d qlog(const Quaterniond &q0) {
+  Quaterniond q = q0.w() < 0 ? Quaterniond(-q0.w(), -q0.x(), -q0.y(), -q0.z()) : q0;
+  const Eigen::AngleAxisd aa(q);
+  return aa.angle() * aa.axis();
+}
+
+static void propagate(const Snapshot &s, const Imu &a, const Imu &b, Nav &nav, bool hold = false) {
   const double dt = b.t - nav.t;
   if (dt <= 0)
     return;
   const Vector3d acc = s.acc * (0.5 * (a.a + b.a) - s.ba);
   const Vector3d rate = s.gyro * (0.5 * (a.w + b.w) - s.bg - s.tg * acc);
   const Vector3d half = rate * dt * 0.5;
-  auto exp = [](const Vector3d &v) {
-    const double n = v.norm();
-    return n > 1e-12 ? Quaterniond(Eigen::AngleAxisd(n, v / n)) : Quaterniond::Identity();
-  };
-  const Vector3d world = (nav.q * exp(half)) * acc - Vector3d(0, 0, s.gravity);
-  nav.p += nav.v * dt + 0.5 * world * dt * dt;
-  nav.v += world * dt;
-  nav.q = (nav.q * exp(rate * dt)).normalized();
+  if (hold) {
+    nav.v.setZero();
+  } else {
+    const Vector3d world = (nav.q * qexp(half)) * acc - Vector3d(0, 0, s.gravity);
+    nav.p += nav.v * dt + 0.5 * world * dt * dt;
+    nav.v += world * dt;
+  }
+  nav.q = (nav.q * qexp(rate * dt)).normalized();
   nav.t = b.t;
 }
 
@@ -176,11 +327,10 @@ static bool read_exact(void *to, size_t n) { return fread(to, 1, n, stdin) == n;
 
 int main(int argc, char **argv) try {
   if (argc < 2) {
-    fprintf(stderr, "usage: anda_engine {estimator_config.yaml|-} [vision_hz= smooth_ms= min_support= lost_reset_s= max_speed=] < stream\n"
+    fprintf(stderr, "usage: anda_engine {estimator_config.yaml|-} [clave=valor ...] < stream\n"
                     "  '-' = sin calibración: solo valida la entrada, nunca publica pose.\n");
     return 2;
   }
-  std::map<std::string, double> arg = {{"vision_hz", 10}, {"smooth_ms", 100}, {"min_support", 4}, {"lost_reset_s", 8}, {"max_speed", 4}};
   for (int i = 2; i < argc; i++) {
     const std::string s = argv[i];
     const auto eq = s.find('=');
@@ -220,15 +370,21 @@ int main(int argc, char **argv) try {
   }
 
   std::deque<Imu> history; // IMU desde la última imagen integrada
+  std::deque<Imu> window;  // últimos 0,3 s para detectar quietud
   Snapshot snap;
   Nav nav;
   Vector3d offset_p = Vector3d::Zero(); // corrección visual aún no aplicada a la salida
+  Vector3d offset_r = Vector3d::Zero(); // ídem en rotación (marco mundo, rad)
+  Correction shown;                     // corrección de relocalización que se muestra (llega suavizada)
+  long shown_epoch = -1;
   double origin = -1, next_frame = 0, last_out = -1, last_imu = -1, invalid_since = -1, last_status = -1, latency_ms = 0;
+  double blank_until = -1, still_moving_since = -1;
   int64_t origin_ns = 0, cpu_mark = clock_ns(CLOCK_PROCESS_CPUTIME_ID), wall_mark = clock_ns();
   const int64_t cpu_start = cpu_mark, wall_start = wall_mark;
   long frames_in = 0, frames_used = 0, frames_dropped = 0, imu_in = 0, poses = 0, resets = 0, gaps = 0, updates_mark = 0;
-  double first_valid = -1;
-  bool was_initialized = false;
+  long jumps = 0, divergences = 0;
+  double first_valid = -1, rate_dps = 0;
+  bool was_initialized = false, still = false;
 
   auto request_reset = [&] {
     std::lock_guard<std::mutex> lock(mtx);
@@ -266,10 +422,14 @@ int main(int argc, char **argv) try {
       const int scale = options.downsample_cameras ? 2 : 1;
       if ((int)w != options.camera_intrinsics.at(0)->w() * scale || (int)height != options.camera_intrinsics.at(0)->h() * scale)
         throw std::runtime_error("Frame size does not match calibration");
-      // Antes de inicializar se ofrecen todas las imágenes; después, a vision_hz según el reloj del sensor.
+      // Antes de inicializar se ofrecen todas las imágenes; después, a vision_hz según el reloj del sensor
+      // (vision_hz_fast durante giros rápidos).
+      const double hz = arg["vision_hz_fast"] > 0 && rate_dps > arg["fast_dps"] ? arg["vision_hz_fast"] : arg["vision_hz"];
       if (was_initialized && t < next_frame - 0.02)
         continue;
-      next_frame = was_initialized ? std::max(next_frame + 1.0 / arg["vision_hz"], t + 0.5 / arg["vision_hz"]) : t + 1.0 / arg["vision_hz"];
+      next_frame = was_initialized ? std::max(next_frame + 1.0 / hz, t + 0.5 / hz) : t + 1.0 / hz;
+      if (was_initialized && hz != arg["vision_hz"])
+        next_frame = std::min(next_frame, t + 1.0 / hz);
       Frame frame;
       frame.t = t;
       frame.left = cv::Mat(height, w, CV_8UC1, payload.data() + 8).clone();
@@ -294,8 +454,15 @@ int main(int argc, char **argv) try {
     last_imu = sample.t;
     if (gap && calibrated) { // integrar a través de un hueco no es válido: se empieza de nuevo
       ++gaps;
+      window.clear();
       request_reset();
     }
+
+    window.push_back(sample);
+    while (window.size() > 1 && window.front().t < sample.t - 0.3)
+      window.pop_front();
+    still = imu_still(window, snap.bg);
+    rate_dps = 0.9 * rate_dps + 0.1 * (sample.w - snap.bg).norm() * 180 / M_PI;
 
     long serial_before = snap.serial;
     Snapshot fresh;
@@ -313,6 +480,7 @@ int main(int argc, char **argv) try {
     while (history.size() > 1 && history[1].t < sample.t - 5)
       history.pop_front();
 
+    const bool hold = arg["hold_still"] > 0 && still;
     if (fresh.serial != serial_before && !(gap && calibrated) && fresh.epoch == resets) {
       const bool had = was_initialized;
       const Nav before = nav;
@@ -327,25 +495,71 @@ int main(int argc, char **argv) try {
           Nav old = before;
           propagate(snap, history[history.size() - 2], history.back(), nav);
           propagate(snap, history[history.size() - 2], history.back(), old);
-          offset_p += old.p - nav.p;
-          if (offset_p.norm() > 0.25) // un salto grande no se disimula
-            offset_p.setZero();
+          const Vector3d dp = old.p - nav.p;
+          const Vector3d dr = qlog(old.q * nav.q.conjugate());
+          const bool jump = (arg["jump_m"] > 0 && (offset_p + dp).norm() > arg["jump_m"]) ||
+                            (arg["jump_deg"] > 0 && (offset_r + dr).norm() * 180 / M_PI > arg["jump_deg"]);
+          if (jump) { // un salto grande no se disimula: se apaga un instante y se muestra la nueva pose
+            ++jumps;
+            offset_p.setZero(), offset_r.setZero();
+            if (arg["jump_deg"] > 0)
+              blank_until = sample.t + 0.3;
+          } else {
+            offset_p += dp;
+            if (arg["smooth_rot_ms"] > 0)
+              offset_r += dr;
+          }
         } else {
-          offset_p.setZero();
+          offset_p.setZero(), offset_r.setZero();
         }
         was_initialized = true;
       }
     }
-    if (snap.initialized && history.size() > 1)
+    if (snap.initialized && history.size() > 1) {
+      const Vector3d before = nav.p;
       propagate(snap, history[history.size() - 2], history.back(), nav);
+      if (hold) // quieto: la posición de salida no se mueve; al moverse de nuevo se recupera con smooth_ms
+        offset_p -= nav.p - before;
+    }
 
     // Salida a 200 Hz de reloj de sensor como máximo.
     if (last_out >= 0 && sample.t - last_out < 0.0049)
       continue;
     const double dt = last_out < 0 ? 0 : sample.t - last_out;
     last_out = sample.t;
-    offset_p *= arg["smooth_ms"] > 0 ? std::exp(-dt / (arg["smooth_ms"] * 1e-3)) : 0.0;
-    const bool valid = snap.initialized && snap.healthy && sample.t - snap.nav.t < 0.5;
+    if (!hold)
+      offset_p *= arg["smooth_ms"] > 0 ? std::exp(-dt / (arg["smooth_ms"] * 1e-3)) : 0.0;
+    offset_r *= arg["smooth_rot_ms"] > 0 ? std::exp(-dt / (arg["smooth_rot_ms"] * 1e-3)) : 0.0;
+    if (shown_epoch != snap.epoch) {
+      shown = snap.corr, shown_epoch = snap.epoch;
+    } else {
+      const double u = arg["reloc_smooth_ms"] > 0 ? 1 - std::exp(-dt / (arg["reloc_smooth_ms"] * 1e-3)) : 1.0;
+      double dyaw = u * (snap.corr.yaw - shown.yaw);
+      Vector3d dT = u * (snap.corr.T - shown.T);
+      if (arg["reloc_rate_dps"] > 0) { // por debajo de lo que se percibe como movimiento del mundo
+        const double my = arg["reloc_rate_dps"] * M_PI / 180 * dt, mt = arg["reloc_rate_mps"] * dt;
+        dyaw = std::max(-my, std::min(my, snap.corr.yaw - shown.yaw));
+        dT = snap.corr.T - shown.T;
+        if (dT.norm() > mt)
+          dT *= mt / dT.norm();
+      }
+      shown.yaw += dyaw;
+      shown.T += dT;
+    }
+
+    // Integridad: quieto según la IMU pero el filtro cree que se mueve -> divergencia.
+    bool diverged = false;
+    if (arg["still_vel"] > 0 && snap.initialized && still && snap.nav.v.norm() > arg["still_vel"]) {
+      if (still_moving_since < 0)
+        still_moving_since = sample.t;
+      diverged = sample.t - still_moving_since > 0.5;
+    } else {
+      still_moving_since = -1;
+    }
+    const bool confident = (arg["tilt_sigma_deg"] <= 0 || snap.sig_tilt < arg["tilt_sigma_deg"]) &&
+                           (arg["pos_sigma_m"] <= 0 || snap.sig_pos < arg["pos_sigma_m"]);
+    const bool valid = snap.initialized && snap.healthy && confident && !diverged && sample.t >= blank_until &&
+                       sample.t - snap.nav.t < 0.5;
     const char *state = !calibrated ? "NO_CALIB" : !snap.initialized ? "INIT" : valid ? "TRACKING" : "COASTING";
     if (valid) {
       invalid_since = -1;
@@ -355,19 +569,22 @@ int main(int argc, char **argv) try {
       invalid_since = sample.t;
     }
     latency_ms = (clock_ns() - h.sent_ns) * 1e-6;
-    const Vector3d p = snap.initialized ? Vector3d(nav.p + offset_p) : Vector3d::Zero();
-    const Quaterniond q = snap.initialized ? nav.q : Quaterniond::Identity();
-    char line[512];
+    const Vector3d p = snap.initialized ? shown.apply(nav.p + offset_p) : Vector3d::Zero();
+    const Quaterniond q = snap.initialized ? Quaterniond((Quaterniond(shown.Rz()) * qexp(offset_r) * nav.q).normalized()) : Quaterniond::Identity();
+    char line[640];
     snprintf(line, sizeof line,
-             "{\"k\":\"p\",\"t\":%lld,\"p\":[%.9g,%.9g,%.9g],\"q\":[%.9g,%.9g,%.9g,%.9g],\"s\":\"%s\",\"valid\":%d,\"e\":%ld,\"lat\":%.3f,\"age\":%.1f}",
+             "{\"k\":\"p\",\"t\":%lld,\"p\":[%.9g,%.9g,%.9g],\"q\":[%.9g,%.9g,%.9g,%.9g],\"s\":\"%s\",\"valid\":%d,\"e\":%ld,\"lat\":%.3f,\"age\":%.1f,"
+             "\"still\":%d,\"st\":%.3g,\"sp\":%.3g}",
              (long long)h.t_ns, p.x(), p.y(), p.z(), q.w(), q.x(), q.y(), q.z(), state, valid, resets, latency_ms,
-             snap.initialized ? (sample.t - snap.nav.t) * 1e3 : -1.0);
+             snap.initialized ? (sample.t - snap.nav.t) * 1e3 : -1.0, (int)still, std::min(snap.sig_tilt, 99.0), std::min(snap.sig_pos, 99.0));
     print_line(line);
     ++poses;
 
-    // Pérdida prolongada o estado absurdo: estimador nuevo (nueva época; hay que volver a anclar el suelo).
-    if (snap.initialized && ((invalid_since >= 0 && sample.t - invalid_since > arg["lost_reset_s"]) || nav.v.norm() > arg["max_speed"])) {
-      invalid_since = -1;
+    // Pérdida prolongada, divergencia o estado absurdo: estimador nuevo (nueva época; hay que volver a anclar el suelo).
+    if (snap.initialized && ((invalid_since >= 0 && sample.t - invalid_since > arg["lost_reset_s"]) || nav.v.norm() > arg["max_speed"] ||
+                             (diverged && sample.t - still_moving_since > 1.5))) {
+      divergences += diverged;
+      invalid_since = -1, still_moving_since = -1;
       request_reset();
     }
 
@@ -403,14 +620,15 @@ int main(int argc, char **argv) try {
   getrusage(RUSAGE_SELF, &usage);
   std::sort(update_ms.begin(), update_ms.end());
   auto pct = [&](double q) { return update_ms.empty() ? 0.0 : update_ms[std::min(update_ms.size() - 1, size_t(q * update_ms.size()))]; };
-  char line[768];
+  char line[900];
   snprintf(line, sizeof line,
            "{\"k\":\"end\",\"duration_s\":%.3f,\"wall_s\":%.3f,\"imu\":%ld,\"frames\":%ld,\"frames_used\":%ld,\"frames_dropped\":%ld,\"poses\":%ld,"
            "\"updates\":%ld,\"cpu_s\":%.3f,\"cpu_vision_s\":%.3f,\"update_ms_p50\":%.2f,\"update_ms_p95\":%.2f,\"first_valid_s\":%.3f,"
-           "\"resets\":%ld,\"imu_gaps\":%ld,\"peak_rss_kib\":%ld}",
+           "\"resets\":%ld,\"imu_gaps\":%ld,\"peak_rss_kib\":%ld,\"jumps\":%ld,\"divergences\":%ld,\"warm_starts\":%ld,\"reloc_ms\":%.1f,\"reloc_kf\":%ld,\"reloc_q\":%ld,\"reloc_ok\":%ld,\"reloc_rej\":%ld,\"reloc_few\":%ld,\"reloc_pairs\":%ld,\"reloc_kfpts\":%ld}",
            last_imu, (clock_ns() - wall_start) * 1e-9, imu_in, frames_in, frames_used, frames_dropped, poses, vision_updates,
            (clock_ns(CLOCK_PROCESS_CPUTIME_ID) - cpu_start) * 1e-9, vision_ms * 1e-3, pct(0.5), pct(0.95), first_valid, resets, gaps,
-           usage.ru_maxrss);
+           usage.ru_maxrss, jumps, divergences, warm_starts, reloc_ms, reloc_stats.keyframes, reloc_stats.queries, reloc_stats.matches_ok,
+           reloc_stats.rejected, reloc_stats.few, reloc_stats.pairs, reloc_stats.pairs_kf);
   print_line(line);
 } catch (const std::exception &error) {
   fprintf(stderr, "%s\n", error.what());

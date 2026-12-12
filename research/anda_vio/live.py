@@ -28,7 +28,9 @@ from run import ECO, IMAGE, prepare_config
 from metrics import rigid_align, series  # evaluate.py deja vio_lab en sys.path
 
 HERE = Path(__file__).resolve().parent
-ENGINE_ARGS = {"vision_hz", "smooth_ms", "min_support", "lost_reset_s", "max_speed"}
+SIM_ARGS = {"speed", "cam_delay_ms", "preview_hz", "duration", "fault"}  # el resto va al motor; yaml.CLAVE=V a OpenVINS
+# v1 = motor de referencia (imagen :exp). v2 = mapa local de keyframes con relocalización (imagen :v2).
+PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vio:v2", ["reloc=1", "reloc_rinf=100"])}
 
 
 def quat_matrix(q):
@@ -404,6 +406,9 @@ def bench(args, config, rig):
         full = evaluate(args.dataset, out)
         result["accuracy"] = {k: full[k] for k in ("ate_m", "ori_deg", "tilt_deg", "drift_1s_p95_m", "jump_p99_mm",
                                                    "jump_max_mm", "valid_pct") if k in full}
+    if rig and floor:
+        from anchor_metrics import analyze
+        result["anchor"] = analyze(args.dataset, out / "engine.jsonl")
     (out / "result.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1))
 
@@ -415,6 +420,7 @@ def main():
     cli.add_argument("output", nargs="?")
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--core", type=int, help="fija el motor a un núcleo")
+    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="v2", help="v2: relocalización (por defecto); v1: versión de referencia")
     cli.add_argument("--height", type=float, default=1.4, help="altura supuesta de la cámara sobre el suelo (m)")
     args, extra = cli.parse_known_args()
     if args.output and "=" in args.output:
@@ -423,13 +429,18 @@ def main():
     bad = [x for x in extra if "=" not in x or any(c not in "abcdefghijklmnopqrstuvwxyz_=@:.0123456789" for c in x)]
     if bad or (args.mode == "bench" and not args.output):
         cli.error(f"argumentos no válidos: {bad}" if bad else "bench necesita SALIDA")
-    args.extra = [x for x in extra if x.split("=")[0] not in ENGINE_ARGS]
-    args.engine = [x for x in extra if x.split("=")[0] in ENGINE_ARGS]
+    key = lambda x: x.split("=")[0]
+    args.extra = [x for x in extra if key(x) in SIM_ARGS]
+    args.yaml = {key(x)[5:]: x.split("=", 1)[1] for x in extra if key(x).startswith("yaml.")}
+    image, preset = PROFILES_LIVE[args.profile]
+    global IMAGE
+    IMAGE = os.environ.get("ANDA_VIO_IMAGE", image)
+    args.engine = preset + [x for x in extra if key(x) not in SIM_ARGS and not key(x).startswith("yaml.")]
     rig = detect_rig(args.dataset)
     with tempfile.TemporaryDirectory(prefix="anda-live-") as tmp:
         config = Path(tmp) / "config"
         if rig:
-            prepare_config(rig, ECO, config)
+            prepare_config(rig, {**ECO, **args.yaml}, config)
         (serve if args.mode == "serve" else bench)(args, config, rig)
 
 

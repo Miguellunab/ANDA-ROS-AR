@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-IMAGE = "localhost/anda-vio:exp"
+IMAGE = os.environ.get("ANDA_VIO_IMAGE", "localhost/anda-vio:exp")
 RIGS = {"tumvi": "tum_vi", "euroc": "euroc_mav"}
 # Claves YAML de OpenVINS que cambia cada perfil. "original" conserva la configuración upstream.
 ECO = dict(num_pts=150, max_slam=25, max_slam_in_update=25, max_msckf_in_update=20, max_clones=8,
