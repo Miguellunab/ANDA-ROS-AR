@@ -1,0 +1,17 @@
+FROM docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates git cmake clang g++ ninja-build libboost-dev libceres-dev libeigen3-dev \
+    libopencv-dev time && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libboost-filesystem-dev libboost-system-dev libboost-thread-dev libboost-date-time-dev && rm -rf /var/lib/apt/lists/*
+ARG OPENVINS_REV=69488123ed9362dd44b6f28e7f4680abbff1442b
+ARG BUILD_JOBS=2
+RUN git init /opt/openvins && cd /opt/openvins && \
+    git fetch --depth=1 https://github.com/rpng/open_vins.git "$OPENVINS_REV" && git checkout --detach FETCH_HEAD
+RUN sed -i s/-g3/-g0/g /opt/openvins/ov_msckf/CMakeLists.txt
+RUN CC=clang CXX=clang++ cmake -S /opt/openvins/ov_msckf -B /opt/build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DENABLE_ROS=OFF -DENABLE_ARUCO_TAGS=OFF && \
+    cmake --build /opt/build --target ov_msckf_lib --parallel "$BUILD_JOBS"
+COPY openvins_replay.cpp openvins.cmake /opt/anda/
+RUN cat /opt/anda/openvins.cmake >> /opt/openvins/ov_msckf/CMakeLists.txt && \
+    cmake --build /opt/build --target openvins_replay --parallel "$BUILD_JOBS"
