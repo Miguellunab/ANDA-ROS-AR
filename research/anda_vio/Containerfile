@@ -1,5 +1,7 @@
 FROM localhost/anda-openvins:fase0
-COPY anda_vio.cpp /opt/anda/
+COPY stream.h anda_vio.cpp engine.cpp sim.cpp /opt/anda/
 RUN echo 'add_executable(anda_vio /opt/anda/anda_vio.cpp)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \
-    echo 'target_link_libraries(anda_vio ov_msckf_lib)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \
-    cmake --build /opt/build --target anda_vio
+    echo 'add_executable(anda_engine /opt/anda/engine.cpp)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \
+    echo 'add_executable(anda_sim /opt/anda/sim.cpp)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \
+    for t in anda_vio anda_engine anda_sim; do echo "target_link_libraries($t ov_msckf_lib)" >> /opt/openvins/ov_msckf/CMakeLists.txt; done && \
+    cmake --build /opt/build --target anda_vio anda_engine anda_sim

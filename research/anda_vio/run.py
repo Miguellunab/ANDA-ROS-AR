@@ -26,13 +26,8 @@ def podman(*args, **kw):
                            "--security-opt", "label=disable", "--userns", "keep-id", *args], **kw)
 
 
-def run(rig, dataset, output, profile="eco", overrides=None, cpus=1):
-    yaml, runtime = (dict(d) for d in PROFILES[profile])
-    for key, value in (overrides or {}).items():
-        (runtime if key in RUNTIME else yaml)[key] = value
-    output = Path(output).resolve()
-    output.mkdir(parents=True)
-    config = output / "config"
+def prepare_config(rig, yaml, config):
+    """Copia la calibración publicada del dataset y aplica las claves del perfil."""
     config.mkdir()
     podman("-v", f"{config}:/cfg:rw", IMAGE, "sh", "-c", f"cp /opt/openvins/config/{RIGS[rig]}/* /cfg/", check=True)
     estimator = config / "estimator_config.yaml"
@@ -42,6 +37,15 @@ def run(rig, dataset, output, profile="eco", overrides=None, cpus=1):
         if count != 1:
             raise SystemExit(f"Clave de configuración desconocida: {key}")
     estimator.write_text(text)
+
+
+def run(rig, dataset, output, profile="eco", overrides=None, cpus=1):
+    yaml, runtime = (dict(d) for d in PROFILES[profile])
+    for key, value in (overrides or {}).items():
+        (runtime if key in RUNTIME else yaml)[key] = value
+    output = Path(output).resolve()
+    output.mkdir(parents=True)
+    prepare_config(rig, yaml, output / "config")
     command = ["/opt/build/anda_vio", "/out/config/estimator_config.yaml", "/dataset", "/out",
                *(f"{k}={v}" for k, v in runtime.items())]
     with (output / "log.txt").open("w") as log:

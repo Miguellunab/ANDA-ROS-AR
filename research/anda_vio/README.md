@@ -1,6 +1,6 @@
 # ANDA VIO experimental
 
-OpenVINS (`6948812`, **GPL-3.0**) con visión estéreo decimada y pose causal a ritmo de IMU (200 Hz). Solo replay offline; no está integrado en ANDA ni validado con las VITURE.
+OpenVINS (`6948812`, **GPL-3.0**) con visión estéreo decimada y pose causal a ritmo de IMU (200 Hz). Funciona offline y en tiempo real con un simulador de dispositivo; no está integrado en ANDA ni validado con las VITURE.
 
 ## Usar
 
@@ -18,7 +18,56 @@ Perfiles: `original` (config upstream, todas las imágenes), `eco` (10 Hz), `min
 
 `eco` = 150 puntos, 25 SLAM, 20 MSCKF, 8 clones, inicialización dinámica, una imagen de cada dos. La corrección visual de posición se reparte con constante de 100 ms; la de rotación se aplica directa (suavizarla aumentaba la inclinación). La columna `valid` se apaga sin soporte visual o sin visión en 0,5 s; con `valid=0` las gafas deben mostrar negro.
 
-## Resultados (12 dic 2026, Ryzen 7 5700, `--cpus 1`)
+## En tiempo real
+
+```
+anda_sim (grabación al ritmo del sensor) --paquetes--> anda_engine --JSON--> live.py (visor o banco)
+```
+
+```bash
+cd research/anda_vio
+podman build -t localhost/anda-vio:exp .
+V="$HOME/Documentos/ANDA ROS AR/Cache/vio"; PY="$V/metrics-env/bin/python"   # en el anfitrión
+$PY live.py serve "$V/datasets/MH_01_easy"                                  # http://127.0.0.1:8765
+$PY live.py bench "$V/datasets/dataset-room1_512_16" "$V/runs/mi-corrida" --core 2 fault=dark@50:5
+```
+
+- **Motor** (`engine.cpp`): paquetes de `stream.h` por stdin; hilo visual (OpenVINS a 10 Hz) separado del que propaga y publica la pose a 200 Hz. Estados `INIT`, `TRACKING`, `COASTING` (sin visión fiable: `valid=0`), `NO_CALIB`. Reinicia el estimador tras 8 s sin seguimiento, velocidad mayor de 4 m/s o un hueco de IMU mayor de 0,1 s; cada reinicio sube la época `e`, porque cambia el marco del mundo.
+- **Simulador** (`sim.cpp`): EuRoC, TUM-VI o export ANDA. Fallos `dark`, `nocam`, `noimu`, `unplug`, por argumento (`fault=tipo@inicio:duración`) o con los botones del visor.
+- **Visor**: cámara con líneas ancladas, vista de las gafas (negra sin seguimiento), trayectoria, orientación y métricas. Las líneas suponen suelo plano a 1,4 m bajo la cámara (ajustable): no hay detección de suelo. Se re-anclan al cambiar de época o tras 2 s sin seguimiento.
+- **Error de línea**: ángulo entre dónde se dibuja un punto del suelo anclado 2 m delante y dónde debería verse según la referencia. No depende de alinear trayectorias.
+
+### Resultados en vivo (12 dic 2026, Ryzen 7 5700, motor fijado a un núcleo)
+
+| | TUM-VI room1 | EuRoC MH_01 |
+|---|---:|---:|
+| Pose / visión (Hz) | 199 / 10,5 | 200 / 10,1 |
+| Latencia IMU→pose p50 / p99 / máx (ms) | 0,02 / 2,9 / 4,2 | 0,03 / 3,0 / 5,8 (con fallos) |
+| CPU del motor (% de un núcleo, media) | 11–12 | 9 |
+| Memoria máxima (MiB) | 122 | 128 |
+| ATE (m) | 0,044–0,053 | 0,119 |
+| Error de línea p50 / p95 (grados) | 1,0–1,9 / 2,9–3,5 | 2,2 / 4,4 |
+
+Los rangos son dos corridas completas: la inicialización no es determinista.
+
+Con los cinco fallos (oscuridad de 1 y 5 s, sin cámaras 2 s, desconexión de 3 s, hueco de IMU de 1 s):
+
+| Espera antes de reiniciar | Reinicios TUM / EuRoC | Vuelta tras 5 s a oscuras, TUM / EuRoC (s desde que hay imagen) | Error de línea p95, TUM / EuRoC (grados) |
+|---|---:|---:|---:|
+| 3 s | 3 / 3 | 4,2 / 2,0 | 3,0 / 4,7 |
+| **8 s** (por defecto) | 2 / 2 | 0,6 / 1,2 | 2,3 / 3,0 |
+
+Tras oscuridad de 1 s o 2 s sin cámaras vuelve solo en 0,1–1,8 s. Tras desconectar o perder IMU hay que inicializar de nuevo: 2,6–3 s en EuRoC y 3–11 s en TUM, donde necesita movimiento.
+
+**Podman y latencia:** el contenedor se lanza con `--log-driver none`. Con el registro por defecto (journald) la salida se frenaba a ratos: p99 de 120–240 ms y picos de 1,6 s.
+
+`TEST_01` entra por el mismo protocolo (985 Hz de IMU, 243 pares, ninguno descartado, 1 % de CPU) y el visor muestra la imagen y la pose del SDK como referencia. No calcula pose: falta la calibración de la unidad.
+
+### Hacia el UNO Q
+
+El motor es C++ con entrada por stdin y sin ROS. Falta compilarlo en aarch64 y medirlo en la placa (las cifras de x86 no sirven para los A53), un puente del SDK VITURE que emita `stream.h` con `sent_ns` a la llegada, y la calibración por unidad en formato Kalibr.
+
+## Resultados offline (12 dic 2026, Ryzen 7 5700, `--cpus 1`)
 
 CPU del estimador = visión + IMU/predicción, sin decodificar PNG; % de un núcleo en tiempo real, media de 3 corridas. Precisión de `original`/`eco`/`min` en el tramo válido común (EuRoC: desde ~45 s).
 
@@ -42,4 +91,4 @@ Apagón (imágenes negras desde t=80 s, `eco`): `valid` cae a los 0,44–0,63 s 
 - Las cifras son de x86; no extrapolan al UNO Q. `update` p95 llega a 22 ms aquí, y la latencia simulada es 30 ms: con 100 ms el ATE de EuRoC sube a 0,15 m.
 - `smooth_ms` reduce el salto máximo (30→12 mm TUM, 64→9 mm EuRoC) a cambio de saltos típicos algo mayores en TUM (p99 3,7→6,4 mm).
 - El umbral `min_support=4` se ajustó sobre estas dos secuencias; el apagón es la única pérdida probada.
-- Falta: calibración VITURE por unidad, entrada en vivo, plano del suelo y medición en el hardware.
+- Falta: calibración VITURE por unidad, puente con el dispositivo real, detección del plano del suelo y medición en el hardware.

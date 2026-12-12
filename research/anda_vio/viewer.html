@@ -1,0 +1,114 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>ANDA VIO en vivo</title>
+<style>
+body{margin:0;background:#111;color:#ddd;font:14px system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid #333}
+button,input{background:#222;color:#ddd;border:1px solid #444;border-radius:4px;padding:5px 9px;font:inherit}
+button:hover{background:#333}input{width:64px}
+#state{font-weight:700;padding:3px 10px;border-radius:4px;background:#555}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;padding:10px}
+figure{margin:0}figcaption{color:#999;padding:2px 0 4px}canvas{width:100%;aspect-ratio:1;background:#000;display:block}
+#numbers{padding:0 12px 12px;display:flex;flex-wrap:wrap;gap:6px 24px;font-variant-numeric:tabular-nums}
+</style></head><body>
+<header><span id="state">CONECTANDO</span>
+<button data-c="dark 5">Cámaras a oscuras 5 s</button><button data-c="nocam 2">Sin cámaras 2 s</button>
+<button data-c="noimu 1">Hueco IMU 1 s</button><button data-c="unplug 3">Desconectar 3 s</button>
+<button data-c="restart">Reiniciar grabación</button>
+<label>Altura de cámara <input id="height" type="number" value="1.4" step="0.1" min="0.3" max="3"> m</label></header>
+<main>
+<figure><figcaption>Cámara izquierda · <span style="color:#4f8">líneas ancladas</span> · <span style="color:#f4a">según la referencia</span></figcaption><canvas id="cam" width="640" height="640"></canvas></figure>
+<figure><figcaption>Lo que mostrarían las gafas (negro sin seguimiento)</figcaption><canvas id="glasses" width="640" height="640"></canvas></figure>
+<figure><figcaption>Trayectoria desde arriba · <span style="color:#4f8">ANDA VIO</span> · <span style="color:#f4a" id="refname">referencia</span></figcaption><canvas id="map" width="640" height="640"></canvas></figure>
+<figure><figcaption>Orientación (rumbo, cabeceo, alabeo)</figcaption><canvas id="att" width="640" height="640"></canvas></figure>
+</main><div id="numbers"></div>
+<script>
+const $=id=>document.getElementById(id),ctx=id=>$(id).getContext('2d');
+const post=c=>fetch('/cmd',{method:'POST',headers:{'X-Anda':'1'},body:c});
+document.querySelectorAll('button[data-c]').forEach(b=>b.onclick=()=>post(b.dataset.c));
+$('height').onchange=e=>post('height '+e.target.value);
+let calib=null,anchor=null,pose=null,lastPoseT=null,lastChange=0,img=new Image(),imgInfo=null,lineErr=null;
+const rot=q=>{const[w,x,y,z]=q;return[[1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w)],[2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w)],[2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]]};
+// punto del mundo -> píxel de la cámara izquierda (modelos de Kalibr: equidistante o radtan)
+function project(X,R,p){
+  const d=[X[0]-p[0],X[1]-p[1],X[2]-p[2]];
+  const b=[0,1,2].map(i=>R[0][i]*d[0]+R[1][i]*d[1]+R[2][i]*d[2]);
+  const c=[0,1,2].map(i=>calib.R[3*i]*b[0]+calib.R[3*i+1]*b[1]+calib.R[3*i+2]*b[2]+calib.p[i]);
+  if(c[2]<0.15)return null;
+  let x=c[0]/c[2],y=c[1]/c[2];const[fx,fy,cx,cy,k1,k2,k3,k4]=calib.K,r=Math.hypot(x,y);
+  if(r>(calib.fisheye?5:1.4))return null;
+  if(calib.fisheye){const t=Math.atan(r),t2=t*t,td=t*(1+k1*t2+k2*t2**2+k3*t2**3+k4*t2**4),s=r>1e-9?td/r:1;x*=s;y*=s}
+  else{const r2=r*r,k=1+k1*r2+k2*r2*r2,xy=x*y,xd=x*k+2*k3*xy+k4*(r2+2*x*x),yd=y*k+k3*(r2+2*y*y)+2*k4*xy;x=xd;y=yd}
+  return[fx*x+cx,fy*y+cy];
+}
+function lines(g,R,p,color,width,dash){
+  const s=Math.min(g.canvas.width/calib.w,g.canvas.height/calib.h),ox=(g.canvas.width-calib.w*s)/2,oy=(g.canvas.height-calib.h*s)/2;
+  g.strokeStyle=color;g.lineWidth=width;g.setLineDash(dash);
+  for(const line of anchor.lines){g.beginPath();let pen=false;
+    for(const X of line){const u=project(X,R,p);if(!u){pen=false;continue}
+      pen?g.lineTo(ox+u[0]*s,oy+u[1]*s):g.moveTo(ox+u[0]*s,oy+u[1]*s);pen=true}
+    g.stroke()}
+  g.setLineDash([]);
+}
+function text(g,t,y){g.fillStyle='#888';g.font='22px system-ui';g.textAlign='center';g.fillText(t,320,y||320);g.textAlign='left'}
+function drawViews(){
+  const cam=ctx('cam'),gl=ctx('glasses'),stale=performance.now()-lastChange>250;
+  for(const g of[cam,gl])g.clearRect(0,0,640,640);
+  if(img.width&&!stale){const s=Math.min(640/img.width,640/img.height);cam.drawImage(img,(640-img.width*s)/2,(640-img.height*s)/2,img.width*s,img.height*s)}
+  if(stale){text(cam,'sin señal');text(gl,'sin señal');return}
+  if(!calib){text(cam,'sin calibración: no se calcula pose',620);text(gl,'negro (sin calibración)');return}
+  const at=imgInfo&&imgInfo.pose;
+  if(anchor&&at&&at.valid){
+    lines(cam,rot(at.q),at.p,'#4f8',3,[]);
+    if(imgInfo.ghost)lines(cam,imgInfo.ghost.R,imgInfo.ghost.p,'#f4a',2,[6,6]);
+  }
+  if(anchor&&pose&&pose.valid)lines(gl,rot(pose.q),pose.p,'#4f8',4,[]);
+  else text(gl,'negro: sin seguimiento');
+}
+function drawMap(path,ref){
+  const g=ctx('map');g.clearRect(0,0,640,640);
+  const all=path.concat(ref);if(!all.length){text(g,'esperando pose');return}
+  const xs=all.map(p=>p[0]),ys=all.map(p=>p[1]),cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
+  const span=Math.max(2,Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys))*1.2,s=640/span;
+  const P=p=>[320+(p[0]-cx)*s,320-(p[1]-cy)*s];
+  g.strokeStyle='#222';g.lineWidth=1;
+  for(let v=Math.floor(-span);v<=span;v++){const[x,y]=P([Math.round(cx)+v,Math.round(cy)+v]);g.beginPath();g.moveTo(x,0);g.lineTo(x,640);g.moveTo(0,y);g.lineTo(640,y);g.stroke()}
+  for(const[pts,color]of[[ref,'#f4a'],[path,'#4f8']]){g.strokeStyle=color;g.lineWidth=2;g.beginPath();pts.forEach((p,i)=>g[i?'lineTo':'moveTo'](...P(p)));g.stroke()}
+  if(path.length&&pose){const[x,y]=P(pose.p),f=forward();g.strokeStyle='#fff';g.lineWidth=3;g.beginPath();g.arc(x,y,6,0,7);g.moveTo(x,y);const n=Math.hypot(f[0],f[1])||1;g.lineTo(x+f[0]/n*30,y-f[1]/n*30);g.stroke()}
+  g.fillStyle='#888';g.font='18px system-ui';g.fillText('cuadrícula 1 m',10,628);
+}
+// ejes de la cámara en el mundo: columnas de R_mundo_imu · R_imu_cam
+function camAxis(i){const R=rot(pose.q),c=[calib.R[3*i],calib.R[3*i+1],calib.R[3*i+2]];return R.map(r=>r[0]*c[0]+r[1]*c[1]+r[2]*c[2])}
+function forward(){return calib?camAxis(2):rot(pose.q).map(r=>r[0])}
+function drawAtt(){
+  const g=ctx('att');g.clearRect(0,0,640,640);
+  if(!pose||(calib&&pose.s==='INIT')){text(g,'esperando pose');return}
+  if(!calib){text(g,'sin calibración: sin orientación propia');return}
+  const f=camAxis(2),r=camAxis(0),d=camAxis(1),deg=v=>v*180/Math.PI;
+  const yaw=deg(Math.atan2(f[1],f[0])),pitch=deg(Math.asin(Math.max(-1,Math.min(1,f[2])))),roll=deg(Math.atan2(-r[2],-d[2]));
+  g.save();g.translate(320,260);g.beginPath();g.arc(0,0,200,0,7);g.clip();g.rotate(-roll*Math.PI/180);g.translate(0,pitch*4);
+  g.fillStyle='#234a6b';g.fillRect(-600,-900,1200,900);g.fillStyle='#4a3a26';g.fillRect(-600,0,1200,900);
+  g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.moveTo(-600,0);g.lineTo(600,0);g.stroke();g.restore();
+  g.strokeStyle='#ff0';g.lineWidth=4;g.beginPath();g.moveTo(230,260);g.lineTo(290,260);g.moveTo(350,260);g.lineTo(410,260);g.stroke();
+  text(g,`rumbo ${yaw.toFixed(1)}°   cabeceo ${pitch.toFixed(1)}°   alabeo ${roll.toFixed(1)}°`,520);
+}
+const es=new EventSource('/events');
+es.onmessage=e=>{
+  const d=JSON.parse(e.data);
+  calib=d.calib;anchor=d.anchor||null;pose=d.pose;
+  if(pose&&pose.t!==lastPoseT){lastPoseT=pose.t;lastChange=performance.now()}
+  if(!pose||!pose.valid)lineErr=null;
+  if(d.image){const i=new Image();i.onload=()=>{img=i;imgInfo=d.image;if(d.image.line_error_deg!=null)lineErr=d.image.line_error_deg};i.src='data:image/jpeg;base64,'+d.image.jpeg}
+  const stale=performance.now()-lastChange>250;
+  const state=d.error?'ERROR':d.end?'FIN':!pose?'ARRANCANDO':stale?'SIN SEÑAL':pose.s;
+  $('state').textContent=state;
+  $('state').style.background={TRACKING:'#186a36',INIT:'#7a6000',COASTING:'#9a4b00','SIN SEÑAL':'#8b1c1c',ERROR:'#8b1c1c',NO_CALIB:'#444'}[state]||'#555';
+  if(d.reference)$('refname').textContent=d.reference;
+  const s=d.stats||{},n=(v,u,k=1)=>v==null?'—':v.toFixed(k)+u;
+  $('numbers').innerHTML=d.error?'<pre></pre>':[
+    ['Latencia IMU→pose',pose&&n(pose.lat,' ms',2)],['Antigüedad de la corrección visual',pose&&pose.age>=0?n(pose.age,' ms',0):'—'],
+    ['CPU del motor',n(s.cpu,' % de un núcleo')],['Visión',n(s.vis_hz,' Hz')],['Actualización visual',n(s.upd_ms,' ms')],
+    ['Apoyo visual',s.sup??'—'],['Reinicios',pose?pose.e:0],['Error de línea',n(lineErr,'°',2)]].map(([k,v])=>`<span><b>${k}:</b> ${v??'—'}</span>`).join('');
+  if(d.error)$('numbers').firstChild.textContent=d.error;
+  drawViews();drawMap(d.path,d.refpath);drawAtt();
+};
+es.onerror=()=>{$('state').textContent='SIN SERVIDOR';for(const id of['cam','glasses'])ctx(id).clearRect(0,0,640,640)};
+</script></body></html>
