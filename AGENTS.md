@@ -7,7 +7,10 @@
 5. `main` solo lo mueve el responsable del release. Toda release lleva tag anotado y nota en `docs/releases/`.
 6. Invariante de seguridad: sin seguimiento o sin suelo confirmado, las gafas muestran negro; nunca líneas simuladas. `spatial_dev` es solo para suelo plano y conocido.
 7. Sin permiso de escritura en el remoto (`origin`), trabaja en local y deja el push pendiente: no uses otro medio para publicar.
-8. En macOS el espacio del proyecto es `/Volumes/HumanDev/ANDA`. En el Fedora personal el espacio es `~/Documentos/ANDA ROS AR`, con worktrees gestionados por Codex aparte. Usa `Cache/vio` para datos y resultados locales. Grabaciones, caches y modelos se mantienen fuera de Git. Lee el backup del 11 de diciembre sin modificarlo.
+8. El espacio del proyecto es `~/Documentos/ANDA ROS AR` en el Fedora personal y `/Volumes/HumanDev/ANDA` en macOS. **Todos los worktrees, de cualquier agente, se crean en `<espacio>/worktrees/<agente>-<tarea>`**, nunca en `~/.codex/worktrees`, `.claude/worktrees` ni carpetas temporales:
+   `git worktree add "$HOME/Documentos/ANDA ROS AR/worktrees/<agente>-<tarea>" -b agent/<agente>/<tarea> <área>`
+   Se trasladan con `git worktree move`, no con `mv`. Datos, datasets, modelos y resultados van una sola vez en `<espacio>/Cache` (VIO en `Cache/vio`), fuera de Git y compartidos entre worktrees. Lee el backup del 11 de diciembre sin modificarlo.
+9. Los commits llevan como autor la identidad git configurada en el repositorio (la del responsable); el agente va en el trailer `Co-Authored-By`. Si no hay identidad, pídela: no copies la de commits anteriores.
 
 
 ## Laboratorio VIO
