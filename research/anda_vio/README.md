@@ -42,11 +42,11 @@ $PY live.py bench "$V/datasets/dataset-room1_512_16" "$V/runs/mi-corrida" --core
 | | TUM-VI room1 | EuRoC MH_01 |
 |---|---:|---:|
 | Pose / visión (Hz) | 199 / 10,5 | 200 / 10,1 |
-| Latencia IMU→pose p50 / p99 / máx (ms) | 0,02 / 2,9 / 4,2 | 0,03 / 3,0 / 5,8 (con fallos) |
-| CPU del motor (% de un núcleo, media) | 11–12 | 9 |
+| Latencia IMU→pose p50 / p99 / máx (ms) | 0,02 / 2,9 / 4,2 | 0,03 / 2,9 / 3,9 |
+| CPU del motor (% de un núcleo, media) | 11–12 | 9,6 |
 | Memoria máxima (MiB) | 122 | 128 |
-| ATE (m) | 0,044–0,053 | 0,119 |
-| Error de línea p50 / p95 (grados) | 1,0–1,9 / 2,9–3,5 | 2,2 / 4,4 |
+| ATE (m) | 0,044–0,053 | 0,095–0,119 |
+| Error de línea p50 / p95 (grados) | 1,0–1,9 / 2,9–3,5 | 1,7–2,2 / 3,9–4,4 |
 
 Los rangos son dos corridas completas: la inicialización no es determinista.
 
@@ -54,10 +54,10 @@ Con los cinco fallos (oscuridad de 1 y 5 s, sin cámaras 2 s, desconexión de 3 
 
 | Espera antes de reiniciar | Reinicios TUM / EuRoC | Vuelta tras 5 s a oscuras, TUM / EuRoC (s desde que hay imagen) | Error de línea p95, TUM / EuRoC (grados) |
 |---|---:|---:|---:|
-| 3 s | 3 / 3 | 4,2 / 2,0 | 3,0 / 4,7 |
+| 3 s | 3 / 3 | 4,2 / 3,1 | 3,0 / 4,7 |
 | **8 s** (por defecto) | 2 / 2 | 0,6 / 1,2 | 2,3 / 3,0 |
 
-Tras oscuridad de 1 s o 2 s sin cámaras vuelve solo en 0,1–1,8 s. Tras desconectar o perder IMU hay que inicializar de nuevo: 2,6–3 s en EuRoC y 3–11 s en TUM, donde necesita movimiento.
+Tras oscuridad de 1 s o 2 s sin cámaras vuelve solo en 0,1–1,2 s. Tras desconectar o perder IMU hay que inicializar de nuevo: unos 3,5 s en EuRoC y 4–11 s en TUM, donde necesita movimiento.
 
 **Podman y latencia:** el contenedor se lanza con `--log-driver none`. Con el registro por defecto (journald) la salida se frenaba a ratos: p99 de 120–240 ms y picos de 1,6 s.
 
@@ -71,7 +71,7 @@ El motor es C++ con entrada por stdin y sin ROS. Falta compilarlo en aarch64 y m
 
 CPU del estimador = visión + IMU/predicción, sin decodificar PNG; % de un núcleo en tiempo real, media de 3 corridas. Precisión de `original`/`eco`/`min` en el tramo válido común (EuRoC: desde ~45 s).
 
-| | Perfil | CPU % | Visión (Hz) | 1.ª pose válida (s) | ATE (m) | Orientación (°) | Inclinación (°) | Deriva 1 s p95 (m) | Salto máx. (mm) |
+| | Perfil | CPU % | Visión (Hz) | 1.ª pose válida (s) | ATE (m) | 0,044–0,053 | 0,095–0,119 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | TUM-VI room1 | original | 22,2 | 19,1 | 7,5 | 0,046 | 1,42 | 0,27 | 0,036 | 8,7 |
 | | eco | 10,8 | 9,5 | 6,7 | 0,044 | 1,55 | 0,37 | 0,047 | 11,5 |
