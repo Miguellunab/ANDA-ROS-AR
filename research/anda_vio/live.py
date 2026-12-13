@@ -32,7 +32,9 @@ SIM_ARGS = {"speed", "cam_delay_ms", "preview_hz", "duration", "fault"}  # el re
 # v1 = motor de referencia (imagen :exp). v2 = mapa local de keyframes con relocalización (imagen :v2). v3 = imagen :v3.
 PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vio:v2", ["reloc=1", "reloc_rinf=100"]),
                  # v3 = dos capas: odometría inmediata + mapa con consenso, enmascaramiento perceptivo y mapa persistente.
-                 "v3": ("localhost/anda-vio:v3", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
+                 "v3": ("localhost/anda-vio:v3", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"]),
+                 # lite = el mismo motor y la misma capa de mapa v3 sobre el estimador ligero de lite_vio.h (sin OpenVINS en la odometría).
+                 "lite": ("localhost/anda-vio:lite", ["backend=1", "reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
 
 
 def quat_matrix(q):
@@ -437,7 +439,7 @@ def main():
     cli.add_argument("output", nargs="?")
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--core", type=int, help="fija el motor a un núcleo")
-    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="v3", help="v3: dos capas con mapa persistente (por defecto); v2 y v1: referencias")
+    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="v3", help="v3: dos capas con mapa persistente (por defecto); lite: misma capa de mapa sobre el estimador ligero; v2 y v1: referencias")
     cli.add_argument("--height", type=float, default=1.4, help="altura supuesta de la cámara sobre el suelo (m)")
     args, extra = cli.parse_known_args()
     if args.output and "=" in args.output:

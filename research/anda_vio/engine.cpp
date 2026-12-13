@@ -37,6 +37,7 @@
 #include "core/VioManager.h"
 #include "state/State.h"
 #include "state/StateHelper.h"
+#include "lite_vio.h"
 #include "relocal.h"
 #include "stream.h"
 #include "utils/print.h"
@@ -81,6 +82,8 @@ static std::map<std::string, double> arg = {
     {"warm_init", 0}, {"tilt_sigma_deg", 0}, {"pos_sigma_m", 0}, {"hold_still", 0}, {"smooth_rot_ms", 0},
     {"jump_deg", 0}, {"jump_m", 0.25}, {"still_vel", 0}, {"vision_hz_fast", 0}, {"fast_dps", 60},
     {"still_gyro_dps", 1.2}, {"still_acc", 0.12}, {"warm_vel_sigma", 0.5},
+    {"backend", 0}, {"lite_feats", 120}, {"lite_anchors", 3}, {"lite_refine", 0}, {"lite_predict", 1}, {"lite_hist", 1}, {"lite_px", 1},
+    {"lite_noise", 1}, {"lite_kf", 0.6}, {"lite_win", 15}, {"lite_levels", 3}, {"lite_gate", 9.21}, {"lite_fast", 20},
     {"reloc_v3", 0}, {"robust", 0}, {"keep_map", 0}, {"batch_s", 1.0}, {"lock_hz", 1.0}, {"bind_timeout", 12},
     {"mask", 0}, {"mask_dps", 0.15}, {"mask_rot_gain", 0.08}, {"mask_mps", 0.005}, {"mask_lin_gain", 0.05}, {"mask_rot_m", 0.02},
     {"relock_deg", 3}, {"relock_m", 0.3},
@@ -179,8 +182,35 @@ static bool warm_start(ov_msckf::VioManager &vio, const std::deque<Imu> &recent,
   return true;
 }
 
+// Backend ligero (lite_vio.h): misma calibración que OpenVINS, sin estimarla en línea.
+static std::unique_ptr<lite::Vio> make_lite(const ov_msckf::VioManagerOptions &o) {
+  lite::Camera cam[2];
+  for (int c : {0, 1}) {
+    auto model = o.camera_intrinsics.at(c);
+    cam[c].undistort = [model](const Eigen::Vector2d &uv) { return model->undistort_d(uv); };
+    cam[c].distort = [model](const Eigen::Vector2d &n) { return model->distort_d(n); };
+    const cv::Matx33d K = model->get_K();
+    cam[c].f = 0.5 * (K(0, 0) + K(1, 1));
+    cam[c].R_ItoC = ov_core::quat_2_Rot(o.camera_extrinsics.at(c).head<4>());
+    cam[c].p_IinC = o.camera_extrinsics.at(c).tail<3>();
+    if (o.use_mask && o.masks.count(c))
+      cam[c].mask = o.masks.at(c);
+  }
+  lite::Params p;
+  p.max_feats = arg["lite_feats"], p.max_anchors = arg["lite_anchors"], p.refine = arg["lite_refine"] > 0, p.predict = arg["lite_predict"] > 0;
+  p.hist = arg["lite_hist"] > 0, p.px_sigma = arg["lite_px"], p.noise_mult = arg["lite_noise"], p.kf_ratio = arg["lite_kf"];
+  p.win = arg["lite_win"], p.levels = arg["lite_levels"], p.gate = arg["lite_gate"], p.fast_th = arg["lite_fast"];
+  p.sigma_w = o.imu_noises.sigma_w, p.sigma_a = o.imu_noises.sigma_a, p.sigma_wb = o.imu_noises.sigma_wb, p.sigma_ab = o.imu_noises.sigma_ab;
+  p.gravity = o.gravity_mag, p.dt_cam = o.calib_camimu_dt;
+  cv::setNumThreads(1);
+  return std::make_unique<lite::Vio>(p, cam[0], cam[1]);
+}
+
 static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_support) {
-  auto vio = std::make_unique<ov_msckf::VioManager>(const_cast<ov_msckf::VioManagerOptions &>(options));
+  const bool use_lite = arg["backend"] > 0;
+  auto make_ov = [&] { return std::make_unique<ov_msckf::VioManager>(const_cast<ov_msckf::VioManagerOptions &>(options)); };
+  std::unique_ptr<ov_msckf::VioManager> vio = use_lite ? nullptr : make_ov();
+  std::unique_ptr<lite::Vio> lite = use_lite ? make_lite(options) : nullptr;
   int epoch = 0, good = 0, bad = 0;
   long serial = 0;
   bool healthy = false, started = false;
@@ -200,7 +230,10 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
         return;
       if (reset_requested) {
         reset_requested = false;
-        vio = std::make_unique<ov_msckf::VioManager>(const_cast<ov_msckf::VioManagerOptions &>(options));
+        if (use_lite)
+          lite = make_lite(options);
+        else
+          vio = make_ov();
         healthy = started = false, good = bad = 0;
         reloc.on_reset();
         published = Snapshot();
@@ -225,33 +258,41 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
     }
     const int64_t mark = clock_ns();
     for (const auto &s : samples) {
-      ov_core::ImuData data;
-      data.timestamp = s.t, data.wm = s.w, data.am = s.a;
-      vio->feed_measurement_imu(data);
+      if (use_lite) {
+        lite->feed_imu(s.t, s.w, s.a);
+      } else {
+        ov_core::ImuData data;
+        data.timestamp = s.t, data.wm = s.w, data.am = s.a;
+        vio->feed_measurement_imu(data);
+      }
       recent.push_back(s);
     }
     while (!recent.empty() && recent.front().t < frame.t - 0.5)
       recent.pop_front();
-    if (!started && arg["warm_init"] > 0)
+    if (!use_lite && !started && arg["warm_init"] > 0)
       started = warm_start(*vio, recent, frame.t);
-    ov_core::CameraData data;
-    data.timestamp = frame.t;
-    for (int id : {0, 1}) {
-      data.sensor_ids.push_back(id);
-      data.images.push_back(id == 0 ? frame.left : frame.right);
-      data.masks.push_back(options.use_mask ? options.masks.at(id) : cv::Mat::zeros(frame.left.size(), CV_8UC1));
+    if (use_lite) {
+      lite->feed_stereo(frame.t, frame.left, frame.right);
+    } else {
+      ov_core::CameraData data;
+      data.timestamp = frame.t;
+      for (int id : {0, 1}) {
+        data.sensor_ids.push_back(id);
+        data.images.push_back(id == 0 ? frame.left : frame.right);
+        data.masks.push_back(options.use_mask ? options.masks.at(id) : cv::Mat::zeros(frame.left.size(), CV_8UC1));
+      }
+      vio->feed_measurement_camera(data);
     }
-    vio->feed_measurement_camera(data);
     const double spent = (clock_ns() - mark) * 1e-6;
 
     Snapshot snap;
     snap.epoch = epoch;
     snap.world = reloc.world;
     snap.gravity = options.gravity_mag;
-    if (vio->initialized()) {
+    if (use_lite ? lite->initialized() : vio->initialized()) {
       started = true;
-      auto state = vio->get_state();
-      const int support = state->_features_SLAM.size() + vio->get_good_features_MSCKF().size();
+      auto state = use_lite ? nullptr : vio->get_state();
+      const int support = use_lite ? lite->support() : state->_features_SLAM.size() + vio->get_good_features_MSCKF().size();
       if (support < min_support)
         ++bad, good = 0;
       else
@@ -261,18 +302,27 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
       if (good >= 3)
         healthy = true;
       snap.initialized = true, snap.healthy = healthy, snap.support = support;
-      snap.nav.t = state->_timestamp + state->_calib_dt_CAMtoIMU->value()(0);
-      const Eigen::Vector4d q = state->_imu->quat(); // JPL q_GtoI = Hamilton q_ItoG
-      snap.nav.q = Quaterniond(q(3), q(0), q(1), q(2)).normalized();
-      snap.nav.p = state->_imu->pos(), snap.nav.v = state->_imu->vel();
-      snap.bg = state->_imu->bias_g(), snap.ba = state->_imu->bias_a();
-      const auto model = state->_options.imu_model;
-      snap.gyro = state->_calib_imu_GYROtoIMU->Rot() * ov_msckf::State::Dm(model, state->_calib_imu_dw->value());
-      snap.acc = state->_calib_imu_ACCtoIMU->Rot() * ov_msckf::State::Dm(model, state->_calib_imu_da->value());
-      snap.tg = ov_msckf::State::Tg(state->_calib_imu_tg->value());
-      // Incertidumbre en el marco mundo: inclinación (x,y), guiñada (z) y posición.
-      std::vector<std::shared_ptr<ov_type::Type>> vars = {state->_imu->q(), state->_imu->p()};
-      const Eigen::MatrixXd P = ov_msckf::StateHelper::get_marginal_covariance(state, vars);
+      Eigen::MatrixXd P;
+      if (use_lite) {
+        snap.nav.t = lite->time();
+        snap.nav.q = Quaterniond(lite->R()).normalized();
+        snap.nav.p = lite->p(), snap.nav.v = lite->v();
+        snap.bg = lite->bg(), snap.ba = lite->ba();
+        P = lite->cov_pose();
+      } else {
+        snap.nav.t = state->_timestamp + state->_calib_dt_CAMtoIMU->value()(0);
+        const Eigen::Vector4d q = state->_imu->quat(); // JPL q_GtoI = Hamilton q_ItoG
+        snap.nav.q = Quaterniond(q(3), q(0), q(1), q(2)).normalized();
+        snap.nav.p = state->_imu->pos(), snap.nav.v = state->_imu->vel();
+        snap.bg = state->_imu->bias_g(), snap.ba = state->_imu->bias_a();
+        const auto model = state->_options.imu_model;
+        snap.gyro = state->_calib_imu_GYROtoIMU->Rot() * ov_msckf::State::Dm(model, state->_calib_imu_dw->value());
+        snap.acc = state->_calib_imu_ACCtoIMU->Rot() * ov_msckf::State::Dm(model, state->_calib_imu_da->value());
+        snap.tg = ov_msckf::State::Tg(state->_calib_imu_tg->value());
+        // Incertidumbre en el marco mundo: inclinación (x,y), guiñada (z) y posición.
+        std::vector<std::shared_ptr<ov_type::Type>> vars = {state->_imu->q(), state->_imu->p()};
+        P = ov_msckf::StateHelper::get_marginal_covariance(state, vars);
+      }
       const Matrix3d R = snap.nav.q.toRotationMatrix();
       const Matrix3d Pq = R * P.block<3, 3>(0, 0) * R.transpose();
       snap.sig_tilt = std::sqrt(std::max(Pq(0, 0), Pq(1, 1))) * 180 / M_PI;
@@ -284,9 +334,15 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
         for (int c : {0, 1}) {
           view.img[c] = c ? frame.right : frame.left;
           view.mask[c] = options.use_mask ? options.masks.at(c) : cv::Mat();
-          view.cam[c] = state->_cam_intrinsics_cameras.at(c);
-          view.R_ItoC[c] = state->_calib_IMUtoCAM.at(c)->Rot();
-          view.p_IinC[c] = state->_calib_IMUtoCAM.at(c)->pos();
+          if (use_lite) {
+            view.cam[c] = options.camera_intrinsics.at(c);
+            view.R_ItoC[c] = ov_core::quat_2_Rot(options.camera_extrinsics.at(c).head<4>());
+            view.p_IinC[c] = options.camera_extrinsics.at(c).tail<3>();
+          } else {
+            view.cam[c] = state->_cam_intrinsics_cameras.at(c);
+            view.R_ItoC[c] = state->_calib_IMUtoCAM.at(c)->Rot();
+            view.p_IinC[c] = state->_calib_IMUtoCAM.at(c)->pos();
+          }
         }
         reloc.process(frame.t, view, snap.nav.q.toRotationMatrix(), snap.nav.p, ++frame_count % (int)arg["reloc_every"] == 0 && reloc.due(frame.t));
         reloc_ms += (clock_ns() - r0) * 1e-6;

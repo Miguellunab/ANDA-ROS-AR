@@ -1,5 +1,5 @@
 FROM localhost/anda-openvins:fase0
-COPY stream.h relocal.h anda_vio.cpp engine.cpp sim.cpp /opt/anda/
+COPY stream.h lite_vio.h relocal.h anda_vio.cpp engine.cpp sim.cpp /opt/anda/
 RUN echo 'add_executable(anda_vio /opt/anda/anda_vio.cpp)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \
     echo 'add_executable(anda_engine /opt/anda/engine.cpp)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \
     echo 'add_executable(anda_sim /opt/anda/sim.cpp)' >> /opt/openvins/ov_msckf/CMakeLists.txt && \

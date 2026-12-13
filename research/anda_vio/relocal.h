@@ -8,7 +8,10 @@
 // traslación: la inclinación ya es observable con la gravedad) y se aplica con ganancia a la corrección
 // VIO -> mundo corregido. Las líneas viven en el mundo corregido.
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -21,6 +24,39 @@
 #include "cam/CamBase.h"
 
 static inline double clamp1(double x) { return x < -1 ? -1 : x > 1 ? 1 : x; }
+
+// Distancia de Hamming entre dos descriptores ORB (32 bytes): mismo valor que cv::norm(NORM_HAMMING), sin su sobrecoste.
+static inline int hamming32(const uint8_t *a, const uint8_t *b) {
+  uint64_t x[4], y[4];
+  std::memcpy(x, a, 32), std::memcpy(y, b, 32);
+  return __builtin_popcountll(x[0] ^ y[0]) + __builtin_popcountll(x[1] ^ y[1]) + __builtin_popcountll(x[2] ^ y[2]) +
+         __builtin_popcountll(x[3] ^ y[3]);
+}
+
+// Rejilla de puntos clave para buscar vecinos en un radio. Devuelve los candidatos en orden creciente de índice,
+// para que la elección (y los empates) sea idéntica a recorrer la lista entera.
+struct KpGrid {
+  double cell = 24;
+  int cols = 0, rows = 0;
+  std::vector<std::vector<int>> bins;
+  void build(const std::vector<cv::KeyPoint> &kps, cv::Size size, double c) {
+    cell = c, cols = (int)(size.width / c) + 1, rows = (int)(size.height / c) + 1;
+    bins.assign(cols * rows, {});
+    for (size_t j = 0; j < kps.size(); j++) {
+      const int x = std::min(cols - 1, std::max(0, (int)(kps[j].pt.x / c))), y = std::min(rows - 1, std::max(0, (int)(kps[j].pt.y / c)));
+      bins[y * cols + x].push_back((int)j);
+    }
+  }
+  void near(double u, double v, std::vector<int> &out) const {
+    out.clear();
+    const int x = (int)std::floor(u / cell), y = (int)std::floor(v / cell);
+    for (int yy = y - 1; yy <= y + 1; yy++)
+      for (int xx = x - 1; xx <= x + 1; xx++)
+        if (xx >= 0 && yy >= 0 && xx < cols && yy < rows)
+          out.insert(out.end(), bins[yy * cols + xx].begin(), bins[yy * cols + xx].end());
+    std::sort(out.begin(), out.end());
+  }
+};
 
 struct Correction {
   double yaw = 0;                         // rad, alrededor de z del mundo
@@ -393,11 +429,31 @@ private:
     const Eigen::Matrix3d R01 = v.R_ItoC[1] * v.R_ItoC[0].transpose();
     const Eigen::Vector3d t01 = v.p_IinC[1] - R01 * v.p_IinC[0];
     const Eigen::Vector3d o1 = -R01.transpose() * t01; // centro de C1 en C0
-    std::vector<Eigen::Vector3d> nr(kr.size());
+    std::vector<Eigen::Vector3d> nr(kr.size()), nrn(kr.size());
+    // Índice epipolar: todos los planos epipolares contienen la línea base `o1`. Un rayo r (unitario) está a distancia
+    // |nrm·r| = |r⊥|·|sin(φr − φb)| del plano del rayo izquierdo b, con φ el ángulo de r⊥ alrededor de la base (mod π).
+    // Con |r⊥| ≥ s_cut basta mirar |Δφ| ≤ asin(3·tol1/s_cut); los rayos casi paralelos a la base se miran siempre.
+    const Eigen::Vector3d ub = o1.normalized();
+    const Eigen::Vector3d e1 = ub.unitOrthogonal(), e2 = ub.cross(e1);
+    auto phi_of = [&](const Eigen::Vector3d &r) {
+      const double a = std::atan2(r.dot(e2), r.dot(e1));
+      return a < 0 ? a + M_PI : a;
+    };
+    std::vector<std::pair<double, int>> by_phi;
+    std::vector<int> always;
+    const double s_cut = 0.3;
     for (size_t j = 0; j < kr.size(); j++) {
       const cv::Point2f n = v.cam[1]->undistort_cv(kr[j].pt);
       nr[j] = R01.transpose() * Eigen::Vector3d(n.x, n.y, 1);
+      nrn[j] = nr[j].normalized();
+      const Eigen::Vector3d perp = nrn[j] - nrn[j].dot(ub) * ub;
+      if (perp.norm() < s_cut)
+        always.push_back((int)j);
+      else
+        by_phi.emplace_back(phi_of(nrn[j]), (int)j);
     }
+    std::sort(by_phi.begin(), by_phi.end());
+    std::vector<int> cand;
     const double tol0 = P.px_sigma / std::max(1.0, v.cam[0]->get_K()(0, 0)), tol1 = P.px_sigma / std::max(1.0, v.cam[1]->get_K()(0, 0));
     Keyframe k;
     k.t = t;
@@ -413,10 +469,29 @@ private:
       int best = -1, d1 = 256, d2 = 256;
       // Distancia del rayo derecho al plano epipolar (normal b0 x o1), en radianes aproximados.
       const Eigen::Vector3d nrm = b0.cross(o1).normalized();
-      for (size_t j = 0; j < kr.size(); j++) {
-        if (std::abs(nrm.dot(nr[j].normalized())) > 3 * tol1)
+      cand = always;
+      const double win = 3 * tol1 / s_cut;
+      if (win >= 1 || by_phi.size() < 64) {
+        for (const auto &e : by_phi)
+          cand.push_back(e.second);
+      } else {
+        const double w = std::asin(win) + 1e-6, pb = phi_of(b0.normalized());
+        auto take = [&](double lo, double hi) { // [lo, hi] dentro de [0, π)
+          for (auto it = std::lower_bound(by_phi.begin(), by_phi.end(), std::make_pair(lo, -1)); it != by_phi.end() && it->first <= hi; ++it)
+            cand.push_back(it->second);
+        };
+        if (pb - w < 0)
+          take(0, pb + w), take(pb - w + M_PI, M_PI);
+        else if (pb + w >= M_PI)
+          take(pb - w, M_PI), take(0, pb + w - M_PI);
+        else
+          take(pb - w, pb + w);
+      }
+      std::sort(cand.begin(), cand.end());
+      for (int j : cand) {
+        if (std::abs(nrm.dot(nrn[j])) > 3 * tol1)
           continue;
-        const int d = cv::norm(dl.row(i), dr.row(j), cv::NORM_HAMMING);
+        const int d = hamming32(dl.ptr<uint8_t>(i), dr.ptr<uint8_t>(j));
         if (d < d1)
           d2 = d1, d1 = d, best = j;
         else if (d < d2)
@@ -473,7 +548,9 @@ private:
                  const Eigen::Vector3d &p_IinC, const std::shared_ptr<ov_core::CamBase> &cam, cv::Size size) {
     std::vector<cv::Point3f> obj;
     std::vector<cv::Point2f> img;
-    std::vector<int> idx;
+    std::vector<int> idx, cand;
+    KpGrid grid;
+    grid.build(kps, size, P.radius_px);
     for (size_t i = 0; i < k.X.size(); i++) {
       const Eigen::Vector3d pc = R_wc.transpose() * (k.X[i] - c);
       if (pc.z() < 0.2)
@@ -483,11 +560,12 @@ private:
       const Eigen::Vector2d uv = cam->distort_d(pc.head<2>() / pc.z());
       const bool inside = uv.x() > 8 && uv.y() > 8 && uv.x() < size.width - 8 && uv.y() < size.height - 8;
       int best = -1, d1 = 256, d2 = 256;
-      for (size_t j = 0; j < kps.size(); j++) {
+      grid.near(uv.x(), uv.y(), cand);
+      for (int j : cand) {
         const double dx = kps[j].pt.x - uv.x(), dy = kps[j].pt.y - uv.y();
         if (dx * dx + dy * dy > P.radius_px * P.radius_px)
           continue;
-        const int d = cv::norm(k.desc.row(i), desc.row(j), cv::NORM_HAMMING);
+        const int d = hamming32(k.desc.ptr<uint8_t>(i), desc.ptr<uint8_t>(j));
         if (d < d1)
           d2 = d1, d1 = d, best = j;
         else if (d < d2)

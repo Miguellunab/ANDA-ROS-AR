@@ -139,3 +139,42 @@ En room2 sola: v3 a3 0,44 / a30 0,53, v2 0,40 / 0,50, v1 0,46 / 2,16. Con los ci
 Probado y descartado: actualización robusta en vez de re-enganche (`robust=1`, sin mejora clara), odometría más ligera (sin calibración de intrínsecos y 15 puntos SLAM: −0,6 puntos de CPU, peor en room2) y arranque en caliente tras reinicio (`warm_init=3`, peor a3/a10). Barridos en `Cache/vio/runs/v3/{cmp1,lean,ablate}`; `sweep.py` acepta `nombre@perfil:clave=valor` y añade `slip` (velocidad aparente del anclaje con la cabeza casi quieta) y `ret` (error de un anclaje anterior a una pérdida cuando vuelve su mundo).
 
 Pendiente: tras «Desconectar 3 s» en el visor hubo dos reinicios seguidos en vez de uno (en el banco, uno). La relocalización global no se ha probado con cambios de iluminación ni escenas dinámicas reales. Sigue faltando el puente VITURE → `stream.h`, la calibración por unidad y la medida en el UNO Q.
+
+## Lite: estimador ligero con la capa de mapa de v3 (13 dic 2026, experimental)
+
+`--profile lite` (imagen `localhost/anda-vio:lite`, `podman build -t localhost/anda-vio:lite .`) usa el mismo motor, protocolo, salida y capa de mapa que v3, pero cambia OpenVINS por `lite_vio.h` en la odometría (`backend=1`). `backend=0` (por defecto) conserva el camino de OpenVINS, así que v3 se reproduce igual que antes. El perfil por defecto de `live.py` sigue siendo v3.
+
+**Estimador** (`lite_vio.h`, unas 600 líneas, solo Eigen y OpenCV):
+
+- Filtro de Kalman de error con 15 estados de IMU (θ, p, v, bg, ba) y hasta 3 clones de pose de keyframe que hacen de anclas: como máximo 33 estados. OpenVINS eco lleva unos 140 (8 clones, 25 puntos SLAM y calibración en línea).
+- Landmarks fuera del estado: cada uno es un rayo con profundidad inversa en la cámara izquierda de su ancla, triangulado con la derecha al nacer. Su incertidumbre entra como ruido de medida (filtro de Schmidt). No hay triangulación multivista, proyección al espacio nulo ni puntos SLAM en el estado. Las medidas se blanquean y se comprimen por QR antes de la actualización.
+- Frontal: KLT solo en la cámara izquierda (120 puntos, ventana 15, 3 niveles). La posición de partida de cada punto se predice proyectando el landmark con la pose propagada por la IMU, lo que tolera giros rápidos con ventanas pequeñas. FAST en rejilla y estéreo solo al crear un keyframe (menos del 60 % de los puntos siguen vivos). Un ancla que se queda sin puntos se descarta. Al descartar la más antigua, sus puntos pasan al ancla nueva.
+- Arranque: la inclinación sale de la aceleración media de 0,4 s; la velocidad parte de cero con σ = 1 m/s y la compuerta χ² es 4 veces más ancha durante el primer segundo. La primera pose válida llega en 0,7 s; con OpenVINS tardaba de 3 a 7 s.
+- Calibración fija (la de OpenVINS se refinaba en línea). Claves `lite_*` en `engine.cpp`.
+
+**Relocalización más barata con el mismo resultado** (`relocal.h`, afecta también a v3 si se recompila): el emparejamiento estéreo de cada keyframe busca solo en una ventana angular alrededor del plano epipolar (antes recorría ~600×600 pares), la búsqueda en un radio de 24 px usa una rejilla, y la distancia de Hamming se calcula con popcount. Los candidatos se recorren en el mismo orden, así que la elección no cambia. Coste de la relocalización en room1: de 3,16 s a 2,24 s.
+
+**Resultados** (Ryzen 7 5700, simulador ×3, 3 corridas en paralelo con un núcleo cada una, 2 repeticiones; v3 sale de `runs/v3/cmp1`, mismas condiciones). Media de room1/3/5 y MH01 (desarrollo), room2 (independiente, no se usó para ajustar) y room2/MH01 con los cinco fallos:
+
+| | a1 (°) | a3 (°) | a10 (°) | a10 p95 (°) | a30 (°) | ATE (m) | 1.ª pose (s) | válida (%) | CPU (% núcleo) | actualización p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| v3 | 0,429 | 0,534 | 0,737 | 2,63 | 0,992 | 0,056 | 5,0 | 94,9 | 12,9 | 22,3 |
+| **Lite** | **0,383** | **0,498** | **0,719** | **1,92** | **0,834** | **0,046** | **0,69** | **98,0** | **4,1** | **4,6** |
+
+Solo room2: Lite a3 0,45 / a10 0,59 / a30 0,39 / ATE 0,019 m / CPU 3,9 %; v3 0,44 / 0,53 / 0,53 / 0,029 m / 13,0 %. En room2, de CPU de proceso (141 s de datos): Lite 5,7 s (odometría 3,8 y mapa 1,0), v3 18,2 s (odometría 15,5 y mapa 2,0). Memoria máxima: 118 MiB frente a 122 MiB (la mayor parte es la imagen y OpenCV).
+
+Dónde queda peor:
+- **MH01** (dron, nave grande): a3 0,60 y a10 0,98, frente a 0,52 y 0,87 de v3; ATE parecido (0,106 frente a 0,119 m).
+- **Reinicialización caminando rápido**: en room2, tras «desconectar 3 s», la cámara va a 1,15 m/s y gira a 40–60 °/s. El primer reintento se desvía, el motor lo corta por `max_speed` y el segundo funciona, así que hay 3,5 reinicios frente a 2. El mundo vuelve en el 59 % de las pérdidas, frente al 73 % de v3.
+- **Pocos datos**: solo dos repeticiones y cinco secuencias de dos plataformas.
+
+Probado y descartado (barridos en `Cache/vio/runs/lite/{s1,s2,fix1,fix2}`, una repetición):
+- Refinar la profundidad de cada punto con un filtro escalar, al estilo de SVO: reutiliza la misma medida y empeora a10 y el ATE.
+- 5 anclas o 2 anclas en vez de 3.
+- 150 puntos en vez de 120.
+- σ de 1,5 px en vez de 1.
+- Keyframe con el 75 % de puntos vivos en vez del 60 %.
+
+**Licencias**: `lite_vio.h` es código propio. Reutiliza fundamentos publicados, no código: ESKF con perturbación a la derecha (Solà), clonación estocástica (Roumeliotis y Burdick; MSCKF, Mourikis y Roumeliotis), compresión QR y rejilla KLT al estilo de OpenVINS, profundidad inversa anclada (Civera et al.) y KLT con predicción inercial como Basalt. Solo depende de Eigen (MPL-2.0) y OpenCV (Apache-2.0). El motor todavía enlaza OpenVINS (GPL-3.0) para leer el YAML de calibración y los modelos de cámara que usa la relocalización. Un motor Lite sin OpenVINS necesita sustituir esas dos piezas: un lector de calibración Kalibr y los modelos radtan/equidistante, unas 150 líneas.
+
+**Hacia el UNO Q**: con el mismo mapa, el coste total baja a un tercio y el p95 de la actualización a una quinta parte, y la memoria de trabajo del filtro es fija (33×33). Falta compilarlo y medirlo en aarch64 (el trabajo de portabilidad ARM64 va aparte), quitar la dependencia de OpenVINS y validarlo con la calibración VITURE.
