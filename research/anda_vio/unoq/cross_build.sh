@@ -43,10 +43,12 @@ run() { # ejecuta un binario ARM64 en qemu con las bibliotecas de la caché
   qemu-aarch64 -E LD_LIBRARY_PATH=$B:$OCV/lib:/usr/lib/aarch64-linux-gnu "$@"
 }
 
-train() { # /train/stream.bin + /train/config: recorrido grabado (PGO y prueba bajo emulación)
-  run $B/anda_engine /train/config/estimator_config.yaml sync=1 reloc=1 reloc_v3=1 keep_map=1 mask=1 reloc_rinf=30 \
-    </train/stream.bin >/work/qemu-engine.jsonl
-  grep '"k":"end"' /work/qemu-engine.jsonl
+train() { # /train/stream.bin + /train/config: recorrido grabado (PGO y prueba bajo emulación). Lite y OpenVINS.
+  local map="reloc=1 reloc_v3=1 keep_map=1 mask=1 reloc_rinf=30"
+  run $B/anda_engine /train/config/estimator_config.yaml sync=1 backend=1 $map </train/stream.bin >/work/qemu-engine-lite.jsonl
+  grep '"k":"end"' /work/qemu-engine-lite.jsonl | cut -c1-300
+  run $B/anda_engine /train/config/estimator_config.yaml sync=1 $map </train/stream.bin >/work/qemu-engine.jsonl
+  grep '"k":"end"' /work/qemu-engine.jsonl | cut -c1-300
 }
 
 pack() {
@@ -54,8 +56,10 @@ pack() {
   rm -rf $P && mkdir -p $P/bin $P/lib
   cp $B/anda_engine $B/anda_sim $P/bin/
   aarch64-linux-gnu-g++ -std=c++17 -O3 $CPU /anda/unoq/viture_bridge.cpp -o $P/bin/anda_viture -ldl -pthread
+  aarch64-linux-gnu-g++ -std=c++17 -O2 $CPU -I/usr/include/eigen3 -I$OCV/include/opencv4 /anda/unoq/anda_calib.cpp -o $P/bin/anda_calib \
+    -L$OCV/lib -lopencv_calib3d -lopencv_video -lopencv_features2d -lopencv_flann -lopencv_imgproc -lopencv_core
   # cierre de dependencias (incluido el cargador): el paquete no depende de las bibliotecas de la placa
-  local queue=("$P/bin/anda_engine" "$P/bin/anda_sim") f n src
+  local queue=("$P/bin/anda_engine" "$P/bin/anda_sim" "$P/bin/anda_calib") f n src
   while ((${#queue[@]})); do
     f=${queue[0]}; queue=("${queue[@]:1}")
     for n in $(aarch64-linux-gnu-readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
@@ -66,9 +70,9 @@ pack() {
     done
   done
   cp -L /lib/ld-linux-aarch64.so.1 $P/lib/
-  cp /anda/unoq/{unoq_bench.py,mide_cpu.py} $P/
+  cp /anda/unoq/{unoq_bench.py,mide_cpu.py,rig_to_kalibr.py,run_live.sh,carina_check.sh,LEEME.md} $P/
   cp -r /anda/unoq/config_viture $P/
-  for b in anda_engine anda_sim; do
+  for b in anda_engine anda_sim anda_calib; do
     printf '#!/bin/sh\nd=$(dirname "$(readlink -f "$0")")\nexec "$d/lib/ld-linux-aarch64.so.1" --library-path "$d/lib" "$d/bin/%s" "$@"\n' $b >$P/$b
     chmod +x $P/$b
   done

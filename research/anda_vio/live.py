@@ -36,7 +36,9 @@ PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vi
                  # lite = el mismo motor y la misma capa de mapa v3 sobre el estimador ligero de lite_vio.h (sin OpenVINS en la odometría).
                  "lite": ("localhost/anda-vio:lite", ["backend=1", "reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"]),
                  # unoq = v3 (OpenVINS) con las optimizaciones de unoq/; misma imagen que lite.
-                 "unoq": ("localhost/anda-vio:lite", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
+                 "unoq": ("localhost/anda-vio:lite", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"]),
+                 # litedev = lite sobre la imagen de desarrollo :litedev (barridos sin tocar :lite).
+                 "litedev": ("localhost/anda-vio:litedev", ["backend=1", "reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
 
 
 def quat_matrix(q):

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <Eigen/Dense>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -57,6 +58,13 @@ struct Params {
   double depth_min = 0.15, depth_max = 40;
   double init_window = 0.4, init_min_feats = 20;
   double sig_v0 = 1.0, sig_tilt0_deg = 10.0, sig_bg0 = 0.02, sig_ba0 = 0.1;
+  // Arranque en movimiento (alineación visual-inercial). init_vi=false reproduce el arranque anterior.
+  bool init_vi = true;
+  double vi_window = 0.45, vi_max_s = 1.2, vi_min_pts = 15, vi_max_rms = 0.03, vi_max_deg = 3.0;
+  double vi_sig_tilt_deg = 2.5, vi_sig_v = 0.2;
+  double quiet_acc = 0.5, quiet_dps = 15, quiet_mps = 0.12, vi_fallback_s = 2.5;
+  // Detección de pose incorrecta: muchas medidas rechazadas seguidas o sesgos imposibles.
+  double bad_gated = 0.5, max_ba = 1.0, max_bg = 0.1, max_sig_v = 1.0;
 };
 
 inline Matrix3d skew(const Vector3d &v) {
@@ -138,6 +146,24 @@ public:
   const Vector3d &ba() const { return ba_; }
   // Covarianza 6x6 de (θ local, p), mismo orden que OpenVINS {q, p}.
   Eigen::Matrix<double, 6, 6> cov_pose() const { return Cov_.topLeftCorner<6, 6>(); }
+  // Sesgos de un estimador anterior sano: el arranque los usa en vez de suponer cero.
+  void set_prior(const Vector3d &bg, const Vector3d &ba) {
+    if (bg.norm() < 0.5 * P_.max_bg && ba.norm() < 0.5 * P_.max_ba)
+      prior_bg_ = bg, prior_ba_ = ba, has_prior_ = true;
+  }
+  // 0 = sin arrancar, 1 = quieto (aceleración media), 2 = alineación visual-inercial, 3 = quieto por agotar el plazo.
+  int init_mode() const { return init_mode_; }
+  // Pose dudosa: dos cuadros seguidos con la mayoría de medidas rechazadas o con muy poco apoyo.
+  bool suspect() const { return suspect_run_ >= 2 || broken(); }
+  // Estado imposible (sesgos fuera de rango o velocidad sin observar): hay que reiniciar ya.
+  bool broken() const {
+    if (!init_)
+      return false;
+    return ba_.norm() > P_.max_ba || bg_.norm() > P_.max_bg ||
+           (t_ - t_init_ > 2.0 && std::sqrt(Cov_.block<3, 3>(6, 6).trace()) > P_.max_sig_v);
+  }
+  // Coherencia: media del NIS por grado de libertad de las medidas aceptadas (≈1 si el ruido está bien modelado).
+  double nis_mean() const { return nis_n_ ? nis_sum_ / (2.0 * nis_n_) : 0; }
 
 private:
   struct Imu {
@@ -179,6 +205,11 @@ private:
   std::vector<cv::Mat> prev_pyr_;
   long next_anchor_ = 0;
   int support_ = 0;
+  int init_mode_ = 0, suspect_run_ = 0;
+  double first_try_ = -1, textured_since_ = -1, nis_sum_ = 0;
+  long nis_n_ = 0;
+  bool has_prior_ = false;
+  Vector3d prior_bg_ = Vector3d::Zero(), prior_ba_ = Vector3d::Zero();
 
   int anchor_index(long id) const {
     for (size_t i = 0; i < anc_.size(); i++)
@@ -193,29 +224,232 @@ private:
     return {t, a.w + s * (b.w - a.w), a.a + s * (b.a - a.a)};
   }
 
-  // ---------- Inicialización: inclinación por la gravedad media; posición y guiñada fijan el gauge ----------
+  // ---------- Arranque ----------
+  // Dos caminos. Quieto (IMU tranquila y, si ya hay pose visual, casi sin desplazamiento): inclinación por la
+  // aceleración media y velocidad cero. En movimiento: alineación visual-inercial sobre ~0,45 s. La estéreo del primer
+  // cuadro da puntos 3D métricos, PnP da la pose de cada cuadro siguiente y, con la rotación del giróscopo y la doble
+  // integral del acelerómetro, mínimos cuadrados dan la velocidad inicial y la gravedad en el cuerpo del primer cuadro:
+  //   p_k = v0·t_k − ½·g·t_k² + α_k
+  // (alineación al estilo de VINS-Mono; la estéreo fija la escala, así que es lineal y sin incógnita de escala).
+  // Posición y guiñada fijan el gauge.
+  struct BootPose {
+    double t;
+    Matrix3d R; // cuerpo k -> cuerpo 0, según la visión
+    Vector3d p; // cuerpo k en el cuerpo 0
+  };
+  struct Boot {
+    double t0 = -1;
+    std::vector<Vector3d> X;     // puntos en la cámara izquierda del primer cuadro
+    std::vector<cv::Point2f> px; // su posición en el último cuadro
+    std::vector<cv::Mat> pyr;
+    std::vector<BootPose> poses;
+  } boot_;
+
+  bool imu_at(double t, Imu &out) const {
+    for (size_t i = 0; i + 1 < imu_.size(); i++)
+      if (imu_[i].t <= t && t <= imu_[i + 1].t) {
+        out = lerp(imu_[i], imu_[i + 1], t);
+        return true;
+      }
+    return false;
+  }
+
+  // Rotación, α (doble integral) y β (integral) de la aceleración específica desde t0, en el cuerpo de t0.
+  bool preintegrate(double t0, const std::vector<double> &ts, std::vector<Matrix3d> &R, std::vector<Vector3d> &al, std::vector<Vector3d> &be) const {
+    std::vector<double> grid{t0};
+    for (const auto &s : imu_)
+      if (s.t > t0 && s.t < ts.back())
+        grid.push_back(s.t);
+    grid.insert(grid.end(), ts.begin(), ts.end());
+    std::sort(grid.begin(), grid.end());
+    Imu a;
+    if (!imu_at(t0, a))
+      return false;
+    Matrix3d Rk = Matrix3d::Identity();
+    Vector3d alpha = Vector3d::Zero(), beta = Vector3d::Zero();
+    size_t k = 0;
+    R.clear(), al.clear(), be.clear();
+    for (double t : grid) {
+      Imu b;
+      if (!imu_at(t, b))
+        return false;
+      const double dt = t - a.t;
+      if (dt > 0) {
+        const Vector3d w = 0.5 * (a.w + b.w) - bg_, acc = 0.5 * (a.a + b.a) - ba_;
+        const Vector3d f = Rk * so3_exp(0.5 * w * dt) * acc;
+        alpha += beta * dt + 0.5 * f * dt * dt;
+        beta += f * dt;
+        Rk = Rk * so3_exp(w * dt);
+      }
+      a = b;
+      while (k < ts.size() && ts[k] <= t)
+        R.push_back(Rk), al.push_back(alpha), be.push_back(beta), ++k;
+    }
+    return k == ts.size();
+  }
+
+  void boot_start(double t, const cv::Mat &img, const std::vector<cv::Mat> &pyr, const cv::Mat &right) {
+    boot_ = Boot();
+    std::vector<cv::Point2f> cand = detect(img, {}, P_.max_feats);
+    std::vector<Vector3d> X;
+    std::vector<cv::Point2f> px;
+    stereo(pyr, right, cand, 2.0, px, X);
+    if ((int)X.size() < 2 * P_.vi_min_pts)
+      return;
+    boot_.t0 = t, boot_.X = X, boot_.px = px, boot_.pyr = pyr;
+    boot_.poses.push_back({t, Matrix3d::Identity(), Vector3d::Zero()});
+  }
+
+  // KLT desde el cuadro anterior y PnP contra los puntos del primero. false = hay que empezar de nuevo.
+  bool boot_track(double t, const std::vector<cv::Mat> &pyr) {
+    std::vector<cv::Point2f> next = boot_.px;
+    std::vector<uchar> st;
+    std::vector<float> err;
+    cv::calcOpticalFlowPyrLK(boot_.pyr, pyr, boot_.px, next, st, err, cv::Size(P_.win, P_.win), P_.levels,
+                             cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 20, 0.03), cv::OPTFLOW_USE_INITIAL_FLOW);
+    std::vector<cv::Point3f> obj;
+    std::vector<cv::Point2f> nrm;
+    std::vector<int> id;
+    for (size_t i = 0; i < next.size(); i++) {
+      if (!st[i] || !usable(next[i], pyr[0].size(), 2))
+        continue;
+      const Vector2d n = cam_[0].undistort(Vector2d(next[i].x, next[i].y));
+      obj.emplace_back((float)boot_.X[i].x(), (float)boot_.X[i].y(), (float)boot_.X[i].z());
+      nrm.emplace_back((float)n.x(), (float)n.y());
+      id.push_back((int)i);
+    }
+    if ((int)obj.size() < P_.vi_min_pts)
+      return false;
+    cv::Mat rvec, tvec;
+    std::vector<int> inl;
+    if (!cv::solvePnPRansac(obj, nrm, cv::Mat::eye(3, 3, CV_64F), cv::Mat(), rvec, tvec, false, 60, 2.0 * P_.px_sigma / cam_[0].f, 0.99, inl) ||
+        (int)inl.size() < P_.vi_min_pts)
+      return false;
+    cv::Mat Rcv;
+    cv::Rodrigues(rvec, Rcv);
+    Matrix3d Rp;
+    for (int r = 0; r < 3; r++)
+      for (int c = 0; c < 3; c++)
+        Rp(r, c) = Rcv.at<double>(r, c);
+    const Vector3d tp(tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2));
+    // X_Ck = Rp X_C0 + tp, X_C = Rc X_I + pc  ->  cuerpo k respecto al cuerpo 0.
+    const Matrix3d &Rc = cam_[0].R_ItoC;
+    const Vector3d &pc = cam_[0].p_IinC;
+    const Matrix3d Rk0 = Rc.transpose() * Rp * Rc;
+    const Vector3d tk0 = Rc.transpose() * (Rp * pc + tp - pc);
+    boot_.poses.push_back({t, Rk0.transpose(), -Rk0.transpose() * tk0});
+    std::vector<Vector3d> X;
+    std::vector<cv::Point2f> px;
+    for (int i : inl)
+      X.push_back(boot_.X[id[i]]), px.push_back(next[id[i]]);
+    boot_.X.swap(X), boot_.px.swap(px), boot_.pyr = pyr;
+    return true;
+  }
+
+  // Alineación: velocidad y gravedad en el cuerpo 0. Devuelve false si los datos no son coherentes.
+  bool boot_align(Matrix3d &R_wb, Vector3d &v_w) const {
+    const auto &ps = boot_.poses;
+    if (ps.size() < 4 || ps.back().t - boot_.t0 < P_.vi_window)
+      return false;
+    std::vector<double> ts;
+    for (const auto &q : ps)
+      ts.push_back(q.t);
+    std::vector<Matrix3d> R;
+    std::vector<Vector3d> al, be;
+    if (!preintegrate(boot_.t0, ts, R, al, be))
+      return false;
+    const int n = (int)ps.size() - 1;
+    MatrixXd A = MatrixXd::Zero(3 * n, 6);
+    VectorXd b(3 * n);
+    for (int k = 1; k <= n; k++) {
+      // la visión y el giróscopo deben contar el mismo giro
+      if (Eigen::AngleAxisd(ps[k].R.transpose() * R[k]).angle() * 180 / M_PI > P_.vi_max_deg)
+        return false;
+      const double t = ps[k].t - boot_.t0;
+      A.block<3, 3>(3 * (k - 1), 0) = t * Matrix3d::Identity();
+      A.block<3, 3>(3 * (k - 1), 3) = -0.5 * t * t * Matrix3d::Identity();
+      b.segment<3>(3 * (k - 1)) = ps[k].p - al[k];
+    }
+    const VectorXd x = A.colPivHouseholderQr().solve(b);
+    const Vector3d g_free = x.tail<3>();
+    if (std::abs(g_free.norm() - P_.gravity) > 1.0)
+      return false;
+    const Vector3d g = P_.gravity * g_free.normalized();
+    double num_t2 = 0;
+    Vector3d num = Vector3d::Zero();
+    for (int k = 1; k <= n; k++) {
+      const double t = ps[k].t - boot_.t0;
+      num += t * (b.segment<3>(3 * (k - 1)) + 0.5 * t * t * g), num_t2 += t * t;
+    }
+    const Vector3d v0 = num / num_t2;
+    double rss = 0;
+    for (int k = 1; k <= n; k++) {
+      const double t = ps[k].t - boot_.t0;
+      rss += (ps[k].p - (v0 * t - 0.5 * g * t * t + al[k])).squaredNorm();
+    }
+    if (std::sqrt(rss / n) > P_.vi_max_rms)
+      return false;
+    const Matrix3d R_w0 = Eigen::Quaterniond::FromTwoVectors(g, Vector3d::UnitZ()).toRotationMatrix();
+    R_wb = R_w0 * R[n];
+    v_w = R_w0 * (v0 - g * (ps[n].t - boot_.t0) + be[n]);
+    return true;
+  }
+
   bool try_init(double t, const cv::Mat &img, const cv::Mat &right) {
-    while (!imu_.empty() && imu_.front().t < t - 1.0)
+    while (!imu_.empty() && imu_.front().t < t - 1.5)
       imu_.pop_front();
+    if (first_try_ < 0)
+      first_try_ = t;
     Vector3d am = Vector3d::Zero(), wm = Vector3d::Zero();
-    double w2 = 0;
+    double w2 = 0, a2 = 0;
     int n = 0;
     double t0 = 1e18;
     for (const auto &s : imu_)
       if (s.t <= t && s.t >= t - P_.init_window)
-        am += s.a, wm += s.w, w2 += s.w.squaredNorm(), ++n, t0 = std::min(t0, s.t);
+        am += s.a, wm += s.w, w2 += s.w.squaredNorm(), a2 += s.a.squaredNorm(), ++n, t0 = std::min(t0, s.t);
     if (n < 20 || t - t0 < 0.8 * P_.init_window)
       return false;
     am /= n, wm /= n;
-    const double wvar = w2 / n - wm.squaredNorm();
-    R_ = Eigen::Quaterniond::FromTwoVectors(am, Vector3d::UnitZ()).toRotationMatrix();
-    p_.setZero(), v_.setZero(), ba_.setZero();
-    bg_ = wvar < 1e-5 ? wm : Vector3d::Zero(); // quieto: sesgo del giróscopo directo
+    const double wvar = w2 / n - wm.squaredNorm(), astd = std::sqrt(std::max(0.0, a2 / n - am.squaredNorm()));
+    bg_ = has_prior_ ? prior_bg_ : wvar < 1e-5 ? wm : Vector3d::Zero(); // quieto: sesgo del giróscopo directo
+    ba_ = has_prior_ ? prior_ba_ : Vector3d::Zero();
+    std::vector<cv::Mat> pyr;
+    cv::buildOpticalFlowPyramid(img, pyr, cv::Size(P_.win, P_.win), P_.levels);
+
+    int mode = 0;
+    Matrix3d R0;
+    Vector3d v0 = Vector3d::Zero();
+    if (P_.init_vi) {
+      if (boot_.t0 < 0 || t - boot_.t0 > P_.vi_max_s || !boot_track(t, pyr))
+        boot_start(t, img, pyr, right);
+      else if (boot_align(R0, v0))
+        mode = 2;
+      const bool imu_quiet = astd < P_.quiet_acc && (wm - bg_).norm() < P_.quiet_dps * M_PI / 180;
+      double speed = 0;
+      if (boot_.poses.size() >= 2)
+        speed = boot_.poses.back().p.norm() / std::max(1e-3, boot_.poses.back().t - boot_.t0);
+      if (mode == 0 && imu_quiet && boot_.poses.size() >= 2 && speed < P_.quiet_mps)
+        mode = 1;
+      if (boot_.t0 >= 0 && textured_since_ < 0)
+        textured_since_ = t;
+      if (mode == 0 && textured_since_ >= 0 && t - textured_since_ > P_.vi_fallback_s)
+        mode = 3; // sin alineación posible (poca textura): el arranque anterior
+      if (mode == 0)
+        return false;
+    } else {
+      mode = 1;
+    }
+    if (mode != 2) {
+      R0 = Eigen::Quaterniond::FromTwoVectors(am, Vector3d::UnitZ()).toRotationMatrix();
+      v0.setZero();
+    }
+    R_ = R0, p_.setZero(), v_ = v0;
     Cov_ = MatrixXd::Zero(15, 15);
-    const double st = P_.sig_tilt0_deg * M_PI / 180;
+    const double st = (mode == 2 ? P_.vi_sig_tilt_deg : P_.sig_tilt0_deg) * M_PI / 180;
+    const double sv = mode == 2 ? P_.vi_sig_v : P_.sig_v0;
     Cov_.block<3, 3>(0, 0) = Vector3d(st * st, st * st, 1e-6).asDiagonal();
     Cov_.block<3, 3>(3, 3) = 1e-6 * Matrix3d::Identity();
-    Cov_.block<3, 3>(6, 6) = P_.sig_v0 * P_.sig_v0 * Matrix3d::Identity();
+    Cov_.block<3, 3>(6, 6) = sv * sv * Matrix3d::Identity();
     Cov_.block<3, 3>(9, 9) = P_.sig_bg0 * P_.sig_bg0 * Matrix3d::Identity();
     Cov_.block<3, 3>(12, 12) = P_.sig_ba0 * P_.sig_ba0 * Matrix3d::Identity();
     // El estado vive en el instante de la imagen.
@@ -231,8 +465,6 @@ private:
     last_ = after.t > before.t ? lerp(before, after, t) : Imu{t, before.w, before.a};
     t_ = t;
     anc_.clear(), lms_.clear();
-    std::vector<cv::Mat> pyr;
-    cv::buildOpticalFlowPyramid(img, pyr, cv::Size(P_.win, P_.win), P_.levels);
     keyframe(img, pyr, right);
     if ((int)lms_.size() < P_.init_min_feats) {
       anc_.clear(), lms_.clear();
@@ -241,7 +473,9 @@ private:
     while (!imu_.empty() && imu_.front().t <= t)
       imu_.pop_front();
     prev_pyr_ = std::move(pyr);
+    boot_ = Boot();
     init_ = true;
+    init_mode_ = mode;
     t_init_ = t;
     return true;
   }
@@ -394,6 +628,7 @@ private:
     std::vector<Vector2d> rs;
     std::vector<Meas> ms(lms_.size());
     std::vector<char> keep(lms_.size(), 1);
+    int tried = 0, gated = 0;
     for (size_t i = 0; i < lms_.size(); i++) {
       Landmark &l = lms_[i];
       if (anc_[anchor_index(l.anchor)].t >= t_)
@@ -412,13 +647,16 @@ private:
       const Eigen::Matrix2d S = H * Cov_ * H.transpose() + Rn;
       const double chi = m.r.dot(S.ldlt().solve(m.r));
       const double wide = t_ - t_init_ < 1.0 ? 4.0 : 1.0;
+      ++tried;
       if (chi > wide * P_.gate || m.r.norm() * cam_[0].f > wide * P_.max_px) {
         if (++l.fails >= 2)
           keep[i] = 0;
         ++stats.gated;
+        ++gated;
         continue;
       }
       l.fails = 0;
+      nis_sum_ += chi, ++nis_n_;
       // Blanqueo: L⁻¹ con Rn = L Lᵀ
       const Eigen::Matrix2d L = Rn.llt().matrixL();
       Hs.push_back(L.triangularView<Eigen::Lower>().solve(H));
@@ -426,6 +664,9 @@ private:
       idx.push_back((int)i);
     }
     support_ = (int)idx.size();
+    // Pose dudosa: casi nada que medir o la mayoría de las medidas no cuadran con la predicción.
+    const bool bad = support_ < 3 || (tried >= 10 && gated > P_.bad_gated * tried);
+    suspect_run_ = bad ? suspect_run_ + 1 : 0;
     stats.inliers += support_;
     if (support_ >= 3) {
       const int rows = 2 * support_;
@@ -553,38 +794,13 @@ private:
     const int need = P_.max_feats - (int)lms_.size();
     if (need <= 0)
       return;
-    const cv::Size size = img.size();
-    const int cw = std::max(1, P_.min_px);
-    cv::Mat occ = cv::Mat::zeros(size.height / cw + 1, size.width / cw + 1, CV_8U);
+    std::vector<cv::Point2f> have;
     for (const auto &l : lms_)
-      occ.at<uint8_t>((int)l.px.y / cw, (int)l.px.x / cw) = 1;
-    std::vector<cv::KeyPoint> kps;
-    cv::FAST(img, kps, P_.fast_th, true);
-    if ((int)kps.size() < 2 * need) {
-      kps.clear();
-      cv::FAST(img, kps, P_.fast_th / 2, true);
-    }
-    std::sort(kps.begin(), kps.end(), [](const cv::KeyPoint &a, const cv::KeyPoint &b) { return a.response > b.response; });
-    std::vector<int> cell(P_.grid_x * P_.grid_y, 0);
-    for (const auto &l : lms_)
-      ++cell[std::min(P_.grid_y - 1, (int)(l.px.y * P_.grid_y / size.height)) * P_.grid_x + std::min(P_.grid_x - 1, (int)(l.px.x * P_.grid_x / size.width))];
-    const int cap = std::max(1, (int)std::ceil(1.5 * P_.max_feats / (P_.grid_x * P_.grid_y)));
-    std::vector<cv::Point2f> cand;
-    for (const auto &k : kps) {
-      if ((int)cand.size() >= need)
-        break;
-      if (!usable(k.pt, size, P_.win / 2 + 2))
-        continue;
-      uint8_t &o = occ.at<uint8_t>((int)k.pt.y / cw, (int)k.pt.x / cw);
-      int &c = cell[std::min(P_.grid_y - 1, (int)(k.pt.y * P_.grid_y / size.height)) * P_.grid_x + std::min(P_.grid_x - 1, (int)(k.pt.x * P_.grid_x / size.width))];
-      if (o || c >= cap)
-        continue;
-      o = 1, ++c;
-      cand.push_back(k.pt);
-    }
+      have.push_back(l.px);
+    const std::vector<cv::Point2f> cand = detect(img, have, need);
     if (cand.empty())
       return;
-    // Estéreo: KLT izquierda -> derecha con la suposición inicial a la profundidad mediana.
+    // Profundidad inicial del estéreo: la mediana de los puntos vivos.
     double depth = 2.0;
     if (!lms_.empty()) {
       std::vector<double> d;
@@ -593,6 +809,68 @@ private:
       std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
       depth = d[d.size() / 2];
     }
+    std::vector<cv::Point2f> px;
+    std::vector<Vector3d> X;
+    stereo(pyr, right_raw, cand, depth, px, X);
+    for (size_t i = 0; i < X.size(); i++) {
+      Landmark l;
+      l.anchor = anc_.back().id;
+      l.bear = X[i].head<2>() / X[i].z();
+      l.rho = 1 / X[i].z();
+      l.var = sig_rho_stereo_ * sig_rho_stereo_ + std::pow(0.01 * l.rho, 2);
+      l.px = px[i];
+      l.obs = l.bear;
+      lms_.push_back(l);
+    }
+    // Los re-anclados también cuentan como nacidos en esta ancla.
+    anc_.back().born = (int)std::count_if(lms_.begin(), lms_.end(), [&](const Landmark &l) { return l.anchor == anc_.back().id; });
+    stats.born += (long)X.size();
+  }
+
+  // FAST en rejilla, lejos de los puntos `have` y fuera de la máscara.
+  std::vector<cv::Point2f> detect(const cv::Mat &img, const std::vector<cv::Point2f> &have, int need) const {
+    std::vector<cv::Point2f> cand;
+    const cv::Size size = img.size();
+    const int cw = std::max(1, P_.min_px);
+    cv::Mat occ = cv::Mat::zeros(size.height / cw + 1, size.width / cw + 1, CV_8U);
+    for (const auto &q : have)
+      occ.at<uint8_t>((int)q.y / cw, (int)q.x / cw) = 1;
+    std::vector<cv::KeyPoint> kps;
+    cv::FAST(img, kps, P_.fast_th, true);
+    if ((int)kps.size() < 2 * need) {
+      kps.clear();
+      cv::FAST(img, kps, P_.fast_th / 2, true);
+    }
+    std::sort(kps.begin(), kps.end(), [](const cv::KeyPoint &a, const cv::KeyPoint &b) { return a.response > b.response; });
+    auto cell_of = [&](const cv::Point2f &q) {
+      return std::min(P_.grid_y - 1, (int)(q.y * P_.grid_y / size.height)) * P_.grid_x + std::min(P_.grid_x - 1, (int)(q.x * P_.grid_x / size.width));
+    };
+    std::vector<int> cell(P_.grid_x * P_.grid_y, 0);
+    for (const auto &q : have)
+      ++cell[cell_of(q)];
+    const int cap = std::max(1, (int)std::ceil(1.5 * P_.max_feats / (P_.grid_x * P_.grid_y)));
+    for (const auto &k : kps) {
+      if ((int)cand.size() >= need)
+        break;
+      if (!usable(k.pt, size, P_.win / 2 + 2))
+        continue;
+      uint8_t &o = occ.at<uint8_t>((int)k.pt.y / cw, (int)k.pt.x / cw);
+      int &c = cell[cell_of(k.pt)];
+      if (o || c >= cap)
+        continue;
+      o = 1, ++c;
+      cand.push_back(k.pt);
+    }
+    return cand;
+  }
+
+  // Estéreo: KLT izquierda -> derecha partiendo de la profundidad `depth`, triangulación y comprobación epipolar.
+  // Devuelve los puntos aceptados (píxel izquierdo y punto 3D en la cámara izquierda).
+  void stereo(const std::vector<cv::Mat> &pyr, const cv::Mat &right_raw, const std::vector<cv::Point2f> &cand, double depth,
+              std::vector<cv::Point2f> &px, std::vector<Vector3d> &X) const {
+    px.clear(), X.clear();
+    if (cand.empty())
+      return;
     std::vector<cv::Point2f> guess;
     std::vector<Vector2d> nl;
     for (const auto &q : cand) {
@@ -614,7 +892,6 @@ private:
     cv::calcOpticalFlowPyrLK(pyr, rpyr, cand, guess, st, err, cv::Size(P_.win, P_.win), P_.levels,
                              cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 20, 0.03), cv::OPTFLOW_USE_INITIAL_FLOW);
     const double tol = 2.0 * P_.px_sigma / cam_[1].f;
-    int born = 0;
     for (size_t i = 0; i < cand.size(); i++) {
       if (!st[i] || guess[i].x < 0 || guess[i].y < 0 || guess[i].x >= right.cols || guess[i].y >= right.rows)
         continue;
@@ -628,19 +905,9 @@ private:
       const Vector3d xr = lam(0) * dl + t_RL_;
       if ((xr.head<2>() / xr.z() - nr).norm() > tol)
         continue;
-      Landmark l;
-      l.anchor = anc_.back().id;
-      l.bear = nl[i];
-      l.rho = 1 / lam(0);
-      l.var = sig_rho_stereo_ * sig_rho_stereo_ + std::pow(0.01 * l.rho, 2);
-      l.px = cand[i];
-      l.obs = nl[i];
-      lms_.push_back(l);
-      ++born;
+      px.push_back(cand[i]);
+      X.push_back(Vector3d(nl[i].x(), nl[i].y(), 1) * lam(0));
     }
-    // Los re-anclados también cuentan como nacidos en esta ancla.
-    anc_.back().born = (int)std::count_if(lms_.begin(), lms_.end(), [&](const Landmark &l) { return l.anchor == anc_.back().id; });
-    stats.born += born;
   }
 };
 

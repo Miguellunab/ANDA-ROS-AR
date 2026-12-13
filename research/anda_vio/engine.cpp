@@ -72,7 +72,7 @@ struct Snapshot {
   int world = 0;    // marco en que se publica la pose: cambia con un reinicio salvo que el mapa lo recupere
   bool locked = false;
   double conf = 99;
-  bool initialized = false, healthy = false;
+  bool initialized = false, healthy = false, broken = false; // broken: el estimador pide reinicio (lite)
   int epoch = 0, support = 0;
   long serial = 0;
 };
@@ -85,6 +85,7 @@ static std::map<std::string, double> arg = {
     {"still_gyro_dps", 1.2}, {"still_acc", 0.12}, {"warm_vel_sigma", 0.5},
     {"backend", 0}, {"lite_feats", 120}, {"lite_anchors", 3}, {"lite_refine", 0}, {"lite_predict", 1}, {"lite_hist", 1}, {"lite_px", 1},
     {"lite_noise", 1}, {"lite_kf", 0.6}, {"lite_win", 15}, {"lite_levels", 3}, {"lite_gate", 9.21}, {"lite_fast", 20},
+    {"lite_vi", 1}, {"lite_prior", 1}, {"lite_suspect", 1},
     {"reloc_v3", 0}, {"robust", 0}, {"keep_map", 0}, {"batch_s", 1.0}, {"lock_hz", 1.0}, {"bind_timeout", 12},
     {"mask", 0}, {"mask_dps", 0.15}, {"mask_rot_gain", 0.08}, {"mask_mps", 0.005}, {"mask_lin_gain", 0.05}, {"mask_rot_m", 0.02},
     {"relock_deg", 3}, {"relock_m", 0.3},
@@ -99,6 +100,8 @@ static Frame mailbox;                // un solo hueco: gana el par más reciente
 static bool has_frame = false, quit = false, reset_requested = false;
 static Snapshot published;
 static Snapshot last_good;           // último estado sano: sesgos para el arranque en caliente
+static double lite_nis = 0;      // NIS medio por grado de libertad (lite)
+static long init_modes[4] = {0};  // arranques lite: [1] quieto, [2] visual-inercial, [3] por plazo
 static double vision_ms = 0, reloc_ms = 0;
 static long vision_updates = 0, warm_starts = 0;
 static std::vector<double> update_ms;
@@ -205,6 +208,7 @@ static std::unique_ptr<lite::Vio> make_lite(const ov_msckf::VioManagerOptions &o
   p.win = arg["lite_win"], p.levels = arg["lite_levels"], p.gate = arg["lite_gate"], p.fast_th = arg["lite_fast"];
   p.sigma_w = o.imu_noises.sigma_w, p.sigma_a = o.imu_noises.sigma_a, p.sigma_wb = o.imu_noises.sigma_wb, p.sigma_ab = o.imu_noises.sigma_ab;
   p.gravity = o.gravity_mag, p.dt_cam = o.calib_camimu_dt;
+  p.init_vi = arg["lite_vi"] > 0;
   cv::setNumThreads(1);
   return std::make_unique<lite::Vio>(p, cam[0], cam[1]);
 }
@@ -217,6 +221,7 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
   int epoch = 0, good = 0, bad = 0;
   long serial = 0;
   bool healthy = false, started = false;
+  bool counted_init = false;
   std::deque<Imu> recent; // IMU ya entregada, para el arranque en caliente
   Relocalizer reloc;
   reloc.P.v3 = arg["reloc_v3"] > 0, reloc.P.keep_map = arg["keep_map"] > 0, reloc.P.batch_s = arg["batch_s"], reloc.P.lock_hz = arg["lock_hz"];
@@ -236,11 +241,15 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
         return;
       if (reset_requested) {
         reset_requested = false;
-        if (use_lite)
+        if (use_lite) {
           lite = make_lite(options);
+          if (arg["lite_prior"] > 0 && last_good.initialized) // sesgos del último estado sano
+            lite->set_prior(last_good.bg, last_good.ba);
+        }
         else
           vio = make_ov();
         healthy = started = false, good = bad = 0;
+        counted_init = false;
         reloc.on_reset();
         published = Snapshot();
         published.world = reloc.world;
@@ -310,6 +319,16 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
         healthy = false;
       if (good >= 3)
         healthy = true;
+      if (use_lite && arg["lite_suspect"] > 0 && lite->suspect())
+        healthy = false, good = 0;
+      snap.broken = use_lite && arg["lite_suspect"] > 0 && lite->broken();
+      lite_nis = use_lite ? lite->nis_mean() : 0;
+      if (use_lite && lite->init_mode() > 0 && !counted_init) {
+        ++init_modes[std::min(3, lite->init_mode())], counted_init = true;
+        char ev[160];
+        snprintf(ev, sizeof ev, "{\"k\":\"i\",\"t\":%.3f,\"mode\":%d,\"v\":%.3f}", frame.t, lite->init_mode(), lite->v().norm());
+        print_line(ev);
+      }
       snap.initialized = true, snap.healthy = healthy, snap.support = support;
       Eigen::MatrixXd P;
       if (use_lite) {
@@ -472,6 +491,7 @@ int main(int argc, char **argv) try {
   const int64_t cpu_start = cpu_mark, wall_start = wall_mark;
   long frames_in = 0, frames_used = 0, frames_dropped = 0, imu_in = 0, poses = 0, resets = 0, gaps = 0, updates_mark = 0;
   long jumps = 0, divergences = 0;
+  long broken_resets = 0;
   double first_valid = -1, rate_dps = 0;
   bool was_initialized = false, still = false;
 
@@ -747,8 +767,9 @@ int main(int argc, char **argv) try {
 
     // Pérdida prolongada, divergencia o estado absurdo: estimador nuevo (nueva época; hay que volver a anclar el suelo).
     if (snap.initialized && ((invalid_since >= 0 && sample.t - invalid_since > k_lost_reset_s) || nav.v.norm() > k_max_speed ||
-                             (diverged && sample.t - still_moving_since > 1.5))) {
+                             (diverged && sample.t - still_moving_since > 1.5) || snap.broken)) {
       divergences += diverged;
+      broken_resets += snap.broken;
       invalid_since = -1, still_moving_since = -1;
       request_reset();
     }
@@ -785,19 +806,20 @@ int main(int argc, char **argv) try {
   getrusage(RUSAGE_SELF, &usage);
   std::sort(update_ms.begin(), update_ms.end());
   auto pct = [&](double q) { return update_ms.empty() ? 0.0 : update_ms[std::min(update_ms.size() - 1, size_t(q * update_ms.size()))]; };
-  char line[1400];
+  char line[1800];
   snprintf(line, sizeof line,
            "{\"k\":\"end\",\"duration_s\":%.3f,\"wall_s\":%.3f,\"imu\":%ld,\"frames\":%ld,\"frames_used\":%ld,\"frames_dropped\":%ld,\"poses\":%ld,"
            "\"updates\":%ld,\"cpu_s\":%.3f,\"cpu_vision_s\":%.3f,\"update_ms_p50\":%.2f,\"update_ms_p95\":%.2f,\"first_valid_s\":%.3f,"
            "\"resets\":%ld,\"imu_gaps\":%ld,\"peak_rss_kib\":%ld,\"jumps\":%ld,\"divergences\":%ld,\"warm_starts\":%ld,\"reloc_ms\":%.1f,\"reloc_kf\":%ld,\"reloc_q\":%ld,\"reloc_ok\":%ld,\"reloc_rej\":%ld,\"reloc_few\":%ld,\"reloc_pairs\":%ld,\"reloc_kfpts\":%ld,"
            "\"batches\":%ld,\"fused\":%ld,\"relocks\":%ld,\"inconsistent\":%ld,\"global_tries\":%ld,\"binds\":%ld,\"abandons\":%ld,\"culled\":%ld,"
-           "\"dead_pts\":%ld,\"relocks_shown\":%ld,\"mask_slow_deg\":%.3f,\"mask_slow_m\":%.4f,\"mask_all_deg\":%.3f,\"mask_all_m\":%.4f}",
+           "\"dead_pts\":%ld,\"relocks_shown\":%ld,\"mask_slow_deg\":%.3f,\"mask_slow_m\":%.4f,\"mask_all_deg\":%.3f,\"mask_all_m\":%.4f,"
+           "\"init_still\":%ld,\"init_vi\":%ld,\"init_late\":%ld,\"broken_resets\":%ld,\"nis\":%.3f}",
            last_imu, (clock_ns() - wall_start) * 1e-9, imu_in, frames_in, frames_used, frames_dropped, poses, vision_updates,
            (clock_ns(CLOCK_PROCESS_CPUTIME_ID) - cpu_start) * 1e-9, vision_ms * 1e-3, pct(0.5), pct(0.95), first_valid, resets, gaps,
            usage.ru_maxrss, jumps, divergences, warm_starts, reloc_ms, reloc_stats.keyframes, reloc_stats.queries, reloc_stats.matches_ok,
            reloc_stats.rejected, reloc_stats.few, reloc_stats.pairs, reloc_stats.pairs_kf, reloc_stats.batches, reloc_stats.fused, reloc_stats.relocks,
            reloc_stats.inconsistent, reloc_stats.global_tries, reloc_stats.binds, reloc_stats.abandons, reloc_stats.culled, reloc_stats.dead_pts,
-           relocks_shown, mask_slow_deg, mask_slow_m, mask_all_deg, mask_all_m);
+           relocks_shown, mask_slow_deg, mask_slow_m, mask_all_deg, mask_all_m, init_modes[1], init_modes[2], init_modes[3], broken_resets, lite_nis);
   print_line(line);
 } catch (const std::exception &error) {
   fprintf(stderr, "%s\n", error.what());
