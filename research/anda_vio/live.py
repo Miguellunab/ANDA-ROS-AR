@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from evaluate import angle, evaluate, gt_rotations, rotations
-from run import ECO, IMAGE, prepare_config
+from run import ECO, IMAGE, UNOQ, prepare_config
 from metrics import rigid_align, series  # evaluate.py deja vio_lab en sys.path
 
 HERE = Path(__file__).resolve().parent
@@ -32,7 +32,9 @@ SIM_ARGS = {"speed", "cam_delay_ms", "preview_hz", "duration", "fault"}  # el re
 # v1 = motor de referencia (imagen :exp). v2 = mapa local de keyframes con relocalización (imagen :v2). v3 = imagen :v3.
 PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vio:v2", ["reloc=1", "reloc_rinf=100"]),
                  # v3 = dos capas: odometría inmediata + mapa con consenso, enmascaramiento perceptivo y mapa persistente.
-                 "v3": ("localhost/anda-vio:v3", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
+                 "v3": ("localhost/anda-vio:v3", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"]),
+                 # unoq = v3 con las optimizaciones de unoq/ (imagen: unoq/Containerfile.x86; en la placa: unoq/build.sh).
+                 "unoq": ("localhost/anda-vio:unoq", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
 
 
 def quat_matrix(q):
@@ -443,7 +445,7 @@ def main():
     if args.output and "=" in args.output:
         extra.insert(0, args.output)
         args.output = None
-    bad = [x for x in extra if "=" not in x or any(c not in "abcdefghijklmnopqrstuvwxyz_=@:.0123456789" for c in x)]
+    bad = [x for x in extra if "=" not in x or any(c.lower() not in "abcdefghijklmnopqrstuvwxyz_=@:.0123456789" for c in x)]
     if bad or (args.mode == "bench" and not args.output):
         cli.error(f"argumentos no válidos: {bad}" if bad else "bench necesita SALIDA")
     key = lambda x: x.split("=")[0]
@@ -457,7 +459,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anda-live-") as tmp:
         config = Path(tmp) / "config"
         if rig:
-            prepare_config(rig, {**ECO, **args.yaml}, config)
+            prepare_config(rig, {**(UNOQ if args.profile == "unoq" else ECO), **args.yaml}, config)
         (serve if args.mode == "serve" else bench)(args, config, rig)
 
 

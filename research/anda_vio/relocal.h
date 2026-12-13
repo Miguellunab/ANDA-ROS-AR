@@ -10,6 +10,7 @@
 #pragma once
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -35,6 +36,15 @@ struct RelocStats {
   double last_dp = 0, last_dyaw = 0;
   std::vector<std::array<double, 10>> log; // t, dyaw°, dx, dy, dz, n, chi_fit, mahal, sR, sP
 };
+
+// Distancia de Hamming entre descriptores ORB (32 bytes). cv::norm(row, row) crea dos cabeceras Mat por par; en
+// aarch64 __builtin_popcountll compila a CNT de NEON.
+static inline int hamming32(const uint8_t *a, const uint8_t *b) {
+  uint64_t x[4], y[4];
+  std::memcpy(x, a, 32), std::memcpy(y, b, 32);
+  return __builtin_popcountll(x[0] ^ y[0]) + __builtin_popcountll(x[1] ^ y[1]) + __builtin_popcountll(x[2] ^ y[2]) +
+         __builtin_popcountll(x[3] ^ y[3]);
+}
 
 class Relocalizer {
 public:
@@ -393,10 +403,11 @@ private:
     const Eigen::Matrix3d R01 = v.R_ItoC[1] * v.R_ItoC[0].transpose();
     const Eigen::Vector3d t01 = v.p_IinC[1] - R01 * v.p_IinC[0];
     const Eigen::Vector3d o1 = -R01.transpose() * t01; // centro de C1 en C0
-    std::vector<Eigen::Vector3d> nr(kr.size());
+    std::vector<Eigen::Vector3d> nr(kr.size()), nu(kr.size()); // rayo derecho y su unitario
     for (size_t j = 0; j < kr.size(); j++) {
       const cv::Point2f n = v.cam[1]->undistort_cv(kr[j].pt);
       nr[j] = R01.transpose() * Eigen::Vector3d(n.x, n.y, 1);
+      nu[j] = nr[j].normalized();
     }
     const double tol0 = P.px_sigma / std::max(1.0, v.cam[0]->get_K()(0, 0)), tol1 = P.px_sigma / std::max(1.0, v.cam[1]->get_K()(0, 0));
     Keyframe k;
@@ -414,9 +425,9 @@ private:
       // Distancia del rayo derecho al plano epipolar (normal b0 x o1), en radianes aproximados.
       const Eigen::Vector3d nrm = b0.cross(o1).normalized();
       for (size_t j = 0; j < kr.size(); j++) {
-        if (std::abs(nrm.dot(nr[j].normalized())) > 3 * tol1)
+        if (std::abs(nrm.dot(nu[j])) > 3 * tol1)
           continue;
-        const int d = cv::norm(dl.row(i), dr.row(j), cv::NORM_HAMMING);
+        const int d = hamming32(dl.ptr((int)i), dr.ptr((int)j));
         if (d < d1)
           d2 = d1, d1 = d, best = j;
         else if (d < d2)
@@ -487,7 +498,7 @@ private:
         const double dx = kps[j].pt.x - uv.x(), dy = kps[j].pt.y - uv.y();
         if (dx * dx + dy * dy > P.radius_px * P.radius_px)
           continue;
-        const int d = cv::norm(k.desc.row(i), desc.row(j), cv::NORM_HAMMING);
+        const int d = hamming32(k.desc.ptr((int)i), desc.ptr((int)j));
         if (d < d1)
           d2 = d1, d1 = d, best = j;
         else if (d < d2)

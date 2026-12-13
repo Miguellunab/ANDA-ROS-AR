@@ -139,3 +139,73 @@ En room2 sola: v3 a3 0,44 / a30 0,53, v2 0,40 / 0,50, v1 0,46 / 2,16. Con los ci
 Probado y descartado: actualización robusta en vez de re-enganche (`robust=1`, sin mejora clara), odometría más ligera (sin calibración de intrínsecos y 15 puntos SLAM: −0,6 puntos de CPU, peor en room2) y arranque en caliente tras reinicio (`warm_init=3`, peor a3/a10). Barridos en `Cache/vio/runs/v3/{cmp1,lean,ablate}`; `sweep.py` acepta `nombre@perfil:clave=valor` y añade `slip` (velocidad aparente del anclaje con la cabeza casi quieta) y `ret` (error de un anclaje anterior a una pérdida cuando vuelve su mundo).
 
 Pendiente: tras «Desconectar 3 s» en el visor hubo dos reinicios seguidos en vez de uno (en el banco, uno). La relocalización global no se ha probado con cambios de iluminación ni escenas dinámicas reales. Sigue faltando el puente VITURE → `stream.h`, la calibración por unidad y la medida en el UNO Q.
+
+## unoq: preparación para el Arduino UNO Q (13 dic 2026, sin medir en la placa)
+
+Perfil `unoq` = v3 con menos trabajo. v3 (rama `agent/claude/vio-v3`, imagen `:v3`, `--profile v3`) sigue como referencia. **Ninguna cifra de aquí es del UNO Q**: no se sabe todavía si baja de los 86,9 puntos de un núcleo que gasta `MsckfVio` de Carina.
+
+Cambios sin efecto en la estimación:
+
+- OpenVINS dibujaba la visualización ROS y retriangulaba todas las pistas en cada cuadro (`unoq/patch_openvins.sh`).
+- Hamming de ORB sin cabeceras `cv::Mat` por par; máscaras reservadas una vez; el bucle de IMU ya no busca parámetros en un `std::map` ni copia el estado si no cambió.
+- ARM64: `-mcpu=cortex-a53`, LTO, PGO y OpenCV 4.5.4 mínimo compilado para el A53.
+
+Cambios que sí la tocan: 100 puntos en vez de 150 y sin calibración de cámaras en línea (`UNOQ` en `run.py`). Descartados: media resolución (ATE el doble), integración discreta (incompatible con la configuración), `vision_hz` 7–8 (algo peor).
+
+Validación en x86 (Ryzen, simulador ×2, 2 repeticiones, media de room1/2/3/5, MH01 y room2 con fallos):
+
+| | a3 (°) | a10 (°) | a30 (°) | ATE (m) | Inclinación (°) | 1.ª pose válida (s) | CPU x86 (% núcleo) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v3 | 0,54 | 0,71 | 0,86 | 0,057 | 0,38 | 5,3 | 15,4 |
+| unoq | 0,56 | 0,71 | 0,87 | 0,053 | 0,38 | 5,8 | 10,3 |
+
+Las medias empatan; por secuencia hay de todo: a30 empeora en room5 (0,80 → 1,05) y en room2 con fallos (0,36 → 0,80, con 76 → 71 % de mundos recuperados) y mejora en MH01 (1,9 → 1,46). El 33 % de CPU es una comparación relativa en x86.
+
+ARM64 bajo emulación, mismo flujo grabado: mismos cuadros procesados; frente a x86 la pose difiere 2–3 cm de mediana y el ATE sale 0,017 contra 0,023 m (room1) y 0,089 contra 0,074 m (room3). x86 repetido es idéntico, así que la diferencia viene de la compilación; con dos secuencias no se distingue un sesgo de la variación numérica.
+
+### Compilar
+
+```bash
+cd research/anda_vio
+V="$HOME/Documentos/ANDA ROS AR/Cache/vio"
+PYTHON="$V/metrics-env/bin/python" unoq/build.sh "$V/datasets/dataset-room1_512_16"   # con PGO, ~8 min con 4 hilos
+PYTHON="$V/metrics-env/bin/python" unoq/make_stream.sh "$V/datasets/dataset-room3_512_16" 60 "$V/unoq/bench-room3"
+```
+
+Salida: `Cache/vio/unoq/work/anda-vio-unoq.tar.gz`, con sus bibliotecas, cargador y `MANIFEST.txt`. La imagen base, OpenCV y OpenVINS van fijados; los paquetes apt de bookworm no, así que no es idéntica bit a bit. El entrenamiento de PGO es room1: medir con otra secuencia.
+
+### Probar mañana en la placa
+
+Copiar el paquete y `bench-room3/` (600 MB). Cerrar ANDA y Carina para la primera medida.
+
+```bash
+tar xzf anda-vio-unoq.tar.gz && cd anda-vio-unoq
+```
+
+```bash
+./unoq_bench.py --config ~/bench-room3/config/estimator_config.yaml --stream ~/bench-room3/stream.bin --out ~/res-unoq
+```
+
+- `coste.cpu_pct_core`: CPU por segundo de datos, sin perder cuadros. Es la cifra que se compara con Carina.
+- `vivo`: latencia, cuadros perdidos, CPU por hilo, memoria, MHz y temperatura al ritmo del sensor.
+- Precisión: traer `engine.jsonl` al PC y pasarlo por `anchor_metrics.analyze(dataset, ruta)`.
+- Carina, en las mismas condiciones de cámara: `./mide_cpu.py anda_ar_linux --seconds 60`, hilo `MsckfVio`.
+
+Si no llega: probar `vision_hz=8` y comprobar después la precisión.
+
+### VITURE
+
+`unoq/viture_stream.h` convierte los callbacks RAW del SDK (`imu_cb`, `stereo_cb`) al protocolo del motor; se puede incluir en `anda_ar_linux`, que ya es dueño de las gafas. `anda_viture` es el puente suelto y graba o reproduce:
+
+```bash
+./bin/anda_viture --sdk /ruta/libglasses.so --pid 0x1234 --seconds 60 > ~/sesion.stream
+```
+
+(sustituir el PID). Probado solo con una librería falsa (`unoq/test/viture.sh`).
+
+Por comprobar con las gafas:
+
+1. Si el SDK sigue ejecutando `MsckfVio` aunque solo se pidan datos RAW (`mide_cpu.py anda_viture`). Si lo hace, ANDA VIO se sumaría a Carina en vez de sustituirla; probar `--dof`.
+2. Orden y unidades de la IMU, reloj común IMU–estéreo y formato de imagen (supuestos en `viture_stream.h`).
+3. Calibración Kalibr de la unidad en `unoq/config_viture/` (falla a propósito hasta rellenarla). Deja la calibración en línea activada: apagarla solo se validó con calibraciones de laboratorio.
+4. `imu_hz=200` en el motor para la IMU de ~1 kHz. Solo se probó 200 → 100 Hz en room1 (ATE igual).

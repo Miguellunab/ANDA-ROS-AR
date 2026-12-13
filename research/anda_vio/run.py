@@ -12,6 +12,9 @@ RIGS = {"tumvi": "tum_vi", "euroc": "euroc_mav"}
 # Claves YAML de OpenVINS que cambia cada perfil. "original" conserva la configuración upstream.
 ECO = dict(num_pts=150, max_slam=25, max_slam_in_update=25, max_msckf_in_update=20, max_clones=8,
            init_dyn_use="true")
+# Perfil unoq: ECO con menos puntos y sin calibración de cámaras en línea. Validado con la calibración de laboratorio de
+# TUM-VI/EuRoC; con una calibración VITURE sin contrastar, dejar la calibración en línea activada.
+UNOQ = dict(ECO, num_pts=100, calib_cam_extrinsics="false", calib_cam_intrinsics="false", calib_cam_timeoffset="false")
 ECO_RT = dict(stride=2, smooth_ms=100, smooth_rot_ms=0)  # visión a 10 Hz con cámaras de 20 Hz
 PROFILES = {
     "original": ({}, dict(stride=1)),

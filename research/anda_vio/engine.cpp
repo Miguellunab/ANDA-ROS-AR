@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -76,7 +77,7 @@ struct Snapshot {
 };
 
 static std::map<std::string, double> arg = {
-    {"vision_hz", 10}, {"smooth_ms", 100}, {"min_support", 4}, {"lost_reset_s", 8}, {"max_speed", 4},
+    {"vision_hz", 10}, {"imu_hz", 0}, {"sync", 0}, {"smooth_ms", 100}, {"min_support", 4}, {"lost_reset_s", 8}, {"max_speed", 4},
     // v2
     {"warm_init", 0}, {"tilt_sigma_deg", 0}, {"pos_sigma_m", 0}, {"hold_still", 0}, {"smooth_rot_ms", 0},
     {"jump_deg", 0}, {"jump_m", 0.25}, {"still_vel", 0}, {"vision_hz_fast", 0}, {"fast_dps", 60},
@@ -88,7 +89,8 @@ static std::map<std::string, double> arg = {
 static RelocStats reloc_stats;
 
 static std::mutex mtx;
-static std::condition_variable wake;
+static std::condition_variable wake, idle;
+static bool vision_busy = false; // solo se consulta con sync=1
 static std::deque<Imu> vision_imu;   // pendiente de entregar a OpenVINS
 static Frame mailbox;                // un solo hueco: gana el par más reciente
 static bool has_frame = false, quit = false, reset_requested = false;
@@ -108,6 +110,7 @@ static void print_line(const std::string &line) {
 
 // Quietud a partir de una ventana de IMU (sin sesgo de giróscopo conocido se usa el dado).
 static bool imu_still(const std::deque<Imu> &w, const Vector3d &bg, Vector3d *mean_acc = nullptr) {
+  static const double still_acc = arg["still_acc"], still_rad = arg["still_gyro_dps"] * M_PI / 180;
   if (w.size() < 10 || w.back().t - w.front().t < 0.15)
     return false;
   Vector3d ma = Vector3d::Zero(), mw = Vector3d::Zero();
@@ -122,7 +125,7 @@ static bool imu_still(const std::deque<Imu> &w, const Vector3d &bg, Vector3d *me
   va = std::sqrt(va / w.size());
   if (mean_acc)
     *mean_acc = ma;
-  return va < arg["still_acc"] && (mw - bg).norm() < arg["still_gyro_dps"] * M_PI / 180 && peak < 3 * arg["still_gyro_dps"] * M_PI / 180;
+  return va < still_acc && (mw - bg).norm() < still_rad && peak < 3 * still_rad;
 }
 
 // Arranque en caliente: inclinación del acelerómetro, guiñada libre (es la libertad de gauge), sesgos previos.
@@ -190,10 +193,13 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
   reloc.P.bind_timeout = arg["bind_timeout"], reloc.P.robust = arg["robust"] > 0;
   reloc.P.min_age = arg["reloc_age"], reloc.P.q_yaw_deg = arg["reloc_qyaw"], reloc.P.q_pos_m = arg["reloc_qpos"], reloc.P.px_sigma = arg["reloc_px"], reloc.P.r_inflate = arg["reloc_rinf"];
   long frame_count = 0;
+  cv::Mat no_mask; // máscara vacía reutilizada entre cuadros
   while (true) {
     Frame frame;
     {
       std::unique_lock<std::mutex> lock(mtx);
+      vision_busy = false;
+      idle.notify_one();
       // La imagen espera a que haya IMU posterior a ella (cubre el desfase cámara-IMU).
       wake.wait(lock, [] { return quit || reset_requested || (has_frame && !vision_imu.empty() && vision_imu.back().t > mailbox.t + 0.02); });
       if (quit)
@@ -214,6 +220,7 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
       }
       frame = mailbox;
       has_frame = false;
+      vision_busy = true;
     }
     std::deque<Imu> samples;
     {
@@ -239,7 +246,9 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
     for (int id : {0, 1}) {
       data.sensor_ids.push_back(id);
       data.images.push_back(id == 0 ? frame.left : frame.right);
-      data.masks.push_back(options.use_mask ? options.masks.at(id) : cv::Mat::zeros(frame.left.size(), CV_8UC1));
+      if (no_mask.size() != frame.left.size())
+        no_mask = cv::Mat::zeros(frame.left.size(), CV_8UC1);
+      data.masks.push_back(options.use_mask ? options.masks.at(id) : no_mask);
     }
     vio->feed_measurement_camera(data);
     const double spent = (clock_ns() - mark) * 1e-6;
@@ -420,6 +429,38 @@ int main(int argc, char **argv) try {
     history.clear();
   };
 
+  // Parámetros leídos una vez: el bucle corre a ritmo de IMU (hasta 1 kHz) y no debe buscar en el std::map.
+  const double k_fast_dps = arg["fast_dps"];
+  const double k_hold_still = arg["hold_still"];
+  const double k_jump_deg = arg["jump_deg"];
+  const double k_jump_m = arg["jump_m"];
+  const double k_lost_reset_s = arg["lost_reset_s"];
+  const double k_mask = arg["mask"];
+  const double k_mask_dps = arg["mask_dps"];
+  const double k_mask_lin_gain = arg["mask_lin_gain"];
+  const double k_mask_mps = arg["mask_mps"];
+  const double k_mask_rot_gain = arg["mask_rot_gain"];
+  const double k_mask_rot_m = arg["mask_rot_m"];
+  const double k_max_speed = arg["max_speed"];
+  const double k_pos_sigma_m = arg["pos_sigma_m"];
+  const double k_reloc_rate_dps = arg["reloc_rate_dps"];
+  const double k_reloc_rate_mps = arg["reloc_rate_mps"];
+  const double k_reloc_smooth_ms = arg["reloc_smooth_ms"];
+  const double k_reloc_v3 = arg["reloc_v3"];
+  const double k_relock_deg = arg["relock_deg"];
+  const double k_relock_m = arg["relock_m"];
+  const double k_smooth_ms = arg["smooth_ms"];
+  const double k_smooth_rot_ms = arg["smooth_rot_ms"];
+  const double k_still_vel = arg["still_vel"];
+  const double k_tilt_sigma_deg = arg["tilt_sigma_deg"];
+  const double k_vision_hz = arg["vision_hz"];
+  const double k_vision_hz_fast = arg["vision_hz_fast"];
+  // imu_hz > 0: el estimador recibe la IMU promediada a ese ritmo (la salida sigue propagando cada muestra).
+  const double k_imu_hz = arg["imu_hz"], k_sync = arg["sync"];
+  Imu sum{0, Vector3d::Zero(), Vector3d::Zero()};
+  int sum_n = 0;
+  double sum_from = 0;
+
   Header h;
   std::vector<uint8_t> payload;
   while (read_exact(&h, sizeof h)) {
@@ -448,17 +489,21 @@ int main(int argc, char **argv) try {
         throw std::runtime_error("Frame size does not match calibration");
       // Antes de inicializar se ofrecen todas las imágenes; después, a vision_hz según el reloj del sensor
       // (vision_hz_fast durante giros rápidos).
-      const double hz = arg["vision_hz_fast"] > 0 && rate_dps > arg["fast_dps"] ? arg["vision_hz_fast"] : arg["vision_hz"];
+      const double hz = k_vision_hz_fast > 0 && rate_dps > k_fast_dps ? k_vision_hz_fast : k_vision_hz;
       if (was_initialized && t < next_frame - 0.02)
         continue;
       next_frame = was_initialized ? std::max(next_frame + 1.0 / hz, t + 0.5 / hz) : t + 1.0 / hz;
-      if (was_initialized && hz != arg["vision_hz"])
+      if (was_initialized && hz != k_vision_hz)
         next_frame = std::min(next_frame, t + 1.0 / hz);
       Frame frame;
       frame.t = t;
       frame.left = cv::Mat(height, w, CV_8UC1, payload.data() + 8).clone();
       frame.right = cv::Mat(height, w, CV_8UC1, payload.data() + 8 + (size_t)w * height).clone();
-      std::lock_guard<std::mutex> lock(mtx);
+      std::unique_lock<std::mutex> lock(mtx);
+      // sync=1 (grabaciones, no en vivo): la entrada espera al hilo visual, así no se pierde ningún cuadro aunque la
+      // máquina sea lenta y cpu_s / duración mide el coste real por segundo de datos.
+      if (k_sync > 0)
+        idle.wait_for(lock, std::chrono::seconds(2), [] { return !has_frame && !vision_busy; });
       frames_dropped += has_frame;
       ++frames_used;
       mailbox = std::move(frame);
@@ -493,18 +538,32 @@ int main(int argc, char **argv) try {
     {
       std::lock_guard<std::mutex> lock(mtx);
       if (calibrated && !reset_requested) {
-        vision_imu.push_back(sample);
-        while (vision_imu.size() > 6000)
-          vision_imu.pop_front();
-        wake.notify_one();
+        bool ready = k_imu_hz <= 0;
+        Imu out = sample;
+        if (!ready) {
+          if (sum_n == 0 || gap)
+            sum = {0, Vector3d::Zero(), Vector3d::Zero()}, sum_n = 0, sum_from = sample.t;
+          sum.t += sample.t, sum.w += sample.w, sum.a += sample.a, ++sum_n;
+          if (sample.t - sum_from >= 0.9 / k_imu_hz)
+            out = {sum.t / sum_n, sum.w / sum_n, sum.a / sum_n}, ready = true, sum_n = 0;
+        }
+        if (ready) {
+          vision_imu.push_back(out);
+          while (vision_imu.size() > 6000)
+            vision_imu.pop_front();
+          wake.notify_one();
+        }
       }
-      fresh = published;
+      if (published.serial != snap.serial) // copiar el estado solo cuando cambia
+        fresh = published;
+      else
+        fresh.serial = snap.serial;
     }
     history.push_back(sample);
     while (history.size() > 1 && history[1].t < sample.t - 5)
       history.pop_front();
 
-    const bool hold = arg["hold_still"] > 0 && still;
+    const bool hold = k_hold_still > 0 && still;
     if (fresh.serial != serial_before && !(gap && calibrated) && fresh.epoch == resets) {
       const bool had = was_initialized;
       const Nav before = nav;
@@ -521,16 +580,16 @@ int main(int argc, char **argv) try {
           propagate(snap, history[history.size() - 2], history.back(), old);
           const Vector3d dp = old.p - nav.p;
           const Vector3d dr = qlog(old.q * nav.q.conjugate());
-          const bool jump = (arg["jump_m"] > 0 && (offset_p + dp).norm() > arg["jump_m"]) ||
-                            (arg["jump_deg"] > 0 && (offset_r + dr).norm() * 180 / M_PI > arg["jump_deg"]);
+          const bool jump = (k_jump_m > 0 && (offset_p + dp).norm() > k_jump_m) ||
+                            (k_jump_deg > 0 && (offset_r + dr).norm() * 180 / M_PI > k_jump_deg);
           if (jump) { // un salto grande no se disimula: se apaga un instante y se muestra la nueva pose
             ++jumps;
             offset_p.setZero(), offset_r.setZero();
-            if (arg["jump_deg"] > 0)
+            if (k_jump_deg > 0)
               blank_until = sample.t + 0.3;
           } else {
             offset_p += dp;
-            if (arg["smooth_rot_ms"] > 0)
+            if (k_smooth_rot_ms > 0)
               offset_r += dr;
           }
         } else {
@@ -552,27 +611,27 @@ int main(int argc, char **argv) try {
     const double dt = last_out < 0 ? 0 : sample.t - last_out;
     last_out = sample.t;
     if (!hold)
-      offset_p *= arg["smooth_ms"] > 0 ? std::exp(-dt / (arg["smooth_ms"] * 1e-3)) : 0.0;
-    offset_r *= arg["smooth_rot_ms"] > 0 ? std::exp(-dt / (arg["smooth_rot_ms"] * 1e-3)) : 0.0;
-    const long frame_id = arg["reloc_v3"] > 0 ? snap.world : snap.epoch;
+      offset_p *= k_smooth_ms > 0 ? std::exp(-dt / (k_smooth_ms * 1e-3)) : 0.0;
+    offset_r *= k_smooth_rot_ms > 0 ? std::exp(-dt / (k_smooth_rot_ms * 1e-3)) : 0.0;
+    const long frame_id = k_reloc_v3 > 0 ? snap.world : snap.epoch;
     if (shown_epoch != frame_id) {
-      if (arg["reloc_v3"] > 0 && shown_epoch >= 0 && snap.initialized)
+      if (k_reloc_v3 > 0 && shown_epoch >= 0 && snap.initialized)
         blank_until = sample.t + 0.15; // cambio de marco (p. ej. relocalizado en el mapa anterior)
       shown = snap.corr, shown_epoch = frame_id;
-    } else if (arg["mask"] > 0 && snap.initialized) {
+    } else if (k_mask > 0 && snap.initialized) {
       // Diferencia entre la corrección del mapa y la mostrada, expresada alrededor del usuario: giro dy en torno a su
       // posición y desplazamiento e de su posición. Se aplica a un ritmo que crece con el movimiento de la cabeza.
       const Vector3d u = shown.apply(nav.p + offset_p);
       const double dy = std::atan2(std::sin(snap.corr.yaw - shown.yaw), std::cos(snap.corr.yaw - shown.yaw));
       const Vector3d e = snap.corr.apply(nav.p + offset_p) - u;
       const double w = (sample.w - snap.bg).norm(), lin = nav.v.norm();
-      if (std::abs(dy) * 180 / M_PI > arg["relock_deg"] || e.norm() > arg["relock_m"]) {
+      if (std::abs(dy) * 180 / M_PI > k_relock_deg || e.norm() > k_relock_m) {
         shown = snap.corr; // salto grande: no se disimula, negro un instante
         blank_until = sample.t + 0.15;
         ++relocks_shown;
       } else {
-        const double my = (arg["mask_dps"] * M_PI / 180 + arg["mask_rot_gain"] * w) * dt;
-        const double mt = (arg["mask_mps"] + arg["mask_lin_gain"] * lin + arg["mask_rot_m"] * w) * dt;
+        const double my = (k_mask_dps * M_PI / 180 + k_mask_rot_gain * w) * dt;
+        const double mt = (k_mask_mps + k_mask_lin_gain * lin + k_mask_rot_m * w) * dt;
         const double a = std::max(-my, std::min(my, dy));
         const Vector3d b = e.norm() > mt ? Vector3d(e * (mt / e.norm())) : e;
         shown.T = Eigen::AngleAxisd(a, Vector3d::UnitZ()) * (shown.T - u) + u + b;
@@ -582,11 +641,11 @@ int main(int argc, char **argv) try {
           mask_slow_deg += std::abs(a) * 180 / M_PI, mask_slow_m += b.norm();
       }
     } else {
-      const double u = arg["reloc_smooth_ms"] > 0 ? 1 - std::exp(-dt / (arg["reloc_smooth_ms"] * 1e-3)) : 1.0;
+      const double u = k_reloc_smooth_ms > 0 ? 1 - std::exp(-dt / (k_reloc_smooth_ms * 1e-3)) : 1.0;
       double dyaw = u * (snap.corr.yaw - shown.yaw);
       Vector3d dT = u * (snap.corr.T - shown.T);
-      if (arg["reloc_rate_dps"] > 0) { // por debajo de lo que se percibe como movimiento del mundo
-        const double my = arg["reloc_rate_dps"] * M_PI / 180 * dt, mt = arg["reloc_rate_mps"] * dt;
+      if (k_reloc_rate_dps > 0) { // por debajo de lo que se percibe como movimiento del mundo
+        const double my = k_reloc_rate_dps * M_PI / 180 * dt, mt = k_reloc_rate_mps * dt;
         dyaw = std::max(-my, std::min(my, snap.corr.yaw - shown.yaw));
         dT = snap.corr.T - shown.T;
         if (dT.norm() > mt)
@@ -598,15 +657,15 @@ int main(int argc, char **argv) try {
 
     // Integridad: quieto según la IMU pero el filtro cree que se mueve -> divergencia.
     bool diverged = false;
-    if (arg["still_vel"] > 0 && snap.initialized && still && snap.nav.v.norm() > arg["still_vel"]) {
+    if (k_still_vel > 0 && snap.initialized && still && snap.nav.v.norm() > k_still_vel) {
       if (still_moving_since < 0)
         still_moving_since = sample.t;
       diverged = sample.t - still_moving_since > 0.5;
     } else {
       still_moving_since = -1;
     }
-    const bool confident = (arg["tilt_sigma_deg"] <= 0 || snap.sig_tilt < arg["tilt_sigma_deg"]) &&
-                           (arg["pos_sigma_m"] <= 0 || snap.sig_pos < arg["pos_sigma_m"]);
+    const bool confident = (k_tilt_sigma_deg <= 0 || snap.sig_tilt < k_tilt_sigma_deg) &&
+                           (k_pos_sigma_m <= 0 || snap.sig_pos < k_pos_sigma_m);
     const bool valid = snap.initialized && snap.healthy && confident && !diverged && sample.t >= blank_until &&
                        sample.t - snap.nav.t < 0.5;
     const char *state = !calibrated ? "NO_CALIB" : !snap.initialized ? "INIT" : valid ? "TRACKING" : "COASTING";
@@ -624,14 +683,14 @@ int main(int argc, char **argv) try {
     snprintf(line, sizeof line,
              "{\"k\":\"p\",\"t\":%lld,\"p\":[%.9g,%.9g,%.9g],\"q\":[%.9g,%.9g,%.9g,%.9g],\"s\":\"%s\",\"valid\":%d,\"e\":%ld,\"lat\":%.3f,\"age\":%.1f,"
              "\"still\":%d,\"st\":%.3g,\"sp\":%.3g,\"rs\":%ld,\"lk\":%d,\"cf\":%.3g}",
-             (long long)h.t_ns, p.x(), p.y(), p.z(), q.w(), q.x(), q.y(), q.z(), state, valid, arg["reloc_v3"] > 0 ? (long)snap.world : resets, latency_ms,
+             (long long)h.t_ns, p.x(), p.y(), p.z(), q.w(), q.x(), q.y(), q.z(), state, valid, k_reloc_v3 > 0 ? (long)snap.world : resets, latency_ms,
              snap.initialized ? (sample.t - snap.nav.t) * 1e3 : -1.0, (int)still, std::min(snap.sig_tilt, 99.0), std::min(snap.sig_pos, 99.0), resets,
              (int)(valid && snap.locked), std::min(snap.conf, 99.0));
     print_line(line);
     ++poses;
 
     // Pérdida prolongada, divergencia o estado absurdo: estimador nuevo (nueva época; hay que volver a anclar el suelo).
-    if (snap.initialized && ((invalid_since >= 0 && sample.t - invalid_since > arg["lost_reset_s"]) || nav.v.norm() > arg["max_speed"] ||
+    if (snap.initialized && ((invalid_since >= 0 && sample.t - invalid_since > k_lost_reset_s) || nav.v.norm() > k_max_speed ||
                              (diverged && sample.t - still_moving_since > 1.5))) {
       divergences += diverged;
       invalid_since = -1, still_moving_since = -1;
