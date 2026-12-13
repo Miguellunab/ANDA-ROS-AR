@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from evaluate import angle, evaluate, gt_rotations, rotations
-from run import ECO, IMAGE, prepare_config
+from run import ECO, IMAGE, UNOQ, prepare_config
 from metrics import rigid_align, series  # evaluate.py deja vio_lab en sys.path
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +34,9 @@ PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vi
                  # v3 = dos capas: odometría inmediata + mapa con consenso, enmascaramiento perceptivo y mapa persistente.
                  "v3": ("localhost/anda-vio:v3", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"]),
                  # lite = el mismo motor y la misma capa de mapa v3 sobre el estimador ligero de lite_vio.h (sin OpenVINS en la odometría).
-                 "lite": ("localhost/anda-vio:lite", ["backend=1", "reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
+                 "lite": ("localhost/anda-vio:lite", ["backend=1", "reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"]),
+                 # unoq = v3 (OpenVINS) con las optimizaciones de unoq/; misma imagen que lite.
+                 "unoq": ("localhost/anda-vio:lite", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
 
 
 def quat_matrix(q):
@@ -439,13 +441,13 @@ def main():
     cli.add_argument("output", nargs="?")
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--core", type=int, help="fija el motor a un núcleo")
-    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="v3", help="v3: dos capas con mapa persistente (por defecto); lite: misma capa de mapa sobre el estimador ligero; v2 y v1: referencias")
+    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="lite", help="lite: estimador ligero con la capa de mapa de v3 (por defecto); v3 y unoq: OpenVINS con la misma capa de mapa (alternativa); v2 y v1: referencias")
     cli.add_argument("--height", type=float, default=1.4, help="altura supuesta de la cámara sobre el suelo (m)")
     args, extra = cli.parse_known_args()
     if args.output and "=" in args.output:
         extra.insert(0, args.output)
         args.output = None
-    bad = [x for x in extra if "=" not in x or any(c not in "abcdefghijklmnopqrstuvwxyz_=@:.0123456789" for c in x)]
+    bad = [x for x in extra if "=" not in x or any(c.lower() not in "abcdefghijklmnopqrstuvwxyz_=@:.0123456789" for c in x)]
     if bad or (args.mode == "bench" and not args.output):
         cli.error(f"argumentos no válidos: {bad}" if bad else "bench necesita SALIDA")
     key = lambda x: x.split("=")[0]
@@ -459,7 +461,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anda-live-") as tmp:
         config = Path(tmp) / "config"
         if rig:
-            prepare_config(rig, {**ECO, **args.yaml}, config)
+            prepare_config(rig, {**(UNOQ if args.profile == "unoq" else ECO), **args.yaml}, config)
         (serve if args.mode == "serve" else bench)(args, config, rig)
 
 

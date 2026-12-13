@@ -11,3 +11,5 @@
 8. **[2026-12-13] No compartir etiqueta de imagen con un barrido en curso** — compilar variantes como `:litedev` y retaguear al acabar; `sweep.py` usa la imagen del perfil en cada corrida que arranca.
 9. **[2026-12-13] Sin python3 en el contenedor Debian** — parchear con Edit/`sed -i`; un `perl` sin entrada redirigida se queda esperando stdin hasta el timeout.
 10. **[2026-12-13] `podman build --cpuset-cpus` falla (sin controlador cpuset en rootless)** — limitar con `nice` en su lugar.
+
+11. **[2026-12-13] Flujo grabado + `sync=1`** — comparación determinista y rápida del motor (`unoq/make_stream.sh`); OpenVINS sale sin mensaje ante una opción inválida (nivel SILENT).

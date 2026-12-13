@@ -1,0 +1,17 @@
+# Cadena de compilación cruzada x86-64 -> ARM64 (Cortex-A53) para el UNO Q. Contexto: research/anda_vio/unoq
+# Solo dependencias y fuentes fijadas; la compilación la hace cross_build.sh (build.sh la lanza).
+# Debian bookworm: Ceres 2.1 y Eigen 3.4 como la referencia x86. OpenCV se compila a la misma versión 4.5.4.
+FROM docker.io/library/debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+RUN dpkg --add-architecture arm64 && apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates git cmake ninja-build file qemu-user crossbuild-essential-arm64 \
+    libeigen3-dev libceres-dev:arm64 libboost-filesystem-dev:arm64 libboost-system-dev:arm64 \
+    libboost-thread-dev:arm64 libboost-date-time-dev:arm64 zlib1g-dev:arm64 libpng-dev:arm64 && \
+    rm -rf /var/lib/apt/lists/*
+ARG OPENVINS_REV=69488123ed9362dd44b6f28e7f4680abbff1442b
+ARG OPENCV_REV=4.5.4
+RUN git clone -q --depth=1 --branch "$OPENCV_REV" https://github.com/opencv/opencv.git /src/opencv
+RUN git init -q /src/openvins && cd /src/openvins && \
+    git fetch -q --depth=1 https://github.com/rpng/open_vins.git "$OPENVINS_REV" && git checkout -q --detach FETCH_HEAD
+COPY patch_openvins.sh /src/
+RUN /src/patch_openvins.sh /src/openvins
