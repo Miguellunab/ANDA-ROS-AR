@@ -2,7 +2,7 @@
 
 Las reglas para cualquier agente (Claude, Codex, AGY) están en [AGENTS.md](AGENTS.md). Metodología completa en [docs/BRANCHING.md](docs/BRANCHING.md). Léelas antes de crear ramas, commits o tags.
 
-Crea los worktrees solo en `~/Documentos/ANDA ROS AR/worktrees/` (regla 8 de AGENTS.md), aunque tu herramienta proponga otra ruta. El código VIO experimental está en [research/anda_vio](research/anda_vio/README.md).
+Crea los worktrees solo en `~/Documentos/ANDA ROS AR/worktrees/` (regla 8 de AGENTS.md), aunque tu herramienta proponga otra ruta. El código VIO está en [research/anda_vio](research/anda_vio/README.md): candidato principal ANDA VIO Lite, OpenVINS como alternativa. Pruebas en el UNO Q con VITURE: [docs/PRUEBAS_UNOQ_VITURE.md](docs/PRUEBAS_UNOQ_VITURE.md).
 
 ## Retomar la evaluación VIO en Fedora
 

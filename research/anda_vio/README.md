@@ -1,6 +1,55 @@
-# ANDA VIO experimental
+# ANDA VIO
 
-OpenVINS (`6948812`, **GPL-3.0**) con visión estéreo decimada y pose causal a ritmo de IMU (200 Hz). Funciona offline y en tiempo real con un simulador de dispositivo; no está integrado en ANDA ni validado con las VITURE.
+Odometría visual-inercial estéreo propia para ANDA, sin ROS, con pose a ritmo de IMU (200 Hz), capa de mapa con relocalización y mundo persistente. Corre offline, en tiempo real con un simulador de dispositivo y, compilada para ARM64, en el Arduino UNO Q. **No está integrada en la app ANDA ni validada todavía con las VITURE ni en la placa.**
+
+## Estado consolidado (13 dic 2026)
+
+- **Candidato principal: ANDA VIO Lite** (`--profile lite`, `backend=1`): estimador propio de `lite_vio.h` (código propio sobre Eigen y OpenCV) con la capa de mapa de v3. Es el perfil por defecto de `live.py` y de los scripts de la placa.
+- **Alternativa intercambiable: OpenVINS** con la misma capa de mapa (`--profile v3`, o `unoq` con las optimizaciones de Sonnet; en la placa `PROFILE=openvins` / `--profile openvins`). Mismo binario, mismo protocolo y misma salida.
+- **Pruebas físicas:** guía paso a paso en [docs/PRUEBAS_UNOQ_VITURE.md](../../docs/PRUEBAS_UNOQ_VITURE.md). Paquete ARM64 y flujo de banco en [dist/](dist/LEEME.md) (Git LFS).
+
+| Pieza | Archivo |
+|---|---|
+| Motor (hilos IMU/visión, estados, reinicios, salida JSON) | `engine.cpp`, protocolo `stream.h` |
+| Estimador Lite | `lite_vio.h` |
+| Capa de mapa (relocalización, consenso, mundo persistente) | `relocal.h` |
+| Simulador de dispositivo, visor y banco | `sim.cpp`, `live.py`, `viewer.html`, `sweep.py`, `anchor_metrics.py` |
+| Placa y VITURE | `unoq/`: build cruzada, banco, puente RAW, `anda_calib`, `rig_to_kalibr.py`, `carina_check.sh`, `run_live.sh`, `loop_check.py` |
+
+### Cambios de la consolidación
+
+1. **Fusión** de Lite (`agent/claude/vio-lite`, 34e51ba) y del perfil unoq de Sonnet (`agent/claude/vio-unoq`, cf6d609): Hamming con popcount, constantes del bucle de IMU, `sync=1`, `imu_hz`, máscara reutilizada, parche de OpenVINS sin visualización ROS y build cruzada para el A53 con LTO y PGO. Una sola imagen x86 (`Containerfile`, `:lite`) para todos los perfiles.
+2. **Reinicio en movimiento** (`lite_vi=1`): si al arrancar hay movimiento claro (≥ 0,3 m/s o ≥ 30 °/s), la estéreo del primer cuadro da puntos 3D, PnP da la pose de los siguientes ~0,45 s y una alineación lineal con el giróscopo y la doble integral del acelerómetro estima velocidad y gravedad (`p_k = v0·t − ½·g·t² + α_k`, como VINS-Mono pero sin escala). Comprueba que el giro visual cuadre con el giróscopo, que |g| ≈ 9,81 y el residuo. Quieto o despacio se usa el arranque anterior. Tras un reinicio parte de los sesgos del último estado sano (`lite_prior=1`).
+3. **Poses dudosas** (`lite_suspect=1`): tres cuadros seguidos con la mayoría de medidas rechazadas o sin apoyo apagan la salida (`valid=0`); sesgos fuera de rango o velocidad sin observar reinician el estimador al momento. Eventos `{"k":"i"}` (modo de arranque y velocidad) y `{"k":"b"}` (motivo); NIS medio y contadores en la línea `end`.
+4. **Herramientas VITURE**: `anda_calib info|imucam`, `rig_to_kalibr.py`, `carina_check.sh`, `run_live.sh`, `loop_check.py`; el puente acepta `--acc-scale`, `--gyro-scale` y `--gyro-first`.
+
+### Resultados (x86, no son cifras del UNO Q)
+
+Ryzen 7 5700, simulador ×2, 4 corridas en paralelo con un núcleo cada una, **2 repeticiones**; media de room1/2/3/5 y MH01, más room2 y MH01 con los cinco fallos. Barridos en `Cache/vio/runs/final/{base,vi5,abl}`.
+
+| | a3 (°) | a10 (°) | a10 p95 (°) | ATE (m) | 1.ª pose (s) | válida (%) | reinicios | mundo recuperado (%) | CPU (% núcleo) | act. p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Lite fusionado (antes) | 0,526 | 0,767 | 2,01 | 0,046 | 0,67 | 98,2 | 0,71 | 65,3 | 4,4 | 4,8 |
+| **Lite consolidado** | 0,535 | 0,713 | 2,13 | 0,047 | 0,74 | 97,7 | **0,57** | **68,3** | 4,3 | 4,7 |
+| sin arranque en movimiento | 0,516 | 0,722 | 1,96 | 0,047 | 0,69 | 97,7 | 0,93 | 64,1 | 4,5 | 4,6 |
+
+- **room2 con fallos** (caminando a 1,15 m/s y girando 40–60 °/s al reconectar): 3 → 2 reinicios (el mínimo: desconexión y pérdida de IMU obligan) y el mundo vuelve en el 71,4 % de las pérdidas frente al 62,5 %. Los dos arranques estiman 1,08–1,12 m/s. Sin el arranque en movimiento: 4,5 reinicios y 59 %. Este resultado se repitió en todas las variantes probadas.
+- a3, a10, ATE y CPU no cambian más allá del ruido entre corridas (±0,05–0,1°). MH01 sigue siendo la secuencia más débil (a10 ≈ 1,1°; relocalización global que no engancha en la nave).
+- La detección de poses dudosas apaga ~0,5 % del tiempo en secuencias limpias y baja el ATE de las poses válidas (0,045 → 0,042 m en la ablación). No ha producido reinicios espurios tras subir el límite de sesgo de giróscopo a 0,3 rad/s (EuRoC tiene ~0,1 rad/s reales).
+- `anda_calib imucam` sobre 40 s de room1 recupera la rotación IMU–cámara de TUM-VI con ~0,5° y desfase 0 (el dataset está sincronizado por hardware).
+- **ARM64**: el paquete final (PGO con Lite y OpenVINS) ejecutado bajo qemu sobre el flujo de banco da lo mismo que x86 (a3 0,572 frente a 0,574°, a10 1,31 frente a 1,30°, mismas actualizaciones y primera pose). Bajo emulación Lite gastó 29 s de CPU para 40 s de datos y OpenVINS 71 s: proporción orientativa, **no** es una medida del A53.
+
+Probado y descartado en esta ronda: alineación en movimiento también a baja velocidad (en MH01, quieto pero con vibración, empeoraba el arranque); límite de sesgo de 0,1 rad/s (reinicios espurios en EuRoC); reiniciar por 15 cuadros sin apoyo (reiniciaba durante 5 s de oscuridad, de la que el filtro vuelve solo); `lost_reset_s=3` (más reinicios y peor retorno del mundo en MH01).
+
+Pendiente: medir en el A53 (coste, cuadros perdidos, temperatura), puente con las gafas reales, calibración de la unidad, escenas dinámicas y cambios de luz, y eliminar la dependencia de OpenVINS para leer la calibración en el perfil Lite.
+
+## Historia
+
+Las secciones siguientes documentan, en orden, cómo se llegó aquí. Las cifras de cada una son de su momento.
+
+## v1: OpenVINS con salida causal (12 dic 2026)
+
+OpenVINS (`6948812`, **GPL-3.0**) con visión estéreo decimada y pose causal a ritmo de IMU (200 Hz).
 
 ## Usar
 
@@ -10,8 +59,8 @@ Requiere las imágenes y datasets de [vio_lab](../vio_lab/README.md).
 cd research/anda_vio
 podman build -t localhost/anda-vio:exp .
 V="$HOME/Documentos/ANDA ROS AR/Cache/vio"
-./run.py tumvi "$V/datasets/dataset-room1_512_16" "$V/anda-vio/demo"            # perfil eco
-"$V/metrics-env/bin/python" evaluate.py "$V/datasets/dataset-room1_512_16" "$V/anda-vio/demo"
+./run.py tumvi "$V/datasets/dataset-room1_512_16" "$V/runs/v1/demo"            # perfil eco
+"$V/metrics-env/bin/python" evaluate.py "$V/datasets/dataset-room1_512_16" "$V/runs/v1/demo"
 ```
 
 Perfiles: `original` (config upstream, todas las imágenes), `eco` (10 Hz), `min` (6,7 Hz). Parámetros `clave=valor`: `stride`, `latency_ms` (30), `smooth_ms`, `smooth_rot_ms`, `min_support`, `blackout_s`, `blackout_len`, o claves del YAML de OpenVINS.
@@ -112,7 +161,7 @@ Apagón (imágenes negras desde t=80 s, `eco`): `valid` cae a los 0,44–0,63 s 
 - El umbral `min_support=4` se ajustó sobre estas dos secuencias; el apagón es la única pérdida probada.
 - Falta: calibración VITURE por unidad, puente con el dispositivo real, detección del plano del suelo y medición en el hardware.
 
-## v3: odometría inmediata + mapa con consenso (13 dic 2026, experimental, perfil por defecto)
+## v3: odometría inmediata + mapa con consenso (13 dic 2026)
 
 `live.py` usa por defecto `--profile v3` (construir con `podman build -t localhost/anda-vio:v3 .`; imagen `localhost/anda-vio:v3`, `reloc=1 reloc_v3=1 keep_map=1 mask=1 reloc_rinf=30`). v1 (`:exp`) y v2 (`:v2`) siguen como referencias con `--profile v1|v2`; con las claves v3 apagadas el motor reproduce v2.
 
@@ -142,7 +191,7 @@ Pendiente: tras «Desconectar 3 s» en el visor hubo dos reinicios seguidos en v
 
 ## Lite: estimador ligero con la capa de mapa de v3 (13 dic 2026, experimental)
 
-`--profile lite` (imagen `localhost/anda-vio:lite`, `podman build -t localhost/anda-vio:lite .`) usa el mismo motor, protocolo, salida y capa de mapa que v3, pero cambia OpenVINS por `lite_vio.h` en la odometría (`backend=1`). `backend=0` (por defecto) conserva el camino de OpenVINS, así que v3 se reproduce igual que antes. El perfil por defecto de `live.py` sigue siendo v3.
+`--profile lite` (imagen `localhost/anda-vio:lite`, `podman build -t localhost/anda-vio:lite .`) usa el mismo motor, protocolo, salida y capa de mapa que v3, pero cambia OpenVINS por `lite_vio.h` en la odometría (`backend=1`). `backend=0` (por defecto) conserva el camino de OpenVINS, así que v3 se reproduce igual que antes..
 
 **Estimador** (`lite_vio.h`, unas 600 líneas, solo Eigen y OpenCV):
 
@@ -212,7 +261,7 @@ PYTHON="$V/metrics-env/bin/python" unoq/make_stream.sh "$V/datasets/dataset-room
 
 Salida: `Cache/vio/unoq/work/anda-vio-unoq.tar.gz`, con sus bibliotecas, cargador y `MANIFEST.txt`. La imagen base, OpenCV y OpenVINS van fijados; los paquetes apt de bookworm no, así que no es idéntica bit a bit. El entrenamiento de PGO es room1: medir con otra secuencia.
 
-### Probar mañana en la placa
+### Probar en la placa (sustituido por la guía [docs/PRUEBAS_UNOQ_VITURE.md](../../docs/PRUEBAS_UNOQ_VITURE.md))
 
 Copiar el paquete y `bench-room3/` (600 MB). Cerrar ANDA y Carina para la primera medida.
 
