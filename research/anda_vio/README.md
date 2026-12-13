@@ -67,9 +67,9 @@ Tras oscuridad de 1 s o 2 s sin cámaras vuelve solo en 0,1–1,2 s. Tras descon
 
 El motor es C++ con entrada por stdin y sin ROS. Falta compilarlo en aarch64 y medirlo en la placa (las cifras de x86 no sirven para los A53), un puente del SDK VITURE que emita `stream.h` con `sent_ns` a la llegada, y la calibración por unidad en formato Kalibr.
 
-## v2: mapa local y relocalización (12 dic 2026, experimental)
+## v2: mapa local y relocalización (12 dic 2026, experimental; referencia)
 
-`live.py` usa por defecto el perfil `v2` (imagen `localhost/anda-vio:v2`, `reloc=1 reloc_rinf=100`). La versión anterior sigue disponible con `--profile v1` (imagen `:exp`). Con las claves v2 apagadas el motor nuevo reproduce v1.
+El perfil `v2` usa la imagen `localhost/anda-vio:v2` con `reloc=1 reloc_rinf=100`. La versión anterior sigue disponible con `--profile v1` (imagen `:exp`). Con las claves v2 apagadas el motor nuevo reproduce v1.
 
 - **Relocalización** (`relocal.h`): keyframes cada 0,4 m o 20° con ORB de la cámara izquierda triangulados con la derecha. Al volver a una zona (pasados 3 s), proyecta sus puntos con la pose predicha, los empareja en una ventana de 24 px y PnP-RANSAC selecciona inliers. Un ajuste ponderado de 4 GDL (guiñada y traslación; la gravedad ya fija la inclinación) alimenta un Kalman sobre la corrección VIO → mundo. La corrección se muestra suavizada (500 ms).
 - **Otras claves del motor** (apagadas por defecto, neutras en las pruebas): `warm_init`, `tilt_sigma_deg`, `hold_still`, `smooth_rot_ms`, `jump_deg`, `still_vel`, `vision_hz_fast`, `reloc_rate_dps`.
@@ -111,3 +111,31 @@ Apagón (imágenes negras desde t=80 s, `eco`): `valid` cae a los 0,44–0,63 s 
 - `smooth_ms` reduce el salto máximo (30→12 mm TUM, 64→9 mm EuRoC) a cambio de saltos típicos algo mayores en TUM (p99 3,7→6,4 mm).
 - El umbral `min_support=4` se ajustó sobre estas dos secuencias; el apagón es la única pérdida probada.
 - Falta: calibración VITURE por unidad, puente con el dispositivo real, detección del plano del suelo y medición en el hardware.
+
+## v3: odometría inmediata + mapa con consenso (13 dic 2026, experimental, perfil por defecto)
+
+`live.py` usa por defecto `--profile v3` (construir con `podman build -t localhost/anda-vio:v3 .`; imagen `localhost/anda-vio:v3`, `reloc=1 reloc_v3=1 keep_map=1 mask=1 reloc_rinf=30`). v1 (`:exp`) y v2 (`:v2`) siguen como referencias con `--profile v1|v2`; con las claves v3 apagadas el motor reproduce v2.
+
+Diagnóstico de v2: aplicaba ~3 correcciones por segundo, cada una de una sola medida (discrepancia mediana 0,48°), e interpolaba la guiñada alrededor del origen del mundo, lo que desplazaba temporalmente las líneas lejos de él. v3 separa las capas:
+
+- **Capa inmediata**: la odometría de v1 a 200 Hz, sin cambios.
+- **Capa de mapa** (`relocal.h`): las medidas de relocalización se agrupan en lotes de ~1 s. Solo corrige lo que respaldan al menos dos medidas coherentes con la mediana, y cada keyframe cuenta una vez porque sus medidas comparten error. Las discrepancias grandes que confirman varias zonas del mapa se aplican enteras (re-enganche). Con el mapa enganchado y coherente se consulta a 1 Hz.
+- **Aplicación perceptiva** (`mask=1`): la diferencia entre la corrección del mapa y la mostrada se expresa alrededor del usuario y se aplica a 0,15°/s + 8 % del giro de cabeza (5 mm/s + 5 % de la velocidad lineal). Con la cabeza quieta casi no se mueve el mundo; un salto mayor de 3° o 30 cm se muestra con 0,15 s en negro.
+- **Mapa persistente** (`keep_map=1`): tras un reinicio del estimador el mapa se conserva. Una relocalización global (ORB contra todos los keyframes, PnP-RANSAC, la inclinación debe cuadrar con la gravedad y dos candidatos coherentes) devuelve la pose al mundo anterior: `e` vuelve a su valor y el visor restaura las líneas. Si en 12 s de seguimiento no aparece, se abandona el mapa.
+- **Higiene del mapa**: un punto que deja de emparejarse estando en imagen (5 fallos, casi ningún acierto) se ignora, lo que cubre objetos movidos. Al llenarse el mapa se elimina el keyframe más redundante, no el más antiguo.
+- **Salida**: `e` = mundo, `rs` = reinicios, `lk` = enganchado al mapa (corrección confirmada en los últimos 2,5 s), `cf` = incertidumbre de la corrección vista a 2 m (grados).
+
+Resultados (Ryzen, simulador ×3, 4 corridas en paralelo con un núcleo cada una, **2 repeticiones**). Media de room1/3/5 y MH01 (desarrollo) más room2 (independiente, nunca usada para ajustar):
+
+| | a3 (°) | a10 (°) | a30 (°) | ATE (m) | CPU (% núcleo) |
+|---|---:|---:|---:|---:|---:|
+| v1 | 0,475 | 0,773 | 1,60 | 0,092 | 11,8 |
+| v2 | 0,522 | 0,657 | 0,867 | 0,056 | 14,5 |
+| **v3** | **0,486** | **0,653** | **0,859** | **0,056** | **13,3** |
+| v3 sin `mask` (suavizado de v2) | 0,521 | 0,704 | 0,893 | 0,055 | 13,1 |
+
+En room2 sola: v3 a3 0,44 / a30 0,53, v2 0,40 / 0,50, v1 0,46 / 2,16. Con los cinco fallos en room2, el mundo vuelve tras el 73 % de las pérdidas (v1 y v2: 60 %); tras desconectar, el estimador nuevo se engancha al mapa en <1 s desde que sigue. En MH01 con fallos la relocalización global no engancha (nave grande, puntos lejanos): abandona el mapa y se comporta como v1.
+
+Probado y descartado: actualización robusta en vez de re-enganche (`robust=1`, sin mejora clara), odometría más ligera (sin calibración de intrínsecos y 15 puntos SLAM: −0,6 puntos de CPU, peor en room2) y arranque en caliente tras reinicio (`warm_init=3`, peor a3/a10). Barridos en `Cache/vio/runs/v3/{cmp1,lean,ablate}`; `sweep.py` acepta `nombre@perfil:clave=valor` y añade `slip` (velocidad aparente del anclaje con la cabeza casi quieta) y `ret` (error de un anclaje anterior a una pérdida cuando vuelve su mundo).
+
+Pendiente: tras «Desconectar 3 s» en el visor hubo dos reinicios seguidos en vez de uno (en el banco, uno). La relocalización global no se ha probado con cambios de iluminación ni escenas dinámicas reales. Sigue faltando el puente VITURE → `stream.h`, la calibración por unidad y la medida en el UNO Q.

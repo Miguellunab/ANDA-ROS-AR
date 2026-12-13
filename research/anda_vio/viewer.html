@@ -106,7 +106,7 @@ es.onmessage=e=>{
   $('numbers').innerHTML=d.error?'<pre></pre>':[
     ['Latencia IMU→pose',pose&&n(pose.lat,' ms',2)],['Antigüedad de la corrección visual',pose&&pose.age>=0?n(pose.age,' ms',0):'—'],
     ['CPU del motor',n(s.cpu,' % de un núcleo')],['Visión',n(s.vis_hz,' Hz')],['Actualización visual',n(s.upd_ms,' ms')],
-    ['Apoyo visual',s.sup??'—'],['Reinicios',pose?pose.e:0],['Error de línea',n(lineErr,'°',2)]].map(([k,v])=>`<span><b>${k}:</b> ${v??'—'}</span>`).join('');
+    ['Apoyo visual',s.sup??'—'],['Reinicios',pose?(pose.rs??pose.e):0],['Mapa',pose&&pose.lk!==undefined?(pose.lk?'enganchado':'—'):'—'],['Error de línea',n(lineErr,'°',2)]].map(([k,v])=>`<span><b>${k}:</b> ${v??'—'}</span>`).join('');
   if(d.error)$('numbers').firstChild.textContent=d.error;
   drawViews();drawMap(d.path,d.refpath);drawAtt();
 };

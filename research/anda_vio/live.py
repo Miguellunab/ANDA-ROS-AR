@@ -29,8 +29,10 @@ from metrics import rigid_align, series  # evaluate.py deja vio_lab en sys.path
 
 HERE = Path(__file__).resolve().parent
 SIM_ARGS = {"speed", "cam_delay_ms", "preview_hz", "duration", "fault"}  # el resto va al motor; yaml.CLAVE=V a OpenVINS
-# v1 = motor de referencia (imagen :exp). v2 = mapa local de keyframes con relocalización (imagen :v2).
-PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vio:v2", ["reloc=1", "reloc_rinf=100"])}
+# v1 = motor de referencia (imagen :exp). v2 = mapa local de keyframes con relocalización (imagen :v2). v3 = imagen :v3.
+PROFILES_LIVE = {"v1": ("localhost/anda-vio:exp", []), "v2": ("localhost/anda-vio:v2", ["reloc=1", "reloc_rinf=100"]),
+                 # v3 = dos capas: odometría inmediata + mapa con consenso, enmascaramiento perceptivo y mapa persistente.
+                 "v3": ("localhost/anda-vio:v3", ["reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"])}
 
 
 def quat_matrix(q):
@@ -85,7 +87,9 @@ class Reference:
 
 class Floor:
     """Líneas en el suelo ancladas en el mundo estimado. El suelo se supone plano a `height` m bajo la cámara
-    en el momento de anclar: no hay detección de suelo. Se re-ancla en cada época o tras 2 s sin seguimiento."""
+    en el momento de anclar: no hay detección de suelo. Se re-ancla en cada época o tras 2 s sin seguimiento.
+    v3: las líneas de un mundo se guardan; si ese mundo vuelve y el motor confirma el enganche al mapa (`lk`),
+    reaparecen donde estaban en vez de re-anclarse (se espera hasta 3 s esa confirmación)."""
 
     def __init__(self, calib, reference, height=1.4):
         self.height, self.ref = height, reference
@@ -95,14 +99,27 @@ class Floor:
 
     def update(self, pose):
         t = pose["t"] * 1e-9
+        saved = self.__dict__.setdefault("saved", {})
         if not pose["valid"]:
             self.invalid_since = t if self.invalid_since is None else self.invalid_since
-            if t - self.invalid_since > 2:
-                self.anchor = None
+            if t - self.invalid_since > 2 and self.anchor:
+                saved[self.anchor["e"]], self.anchor = self.anchor, None
+                self.back_since = None
             return
         self.invalid_since = None
         if self.anchor and self.anchor["e"] == pose["e"]:
             return
+        if self.anchor:
+            saved[self.anchor["e"]], self.anchor = self.anchor, None
+            self.back_since = None
+        if pose["e"] in saved and "lk" in pose:
+            if pose["lk"]:
+                self.anchor = saved.pop(pose["e"])
+                return
+            self.back_since = self.__dict__.get("back_since") or t
+            if t - self.back_since < 3:
+                return
+            del saved[pose["e"]]
         R, p = quat_matrix(pose["q"]), np.array(pose["p"])
         eye = p + R @ (-self.R.T @ self.pic)
         forward = R @ self.R.T[:, 2]
@@ -420,7 +437,7 @@ def main():
     cli.add_argument("output", nargs="?")
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--core", type=int, help="fija el motor a un núcleo")
-    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="v2", help="v2: relocalización (por defecto); v1: versión de referencia")
+    cli.add_argument("--profile", choices=list(PROFILES_LIVE), default="v3", help="v3: dos capas con mapa persistente (por defecto); v2 y v1: referencias")
     cli.add_argument("--height", type=float, default=1.4, help="altura supuesta de la cámara sobre el suelo (m)")
     args, extra = cli.parse_known_args()
     if args.output and "=" in args.output:

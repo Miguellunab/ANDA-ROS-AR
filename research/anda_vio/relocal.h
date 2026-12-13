@@ -31,6 +31,7 @@ struct Correction {
 
 struct RelocStats {
   long queries = 0, matches_ok = 0, rejected = 0, keyframes = 0, few = 0, pairs = 0, pairs_kf = 0;
+  long batches = 0, fused = 0, relocks = 0, inconsistent = 0, global_tries = 0, binds = 0, abandons = 0, culled = 0, dead_pts = 0;
   double last_dp = 0, last_dyaw = 0;
   std::vector<std::array<double, 10>> log; // t, dyaw°, dx, dy, dz, n, chi_fit, mahal, sR, sP
 };
@@ -42,11 +43,21 @@ public:
     double max_dp = 0.3, max_dyaw_deg = 5, px_sigma = 1.5, r_inflate = 2, chi2_gate = 13.3;
     double q_yaw_deg = 0.05, q_pos_m = 0.01; // deriva de la odometría por raíz de segundo
     int min_inliers = 15, max_kf = 400, max_desc = 50;
+    // v3: medidas agrupadas por consenso, consulta adaptativa, higiene del mapa y mapa que sobrevive a los reinicios.
+    int v3 = 0, keep_map = 0, batch_min = 2;
+    int robust = 0;
+    double relock_deg = 2, relock_m = 0.15;
+    double batch_s = 1.0, lock_hz = 1.0, lock_m2 = 4, big_dyaw_deg = 15, big_dp = 1.0, bind_timeout = 12, global_hz = 2;
   } P;
   Correction corr;
   RelocStats stats;
   Eigen::Matrix4d Pc = Eigen::Matrix4d::Zero(); // covarianza de la corrección (guiñada, T)
   double last_t = -1, t_now = 0;
+  // Marco del mundo: `world` es el identificador que ve quien ancla. Tras un reinicio el estimador nuevo vive en un
+  // marco provisional hasta que se engancha al mapa (vuelve a `map_id`) o se abandona el mapa.
+  int world = 0, map_id = 0, next_id = 1;
+  bool bound = true;
+  double last_fuse = -1e9, unbound_healthy = 0, last_global = -1e9;
 
   Relocalizer() : orb(cv::ORB::create(600, 1.2f, 1, 19, 0, 2, cv::ORB::FAST_SCORE, 31, 12)) {}
 
@@ -55,6 +66,34 @@ public:
     corr = Correction();
     Pc.setZero();
     last_t = -1;
+    batch.clear(), cands.clear();
+    pending = false;
+    bound = true, world = map_id = next_id++;
+    last_fuse = -1e9;
+  }
+
+  // Reinicio del estimador: con v3 se conserva el mapa y se busca de nuevo en él.
+  void on_reset() {
+    if (!P.keep_map || kfs.empty())
+      return clear();
+    corr = Correction();
+    Pc.setZero();
+    last_t = -1;
+    batch.clear(), cands.clear();
+    bound = false, world = next_id++;
+    unbound_healthy = 0, last_global = -1e9, last_fuse = -1e9;
+  }
+
+  // ¿Merece la pena consultar el mapa en este cuadro? Enganchado y coherente: a lock_hz; si no, siempre.
+  bool due(double t) const {
+    if (!P.v3 || !bound)
+      return true;
+    const bool locked = t - last_fuse < 3 && last_m2 < P.lock_m2;
+    return !locked || t - last_query >= 1.0 / P.lock_hz;
+  }
+  bool locked(double t) const { return bound && t - last_fuse < 2.5; }
+  double conf_deg() const { // incertidumbre del marco corregido vista a 2 m
+    return std::sqrt(std::max(0.0, Pc(0, 0))) * 180 / M_PI + std::atan(std::sqrt(std::max(0.0, Pc.block<3, 3>(1, 1).trace())) / 2) * 180 / M_PI;
   }
 
   // Par estéreo con su calibración actual (OpenVINS la refina en línea).
@@ -71,8 +110,27 @@ public:
       const double dt = std::max(0.0, t - last_t), qy = P.q_yaw_deg * M_PI / 180;
       Pc.diagonal() += Eigen::Vector4d(qy * qy, P.q_pos_m * P.q_pos_m, P.q_pos_m * P.q_pos_m, P.q_pos_m * P.q_pos_m) * dt;
     }
+    if (P.v3 && last_t >= 0 && !bound)
+      unbound_healthy += std::max(0.0, t - last_t);
     last_t = t_now = t;
     const cv::Mat &left = v.img[0], &mask = v.mask[0];
+    if (!bound) {
+      if (unbound_healthy > P.bind_timeout) { // el mapa no aparece: se empieza otro en el marco actual
+        ++stats.abandons;
+        const int w = world;
+        clear();
+        --next_id, world = map_id = w;
+      } else {
+        if (t - last_global >= 1.0 / P.global_hz) {
+          last_global = t;
+          std::vector<cv::KeyPoint> kps;
+          cv::Mat desc;
+          detect(left, mask, kps, desc);
+          global_match(t, v, kps, desc, R_wi, p_wi);
+        }
+        return;
+      }
+    }
     const auto &cam = v.cam[0];
     const Eigen::Matrix3d &R_ItoC = v.R_ItoC[0];
     const Eigen::Vector3d &p_IinC = v.p_IinC[0];
@@ -108,13 +166,16 @@ public:
     }
     if (best[0]) {
       ++stats.queries;
-      if (best[0] && try_match(*best[0], kps, desc, R_wc, c, Rw, pw, R_ItoC, p_IinC, cam))
+      last_query = t;
+      if (best[0] && try_match(*const_cast<Keyframe *>(best[0]), kps, desc, R_wc, c, Rw, pw, R_ItoC, p_IinC, cam, left.size()))
         ++stats.matches_ok;
-      else if (best[1] && try_match(*best[1], kps, desc, R_wc, c, Rw, pw, R_ItoC, p_IinC, cam))
+      else if (best[1] && try_match(*const_cast<Keyframe *>(best[1]), kps, desc, R_wc, c, Rw, pw, R_ItoC, p_IinC, cam, left.size()))
         ++stats.matches_ok;
     }
     if (!near)
       add_keyframe(t, v, kps, desc, R_wi, p_wi);
+    if (P.v3 && !batch.empty() && (t - batch.front().t >= P.batch_s || (int)batch.size() >= 4))
+      flush(corr.apply(p_wi));
   }
 
   size_t size() const { return kfs.size(); }
@@ -125,11 +186,190 @@ private:
     Eigen::Vector3d c, dir;
     std::vector<Eigen::Vector3d> X; // mundo corregido
     std::vector<double> sz;         // sigma de profundidad estéreo (m)
+    std::vector<uint8_t> hit, miss; // v3: puntos que dejan de verse (objetos movidos, reflejos) se descartan
+    int id = 0;
     Eigen::Matrix4d Pk;             // incertidumbre de la corrección al crearlo
     cv::Mat desc;
   };
   std::vector<Keyframe> kfs;
   cv::Ptr<cv::ORB> orb;
+  struct Meas {
+    double t;
+    Eigen::Vector4d x; // guiñada, traslación (alrededor de pw)
+    Eigen::Matrix4d R, Pk;
+    Eigen::Vector3d pw;
+    int kf;
+  };
+  std::vector<Meas> batch;
+  struct Cand {
+    double t, yaw;
+    Eigen::Vector3d T;
+  };
+  std::vector<Cand> cands;
+  double last_query = -1e9, last_m2 = 1e9;
+  bool pending = false;
+  Eigen::Vector4d pend_x;
+  Eigen::Matrix4d pend_R;
+  int kf_ids = 0;
+
+  static double wrap(double a) { return std::atan2(std::sin(a), std::cos(a)); }
+
+  // Aplica a la corrección un cambio (guiñada d0 alrededor de pivot, traslación d123).
+  void apply(const Eigen::Vector4d &d, const Eigen::Vector3d &pivot) {
+    const Eigen::Matrix3d Rg = Eigen::AngleAxisd(d(0), Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    corr.T = Rg * (corr.T - pivot) + pivot + d.tail<3>();
+    corr.yaw += d(0);
+  }
+
+  // Lote de medidas: solo se corrige con lo que varias medidas coherentes respaldan.
+  void flush(const Eigen::Vector3d &pivot) {
+    ++stats.batches;
+    std::vector<Meas> b;
+    b.swap(batch);
+    // Todas alrededor del mismo pivote (la medida i corrige alrededor de su pw_i).
+    for (auto &m : b) {
+      const Eigen::Matrix3d Rg = Eigen::AngleAxisd(m.x(0), Eigen::Vector3d::UnitZ()).toRotationMatrix();
+      m.x.tail<3>() += (Eigen::Matrix3d::Identity() - Rg) * (m.pw - pivot);
+    }
+    Eigen::Vector4d med;
+    for (int j = 0; j < 4; j++) {
+      std::vector<double> c;
+      for (const auto &m : b)
+        c.push_back(m.x(j));
+      std::nth_element(c.begin(), c.begin() + c.size() / 2, c.end());
+      med(j) = c[c.size() / 2];
+    }
+    Eigen::Matrix4d I = Eigen::Matrix4d::Zero(), Pk = Eigen::Matrix4d::Zero();
+    Eigen::Vector4d iv = Eigen::Vector4d::Zero();
+    std::vector<int> kf_seen;
+    int n = 0;
+    for (const auto &m : b) {
+      const Eigen::Vector4d e = m.x - med;
+      if (e.dot((m.R + m.R).ldlt().solve(e)) > P.chi2_gate)
+        continue;
+      const Eigen::Matrix4d Ri = m.R.inverse();
+      I += Ri, iv += Ri * m.x, Pk += m.Pk, ++n;
+      if (std::find(kf_seen.begin(), kf_seen.end(), m.kf) == kf_seen.end())
+        kf_seen.push_back(m.kf);
+    }
+    if (n < P.batch_min || n < 0.6 * b.size()) {
+      ++stats.inconsistent;
+      return;
+    }
+    // Medidas contra el mismo keyframe comparten su error: se cuentan como una.
+    const Eigen::Matrix4d R = I.inverse() * (double(n) / kf_seen.size());
+    const Eigen::Vector4d x = I.ldlt().solve(iv);
+    Pk /= n;
+    const Eigen::Matrix4d S = Pc + R + Pk;
+    const double m2 = x.dot(S.ldlt().solve(x));
+    last_m2 = m2;
+    const bool big = std::abs(x(0)) * 180 / M_PI > P.relock_deg || x.tail<3>().norm() > P.relock_m;
+    if (m2 <= P.chi2_gate || (P.robust && !big)) {
+      // Discrepancia moderada fuera de la puerta: el filtro estaba sobreconfiado; se corrige con R inflada (Huber),
+      // no de golpe.
+      const Eigen::Matrix4d Sr = m2 <= P.chi2_gate ? S : Eigen::Matrix4d(Pc + (R + Pk) * (m2 / P.chi2_gate));
+      const Eigen::Matrix4d K = Pc * Sr.inverse();
+      apply(K * x, pivot);
+      Pc = (Eigen::Matrix4d::Identity() - K) * Pc;
+      Pc = 0.5 * (Pc + Pc.transpose());
+      ++stats.fused;
+      last_fuse = t_now;
+      stats.log.push_back({t_now, x(0) * 180 / M_PI, x(1), x(2), x(3), (double)n, (double)kf_seen.size(), m2, std::sqrt(R(1, 1)), std::sqrt(Pc(1, 1))});
+      pending = false;
+    } else if (kf_seen.size() >= 2 && n >= 3 && (!P.robust || (pending && (x - pend_x).dot((R + pend_R).ldlt().solve(x - pend_x)) < P.chi2_gate))) {
+      // Varias zonas del mapa y dos lotes seguidos coinciden en una discrepancia grande: la deriva es real.
+      pending = false;
+      apply(x, pivot);
+      Pc = R + Pk;
+      ++stats.relocks;
+      last_fuse = t_now;
+      stats.log.push_back({t_now, x(0) * 180 / M_PI, x(1), x(2), x(3), (double)n, -(double)kf_seen.size(), m2, std::sqrt(R(1, 1)), std::sqrt(Pc(1, 1))});
+    } else {
+      if (P.robust && kf_seen.size() >= 2 && n >= 3)
+        pending = true, pend_x = x, pend_R = R + Pk;
+      ++stats.rejected;
+    }
+  }
+
+  // Relocalización sin pose previa (tras un reinicio): ORB contra todos los keyframes, PnP-RANSAC, comprobación de
+  // que la diferencia con la odometría es solo guiñada (la gravedad fija la inclinación) y dos candidatos coherentes.
+  void global_match(double t, const View &v, const std::vector<cv::KeyPoint> &kps, const cv::Mat &desc, const Eigen::Matrix3d &R_wi,
+                    const Eigen::Vector3d &p_wi) {
+    ++stats.global_tries;
+    if ((int)kps.size() < P.min_inliers || kfs.empty())
+      return;
+    cv::BFMatcher bf(cv::NORM_HAMMING);
+    // Preselección barata: 64 descriptores de cada keyframe.
+    std::vector<std::pair<int, int>> score;
+    for (size_t k = 0; k < kfs.size(); k++) {
+      const cv::Mat &d = kfs[k].desc;
+      if (d.rows < 2 * P.min_inliers)
+        continue;
+      std::vector<std::vector<cv::DMatch>> mm;
+      bf.knnMatch(d.rowRange(0, std::min(64, d.rows)), desc, mm, 2);
+      int good = 0;
+      for (const auto &m : mm)
+        good += m.size() == 2 && m[0].distance <= P.max_desc && m[0].distance < 0.8 * m[1].distance;
+      score.emplace_back(-good, (int)k);
+    }
+    std::sort(score.begin(), score.end());
+    const auto &cam = v.cam[0];
+    const double f = std::max(1.0, cam->get_K()(0, 0));
+    for (size_t r = 0; r < std::min<size_t>(3, score.size()); r++) {
+      if (-score[r].first < 8)
+        break;
+      Keyframe &k = kfs[score[r].second];
+      std::vector<std::vector<cv::DMatch>> mm;
+      bf.knnMatch(k.desc, desc, mm, 2);
+      std::vector<cv::Point3f> obj;
+      std::vector<cv::Point2f> img;
+      for (const auto &m : mm)
+        if (m.size() == 2 && m[0].distance <= P.max_desc && m[0].distance < 0.8 * m[1].distance) {
+          const auto &X = k.X[m[0].queryIdx];
+          obj.emplace_back(X.x(), X.y(), X.z());
+          img.push_back(cam->undistort_cv(kps[m[0].trainIdx].pt));
+        }
+      if ((int)obj.size() < 2 * P.min_inliers)
+        continue;
+      cv::Mat rvec, tvec;
+      std::vector<int> inl;
+      if (!cv::solvePnPRansac(obj, img, cv::Mat::eye(3, 3, CV_64F), cv::noArray(), rvec, tvec, false, 200, 3 * P.px_sigma / f, 0.99, inl,
+                              cv::SOLVEPNP_EPNP) ||
+          (int)inl.size() < 2 * P.min_inliers || inl.size() < 0.4 * obj.size())
+        continue;
+      cv::Mat Rcv;
+      cv::Rodrigues(rvec, Rcv);
+      Eigen::Matrix3d R_cw;
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          R_cw(i, j) = Rcv.at<double>(i, j);
+      const Eigen::Vector3d t_cw(tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2));
+      const Eigen::Matrix3d R_wc_old = R_cw.transpose();
+      const Eigen::Vector3d c_old = -R_wc_old * t_cw;
+      const Eigen::Matrix3d R_wc_new = R_wi * v.R_ItoC[0].transpose();
+      const Eigen::Vector3d c_new = p_wi - R_wc_new * v.p_IinC[0];
+      const Eigen::Matrix3d D = R_wc_old * R_wc_new.transpose();
+      if (std::acos(clamp1(D(2, 2))) * 180 / M_PI > 3)
+        continue; // la inclinación no cuadra con la gravedad: emparejamiento falso
+      Cand c{t, std::atan2(D(1, 0), D(0, 0)), Eigen::Vector3d::Zero()};
+      c.T = c_old - Eigen::AngleAxisd(c.yaw, Eigen::Vector3d::UnitZ()) * c_new;
+      for (const auto &o : cands)
+        if (t - o.t < 4 && t > o.t && std::abs(wrap(o.yaw - c.yaw)) * 180 / M_PI < 2 && (o.T - c.T).norm() < 0.15) {
+          corr.yaw = c.yaw, corr.T = c.T;
+          const double sy = 1.0 * M_PI / 180;
+          Pc = Eigen::Vector4d(sy * sy, 0.05 * 0.05, 0.05 * 0.05, 0.05 * 0.05).asDiagonal();
+          bound = true, world = map_id;
+          cands.clear();
+          ++stats.binds;
+          last_fuse = t;
+          return;
+        }
+      cands.push_back(c);
+      while (!cands.empty() && t - cands.front().t > 4)
+        cands.erase(cands.begin());
+      return;
+    }
+  }
 
   void detect(const cv::Mat &img, const cv::Mat &mask, std::vector<cv::KeyPoint> &kps, cv::Mat &desc) {
     // BRIEF sin orientación y a una sola escala: la cabeza apenas gira en roll y se vuelve a distancias parecidas.
@@ -165,6 +405,7 @@ private:
     k.c = corr.apply(p_wi) - R_wc * v.p_IinC[0];
     k.dir = R_wc.col(2);
     k.Pk = Pc;
+    k.id = ++kf_ids;
     std::vector<int> rows;
     for (size_t i = 0; i < kl.size(); i++) {
       const cv::Point2f n = v.cam[0]->undistort_cv(kl[i].pt);
@@ -210,14 +451,26 @@ private:
     for (size_t r = 0; r < rows.size(); r++)
       dl.row(rows[r]).copyTo(k.desc.row(r));
     stats.pairs_kf += rows.size();
-    if ((int)kfs.size() >= P.max_kf)
+    k.hit.assign(rows.size(), 0), k.miss.assign(rows.size(), 0);
+    if ((int)kfs.size() >= P.max_kf && P.v3) { // se descarta el más redundante, no el más antiguo
+      size_t worst = 0;
+      double wd = 1e9;
+      for (size_t a = 0; a < kfs.size(); a++)
+        for (size_t b = a + 1; b < kfs.size(); b++) {
+          const double d = (kfs[a].c - kfs[b].c).norm() + std::acos(clamp1(kfs[a].dir.dot(kfs[b].dir))) * 180 / M_PI / 30;
+          if (d < wd)
+            wd = d, worst = kfs[a].X.size() < kfs[b].X.size() ? a : b;
+        }
+      kfs.erase(kfs.begin() + worst);
+      ++stats.culled;
+    } else if ((int)kfs.size() >= P.max_kf)
       kfs.erase(kfs.begin());
     kfs.push_back(std::move(k));
     ++stats.keyframes;
   }
-  bool try_match(const Keyframe &k, const std::vector<cv::KeyPoint> &kps, const cv::Mat &desc, const Eigen::Matrix3d &R_wc,
+  bool try_match(Keyframe &k, const std::vector<cv::KeyPoint> &kps, const cv::Mat &desc, const Eigen::Matrix3d &R_wc,
                  const Eigen::Vector3d &c, const Eigen::Matrix3d &Rw, const Eigen::Vector3d &pw, const Eigen::Matrix3d &R_ItoC,
-                 const Eigen::Vector3d &p_IinC, const std::shared_ptr<ov_core::CamBase> &cam) {
+                 const Eigen::Vector3d &p_IinC, const std::shared_ptr<ov_core::CamBase> &cam, cv::Size size) {
     std::vector<cv::Point3f> obj;
     std::vector<cv::Point2f> img;
     std::vector<int> idx;
@@ -225,7 +478,10 @@ private:
       const Eigen::Vector3d pc = R_wc.transpose() * (k.X[i] - c);
       if (pc.z() < 0.2)
         continue;
+      if (P.v3 && k.miss[i] >= 5 && k.miss[i] > 3 * k.hit[i])
+        continue; // punto que ya no está
       const Eigen::Vector2d uv = cam->distort_d(pc.head<2>() / pc.z());
+      const bool inside = uv.x() > 8 && uv.y() > 8 && uv.x() < size.width - 8 && uv.y() < size.height - 8;
       int best = -1, d1 = 256, d2 = 256;
       for (size_t j = 0; j < kps.size(); j++) {
         const double dx = kps[j].pt.x - uv.x(), dy = kps[j].pt.y - uv.y();
@@ -237,8 +493,11 @@ private:
         else if (d < d2)
           d2 = d;
       }
-      if (best < 0 || d1 > P.max_desc || d1 > 0.8 * d2)
+      if (best < 0 || d1 > P.max_desc || d1 > 0.8 * d2) {
+        if (P.v3 && inside && k.miss[i] < 255 && ++k.miss[i] == 5 && k.hit[i] < 2)
+          ++stats.dead_pts;
         continue;
+      }
       obj.emplace_back(k.X[i].x(), k.X[i].y(), k.X[i].z());
       const cv::Point2f n = cam->undistort_cv(kps[best].pt);
       img.push_back(n);
@@ -268,6 +527,10 @@ private:
     }
     // Estimación de 4 GDL (guiñada alrededor de la IMU + traslación) con pesos: la inclinación ya la fija la gravedad.
     // Cada punto pesa según el error de reproyección y lo que su profundidad estéreo puede desviarlo desde esta vista.
+    if (P.v3)
+      for (int i : inliers)
+        if (k.hit[idx[i]] < 255)
+          ++k.hit[idx[i]];
     const double s_px = P.px_sigma / f;
     std::vector<Eigen::Vector3d> Xs;
     std::vector<Eigen::Vector2d> ns;
@@ -311,9 +574,13 @@ private:
     const double chi_fit = r0.squaredNorm() / std::max<double>(1, r0.size() - 4);
     const double dyaw = x(0);
     const Eigen::Vector3d dp = x.tail<3>();
-    if (std::abs(dyaw) * 180 / M_PI > P.max_dyaw_deg || dp.norm() > P.max_dp || chi_fit > 9) {
+    if (std::abs(dyaw) * 180 / M_PI > (P.v3 ? P.big_dyaw_deg : P.max_dyaw_deg) || dp.norm() > (P.v3 ? P.big_dp : P.max_dp) || chi_fit > 9) {
       ++stats.rejected;
       return false;
+    }
+    if (P.v3) { // al lote: se decide con varias medidas
+      batch.push_back({t_now, x, P.r_inflate * std::max(1.0, chi_fit) * info.inverse(), k.Pk, pw, k.id});
+      return true;
     }
     // Filtro de Kalman sobre la corrección: la deriva de la odometría es el ruido de proceso.
     const Eigen::Matrix4d R = P.r_inflate * std::max(1.0, chi_fit) * info.inverse();

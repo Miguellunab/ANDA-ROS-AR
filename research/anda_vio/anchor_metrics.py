@@ -6,6 +6,10 @@
 Cada segundo con pose válida se ancla un punto del suelo 2 m delante (suelo a 1,4 m bajo la cámara, como el visor).
 - anchor_deg@H: ángulo entre dónde se dibuja ese punto H segundos después y dónde debería verse según la referencia.
 - jitter_arcmin: temblor del punto dibujado (error menos su media móvil de 0,2 s), RMS sobre ventanas de 5 s.
+- slip_deg_s: velocidad aparente del punto anclado respecto al mundo real (error cada 0,2 s) con la cabeza casi quieta
+  (giro <20°/s y <0,3 m/s según la referencia), en el primer segundo de cada anclaje: lo que se percibe como "nadar".
+- return_deg: anclaje anterior a una pérdida (cambio de mundo o >2 s sin pose), 2 s después de que vuelva el mismo
+  mundo; return_pct: pérdidas tras las que el mundo vuelve en 30 s.
 - still_*: de pie según la referencia (<5 cm/s durante >=1 s, girando o no), deriva angular del punto anclado durante la quietud.
 No necesita alinear trayectorias: solo usa movimiento relativo de la referencia."""
 import json
@@ -67,7 +71,7 @@ def analyze(dataset, run_jsonl):
     ok = valid & gok
     out = {}
     errs = {h: [] for h in HORIZONS}
-    jit, still_rate = [], []
+    jit, still_rate, slip, breaks = [], [], [], {}
     secs = (t - t[0]) * 1e-9
     # De pie según la referencia: velocidad < 5 cm/s (la cabeza puede girar).
     dt = np.gradient(secs)
@@ -76,6 +80,7 @@ def analyze(dataset, run_jsonl):
     k = 41
     smooth = lambda v: np.convolve(v, np.ones(k) / k, mode="same")
     still = (smooth(speed) < 0.05) & gok
+    calm = (smooth(rate) < 20) & (smooth(speed) < 0.3) & gok
     next_anchor = -1.0
     for i in np.flatnonzero(ok):
         if secs[i] < next_anchor:
@@ -105,6 +110,8 @@ def analyze(dataset, run_jsonl):
             elif secs[m] - down > 2:
                 stop = m - i
                 break
+        if i + stop < min(j, len(secs)) and secs[i + stop] - secs[i] < 30:
+            breaks[round(secs[i + stop], 1)] = (i, i + stop, X, Xg)
         sl = slice(i, i + stop)
         keep = ok[sl]
         be = bearings(R[sl], p[sl], X) @ Ric.T
@@ -115,6 +122,12 @@ def analyze(dataset, run_jsonl):
             m = np.searchsorted(hs, h)
             if m < len(hs) and abs(hs[m] - h) < 0.05 and keep[m]:
                 errs[h].append(ang[m])
+        n1 = np.searchsorted(hs, 1.0)
+        for a in range(0, max(0, n1 - 40), 10):
+            b = np.searchsorted(hs, hs[a] + 0.2)
+            if b < len(hs) and keep[a] and keep[b] and calm[i + a] and calm[i + b] and abs(hs[b] - hs[a] - 0.2) < 0.03:
+                d = (be[b] - bt[b]) - (be[a] - bt[a])
+                slip.append(np.degrees(np.linalg.norm(d)) / (hs[b] - hs[a]))
         n5 = np.searchsorted(hs, 5.0)
         if n5 > 3 * k and keep[:n5].all():
             e = (be - bt)[:n5]
@@ -125,6 +138,24 @@ def analyze(dataset, run_jsonl):
             run = np.argmin(still[sl]) if not still[sl].all() else stop
             if run > 200:
                 still_rate.append(ang[run - 1] / hs[run - 1])
+    ret, returned = [], 0
+    for _, (i, b, X, Xg) in sorted(breaks.items()):
+        back = np.flatnonzero(ok[b:] & (epoch[b:] == epoch[i]))
+        if not len(back) or secs[b + back[0]] - secs[b] > 30:
+            continue
+        returned += 1
+        m = np.searchsorted(secs, secs[b + back[0]] + 2.0)
+        if m < len(secs) and ok[m] and epoch[m] == epoch[i]:
+            be = bearings(R[m:m + 1], p[m:m + 1], X) @ Ric.T
+            bt = bearings(gR[m:m + 1], gp[m:m + 1], Xg) @ Ric.T
+            ret.append(float(np.degrees(np.arccos(np.clip(np.sum(be * bt), -1, 1)))))
+    if breaks:
+        out["return_pct"] = 100 * returned / len(breaks)
+        out["breaks"] = len(breaks)
+    if ret:
+        out["return_deg"] = {"p50": float(np.median(ret)), "max": float(np.max(ret)), "n": len(ret)}
+    if slip:
+        out["slip_deg_s"] = {"p50": float(np.median(slip)), "p95": float(np.percentile(slip, 95)), "n": len(slip)}
     for h in HORIZONS:
         if errs[h]:
             out[f"anchor_deg@{h}s"] = {"p50": float(np.median(errs[h])), "p95": float(np.percentile(errs[h], 95)), "n": len(errs[h])}

@@ -23,6 +23,8 @@ FAULTS = ["fault=dark@40:1", "fault=dark@60:5", "fault=nocam@85:2", "fault=unplu
 COLUMNS = [("a1", "anchor", "anchor_deg@1s", "p50"), ("a3", "anchor", "anchor_deg@3s", "p50"),
            ("a10", "anchor", "anchor_deg@10s", "p50"), ("a10p95", "anchor", "anchor_deg@10s", "p95"),
            ("a30", "anchor", "anchor_deg@30s", "p50"), ("jit", "anchor", "jitter_arcmin", "p50"),
+           ("slip50", "anchor", "slip_deg_s", "p50"), ("slip95", "anchor", "slip_deg_s", "p95"),
+           ("ret", "anchor", "return_deg", "p50"), ("ret%", "anchor", "return_pct", None),
            ("still", "anchor", "still_drift_deg_s", "p50"), ("ate", "accuracy", "ate_m", None),
            ("tilt", "accuracy", "tilt_deg", None), ("first", None, "first_valid_s", None),
            ("valid%", None, "valid_pct_after_first", None), ("resets", None, "resets", None),
@@ -48,12 +50,15 @@ def main():
     cli.add_argument("--profile", default="v1", help="perfil base de live.py; las variantes añaden claves encima")
     cli.add_argument("--rescore", action="store_true", help="recalcula las métricas de anclaje de las corridas existentes")
     cli.add_argument("--cores", default="1-7", help="núcleos para los motores, p. ej. 1-7 o 9-15")
+    cli.add_argument("--root", default="runs/v3", help="carpeta de barridos dentro de Cache/vio")
     a = cli.parse_args()
-    root = CACHE / "runs/v2" / a.name
-    variants = {}
-    for spec in a.variant:
+    root = CACHE / a.root / a.name
+    variants, profiles = {}, {}
+    for spec in a.variant:  # nombre[@perfil]:k=v,...
         name, _, rest = spec.partition(":")
+        name, _, prof = name.partition("@")
         variants[name] = [x for x in rest.split(",") if x]
+        profiles[name] = prof or a.profile
     tasks = []
     for d in a.data.split(","):
         alias, faults = d.removesuffix("+faults"), d.endswith("+faults")
@@ -75,7 +80,7 @@ def main():
         core = cores.get()
         try:
             with (out / "log.txt").open("w") as log:
-                code = subprocess.run([sys.executable, str(HERE / "live.py"), "bench", *argv[:2], "--core", str(core), "--profile", a.profile, *argv[2:]],
+                code = subprocess.run([sys.executable, str(HERE / "live.py"), "bench", *argv[:2], "--core", str(core), "--profile", profiles[v], *argv[2:]],
                                       stdout=log, stderr=subprocess.STDOUT).returncode
             print(f"{'ok ' if code == 0 else 'ERR'} {v} {d} {out.name}", flush=True)
         finally:
