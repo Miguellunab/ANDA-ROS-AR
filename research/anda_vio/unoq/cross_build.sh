@@ -70,7 +70,7 @@ pack() {
     done
   done
   cp -L /lib/ld-linux-aarch64.so.1 $P/lib/
-  cp /anda/unoq/{unoq_bench.py,mide_cpu.py,rig_to_kalibr.py,run_live.sh,carina_check.sh,LEEME.md} $P/
+  cp /anda/unoq/{unoq_bench.py,mide_cpu.py,rig_to_kalibr.py,loop_check.py,run_live.sh,carina_check.sh,LEEME.md} $P/
   cp -r /anda/unoq/config_viture $P/
   for b in anda_engine anda_sim anda_calib; do
     printf '#!/bin/sh\nd=$(dirname "$(readlink -f "$0")")\nexec "$d/lib/ld-linux-aarch64.so.1" --library-path "$d/lib" "$d/bin/%s" "$@"\n' $b >$P/$b

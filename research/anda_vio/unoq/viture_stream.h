@@ -21,14 +21,18 @@
 
 class VitureStream {
 public:
-  explicit VitureStream(int fd, double max_fps = 20) : fd_(fd), period_(max_fps > 0 ? 1.0 / max_fps : 0) {
+  // acc_scale/gyro_scale: p. ej. 9.81 si el acelerómetro llega en g, 0.0174533 si el giróscopo llega en °/s.
+  // gyro_first: el SDK entrega giróscopo y luego acelerómetro.
+  explicit VitureStream(int fd, double max_fps = 20, double acc_scale = 1, double gyro_scale = 1, bool gyro_first = false)
+      : fd_(fd), period_(max_fps > 0 ? 1.0 / max_fps : 0), acc_scale_(acc_scale), gyro_scale_(gyro_scale), gyro_first_(gyro_first) {
     signal(SIGPIPE, SIG_IGN);
     writer_ = std::thread([this] { run(); });
   }
   ~VitureStream() { close(); }
 
   void imu(const float *v, double ts) {
-    const double out[6] = {v[3], v[4], v[5], v[0], v[1], v[2]}; // el protocolo lleva giróscopo primero
+    const float *a = gyro_first_ ? v + 3 : v, *g = gyro_first_ ? v : v + 3; // el protocolo lleva giróscopo primero
+    const double out[6] = {g[0] * gyro_scale_, g[1] * gyro_scale_, g[2] * gyro_scale_, a[0] * acc_scale_, a[1] * acc_scale_, a[2] * acc_scale_};
     Packet p = make('I', ts, sizeof out);
     std::memcpy(p.data() + sizeof(Header), out, sizeof out);
     std::lock_guard<std::mutex> lock(m_);
@@ -123,7 +127,8 @@ private:
   }
 
   int fd_;
-  double period_, last_frame_ = -1e18;
+  double period_, acc_scale_, gyro_scale_, last_frame_ = -1e18;
+  bool gyro_first_;
   std::mutex m_;
   std::condition_variable cv_;
   std::deque<Packet> imu_;

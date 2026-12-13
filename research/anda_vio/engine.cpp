@@ -322,6 +322,11 @@ static void vision_thread(const ov_msckf::VioManagerOptions &options, int min_su
       if (use_lite && arg["lite_suspect"] > 0 && lite->suspect())
         healthy = false, good = 0;
       snap.broken = use_lite && arg["lite_suspect"] > 0 && lite->broken();
+      if (snap.broken) { // motivo del reinicio por estado imposible
+        char ev[200];
+        snprintf(ev, sizeof ev, "{\"k\":\"b\",\"t\":%.3f,\"ba\":%.3f,\"bg\":%.4f,\"v\":%.3f}", frame.t, lite->ba().norm(), lite->bg().norm(), lite->v().norm());
+        print_line(ev);
+      }
       lite_nis = use_lite ? lite->nis_mean() : 0;
       if (use_lite && lite->init_mode() > 0 && !counted_init) {
         ++init_modes[std::min(3, lite->init_mode())], counted_init = true;

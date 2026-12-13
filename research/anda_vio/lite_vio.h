@@ -62,9 +62,9 @@ struct Params {
   bool init_vi = true;
   double vi_window = 0.45, vi_max_s = 1.2, vi_min_pts = 15, vi_max_rms = 0.03, vi_max_deg = 3.0;
   double vi_sig_tilt_deg = 2.5, vi_sig_v = 0.2;
-  double quiet_acc = 0.5, quiet_dps = 15, quiet_mps = 0.12, vi_fallback_s = 2.5;
+  double quiet_acc = 0.5, quiet_dps = 15, quiet_mps = 0.12, vi_fallback_s = 2.5, vi_min_speed = 0.3, vi_min_dps = 30;
   // Detección de pose incorrecta: muchas medidas rechazadas seguidas o sesgos imposibles.
-  double bad_gated = 0.5, max_ba = 1.0, max_bg = 0.1, max_sig_v = 1.0;
+  double bad_gated = 0.5, max_ba = 1.0, max_bg = 0.3, max_sig_v = 1.0; // EuRoC tiene ~0,1 rad/s de sesgo real
 };
 
 inline Matrix3d skew(const Vector3d &v) {
@@ -153,8 +153,8 @@ public:
   }
   // 0 = sin arrancar, 1 = quieto (aceleración media), 2 = alineación visual-inercial, 3 = quieto por agotar el plazo.
   int init_mode() const { return init_mode_; }
-  // Pose dudosa: dos cuadros seguidos con la mayoría de medidas rechazadas o con muy poco apoyo.
-  bool suspect() const { return suspect_run_ >= 2 || broken(); }
+  // Pose dudosa: tres cuadros seguidos con la mayoría de medidas rechazadas o con muy poco apoyo.
+  bool suspect() const { return suspect_run_ >= 3 || broken(); }
   // Estado imposible (sesgos fuera de rango o velocidad sin observar): hay que reiniciar ya.
   bool broken() const {
     if (!init_)
@@ -423,12 +423,16 @@ private:
       if (boot_.t0 < 0 || t - boot_.t0 > P_.vi_max_s || !boot_track(t, pyr))
         boot_start(t, img, pyr, right);
       else if (boot_align(R0, v0))
-        mode = 2;
+        // solo con movimiento claro; despacio, el arranque de siempre (validado) es mejor
+        mode = v0.norm() > P_.vi_min_speed || (wm - bg_).norm() > P_.vi_min_dps * M_PI / 180 ? 2 : 1;
       const bool imu_quiet = astd < P_.quiet_acc && (wm - bg_).norm() < P_.quiet_dps * M_PI / 180;
-      double speed = 0;
+      // Desplazamiento visual desde el primer cuadro, con margen para el ruido de PnP en intervalos cortos.
+      bool still_vis = false;
       if (boot_.poses.size() >= 2)
-        speed = boot_.poses.back().p.norm() / std::max(1e-3, boot_.poses.back().t - boot_.t0);
-      if (mode == 0 && imu_quiet && boot_.poses.size() >= 2 && speed < P_.quiet_mps)
+        still_vis = boot_.poses.back().p.norm() < 0.02 + P_.quiet_mps * (boot_.poses.back().t - boot_.t0);
+      // Quieto según la visión (aunque la IMU vibre, p. ej. un dron en tierra) o según la IMU con poco desplazamiento visual.
+      const bool slow_turn = (wm - bg_).norm() < P_.quiet_dps * M_PI / 180;
+      if (mode == 0 && still_vis && (slow_turn || imu_quiet))
         mode = 1;
       if (boot_.t0 >= 0 && textured_since_ < 0)
         textured_since_ = t;
@@ -665,7 +669,7 @@ private:
     }
     support_ = (int)idx.size();
     // Pose dudosa: casi nada que medir o la mayoría de las medidas no cuadran con la predicción.
-    const bool bad = support_ < 3 || (tried >= 10 && gated > P_.bad_gated * tried);
+    const bool bad = t_ - t_init_ > 1.0 && (support_ < 3 || (tried >= 10 && gated > P_.bad_gated * tried));
     suspect_run_ = bad ? suspect_run_ + 1 : 0;
     stats.inliers += support_;
     if (support_ >= 3) {

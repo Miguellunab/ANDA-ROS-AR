@@ -62,7 +62,8 @@ static int replay(const char *path) {
 int main(int argc, char **argv) {
   std::string sdk = "libglasses.so", cache = "/tmp/anda-viture";
   int pid = 0, dof = 1;
-  double seconds = 0, fps = 20;
+  double seconds = 0, fps = 20, acc_scale = 1, gyro_scale = 1;
+  bool gyro_first = false;
   signal(SIGINT, on_signal), signal(SIGTERM, on_signal), signal(SIGPIPE, SIG_IGN);
   for (int i = 1; i + 1 < argc; i += 2) {
     const std::string k = argv[i], v = argv[i + 1];
@@ -80,11 +81,17 @@ int main(int argc, char **argv) {
       seconds = std::stod(v);
     else if (k == "--max-fps")
       fps = std::stod(v);
+    else if (k == "--acc-scale")
+      acc_scale = std::stod(v);
+    else if (k == "--gyro-scale")
+      gyro_scale = std::stod(v);
+    else if (k == "--gyro-first")
+      gyro_first = std::stoi(v) != 0;
     else
       pid = 0, i = argc;
   }
   if (!pid) {
-    fprintf(stderr, "usage: anda_viture --sdk libglasses.so --pid 0xNNNN [--cache DIR --dof 1 --seconds N --max-fps 20]\n"
+    fprintf(stderr, "usage: anda_viture --sdk libglasses.so --pid 0xNNNN [--cache DIR --dof 1 --seconds N --max-fps 20 --acc-scale 1 --gyro-scale 1 --gyro-first 0]\n"
                     "       anda_viture --replay sesion.stream\n");
     return 2;
   }
@@ -117,7 +124,7 @@ int main(int argc, char **argv) {
   // Los mensajes que el SDK escriba en stdout no deben mezclarse con el binario: stdout pasa a ser stderr.
   const int data_fd = dup(1);
   dup2(2, 1);
-  VitureStream stream(data_fd, fps);
+  VitureStream stream(data_fd, fps, acc_scale, gyro_scale, gyro_first);
   out = &stream;
   void *h = create(pid);
   if (!h) {
