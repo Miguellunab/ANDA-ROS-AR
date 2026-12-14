@@ -24,8 +24,8 @@ class VitureStream {
 public:
   // acc_scale/gyro_scale: p. ej. 9.81 si el acelerómetro llega en g, 0.0174533 si el giróscopo llega en °/s.
   // gyro_first: el SDK entrega giróscopo y luego acelerómetro.
-  explicit VitureStream(int fd, double max_fps = 20, double acc_scale = 1, double gyro_scale = 1, bool gyro_first = false)
-      : fd_(fd), period_(max_fps > 0 ? 1.0 / max_fps : 0), acc_scale_(acc_scale), gyro_scale_(gyro_scale), gyro_first_(gyro_first) {
+  explicit VitureStream(int fd, double max_fps = 20, double acc_scale = 1, double gyro_scale = 1, bool gyro_first = false, unsigned batch = 1)
+      : fd_(fd), period_(max_fps > 0 ? 1.0 / max_fps : 0), acc_scale_(acc_scale), gyro_scale_(gyro_scale), gyro_first_(gyro_first), batch_(batch > 0 && batch <= 5 ? batch : 1) {
     signal(SIGPIPE, SIG_IGN);
     writer_ = std::thread([this] { run(); });
   }
@@ -42,7 +42,8 @@ public:
       imu_.pop_front(), ++imu_dropped;
     imu_.push_back(std::move(p));
     ++imu_count;
-    cv_.notify_one();
+    if (imu_.size() >= batch_)
+      cv_.notify_one();
   }
 
   void stereo(const void *left, const void *right, double ts, int w, int h) {
@@ -111,7 +112,7 @@ private:
   void run() {
     std::unique_lock<std::mutex> lock(m_);
     while (true) {
-      cv_.wait(lock, [this] { return quit_ || !imu_.empty() || !frame_.empty(); });
+      cv_.wait(lock, [this] { return quit_ || imu_.size() >= batch_ || !frame_.empty(); });
       if (quit_ && imu_.empty() && frame_.empty())
         return;
       // En orden de reloj del sensor: la imagen sale cuando ya salió la IMU anterior a ella.
@@ -119,8 +120,21 @@ private:
       Packet p;
       if (frame_first)
         p.swap(frame_);
-      else
-        p = std::move(imu_.front()), imu_.pop_front();
+      else {
+        // Una escritura por lote. Conservar cada timestamp y no adelantar IMU a una imagen pendiente.
+        p = std::move(imu_.front());
+        imu_.pop_front();
+        if (batch_ > 1) {
+          p.reserve(batch_ * p.size());
+          for (unsigned i = 1; i < batch_ && !imu_.empty(); ++i) {
+            const auto &next = imu_.front();
+            if (!frame_.empty() && stamp(frame_) < stamp(next))
+              break;
+            p.insert(p.end(), next.begin(), next.end());
+            imu_.pop_front();
+          }
+        }
+      }
       lock.unlock();
       const bool good = put(p);
       lock.lock();
@@ -140,6 +154,7 @@ private:
   int fd_;
   double period_, acc_scale_, gyro_scale_, last_frame_ = -1e18, last_imu_ = -1e18;
   bool gyro_first_;
+  const unsigned batch_;
   std::mutex m_;
   std::condition_variable cv_;
   std::deque<Packet> imu_;

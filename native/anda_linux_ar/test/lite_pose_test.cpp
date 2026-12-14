@@ -29,16 +29,49 @@ static void run(const std::string &dir, const char *quat, int valid, float out[7
   std::string error;
   assert(source.start(engine, "unused", "", error));
   for (int i = 0; i < 200; i++) {
-    source.pose(out, status, 0);
-    if (source.epoch() == 0)
+    if (source.sample(out, status, nullptr, 0) == 0)
       break;
     usleep(5000);
   }
-  source.pose(out, status, 0);
+  float pred[7] = {};
+  assert(source.sample(out, status, pred, 0) == 0);
+  if (!status)
+    assert(std::memcmp(out, pred, sizeof pred) == 0);
+  float imu[6] = {};
+  source.imu(imu, .25);
+  int stale = 0;
+  source.sample(out, stale, nullptr, 0);
+  assert(stale == 1);
   source.stop();
 }
 
+// Dos lotes completos y uno parcial al cerrar. No se decima ni se altera el reloj del sensor.
+static void batch_test() {
+  FILE *f = std::tmpfile();
+  assert(f);
+  {
+    VitureStream stream(fileno(f), 12.5, 1, 1, false, 5);
+    for (int i = 0; i < 13; ++i) {
+      float v[6] = {0, 0, 0, float(i), 0, 0};
+      stream.imu(v, i * .001);
+    }
+    stream.close();
+    assert(stream.ok() && !stream.imu_dropped);
+  }
+  std::rewind(f);
+  for (int i = 0; i < 13; ++i) {
+    Header h;
+    double data[6];
+    assert(std::fread(&h, sizeof h, 1, f) == 1 && h.type == 'I' && h.len == sizeof data);
+    assert(std::abs(h.t_ns - i * 1000000LL) <= 1);
+    assert(std::fread(data, sizeof data, 1, f) == 1 && data[0] == i);
+  }
+  assert(std::fgetc(f) == EOF);
+  std::fclose(f);
+}
+
 int main(int argc, char **argv) {
+  batch_test();
   const std::string dir = argc > 1 ? argv[1] : "/tmp";
   const double forward[3] = {0, 0, -1}, up[3] = {0, 1, 0}, right[3] = {1, 0, 0};
   float p[7] = {};

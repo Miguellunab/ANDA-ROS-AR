@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -29,7 +30,7 @@ namespace anda_lite {
 class PoseSource {
 public:
   // log_path: si no está vacío, guarda la salida completa del motor (poses y estado) para medir después.
-  bool start(const std::string &engine, const std::string &config, const std::string &log_path, std::string &error) {
+  bool start(const std::string &engine, const std::string &config, const std::string &log_path, std::string &error, bool tuned = false, unsigned batch = 1) {
     int in[2], out[2];
     if (pipe(in) || pipe(out)) {
       error = "pipe";
@@ -43,7 +44,7 @@ public:
     posix_spawn_file_actions_addclose(&actions, in[0]);
     posix_spawn_file_actions_addclose(&actions, out[1]);
     const char *args[] = {engine.c_str(), config.c_str(), "backend=1",  "reloc=1", "reloc_v3=1",
-                          "keep_map=1",   "mask=1",       "reloc_rinf=30", nullptr};
+                          "keep_map=1",   "mask=1",       "reloc_rinf=30", tuned ? "lite_noise=5" : nullptr, nullptr};
     const int rc = posix_spawn(&pid_, engine.c_str(), &actions, nullptr, const_cast<char *const *>(args), environ);
     posix_spawn_file_actions_destroy(&actions);
     close(in[0]), close(out[1]);
@@ -55,7 +56,7 @@ public:
     write_fd_ = in[1];
     if (!log_path.empty())
       log_ = fopen(log_path.c_str(), "w");
-    stream_ = std::make_unique<VitureStream>(write_fd_, 12.5); // el motor usa ~10 Hz de visión
+    stream_ = std::make_unique<VitureStream>(write_fd_, 12.5, 1, 1, false, batch); // el motor usa ~10 Hz de visión
     reader_ = std::thread([this, fd = out[0]] { read(fd); });
     return true;
   }
@@ -79,6 +80,7 @@ public:
       return;
     stream_->imu(v, ts);
     std::lock_guard<std::mutex> lock(m_);
+    last_imu_s_ = ts;
     gyro_[0] = v[3], gyro_[1] = v[4], gyro_[2] = v[5];
   }
   void stereo(const void *left, const void *right, double ts, int w, int h) {
@@ -86,21 +88,24 @@ public:
       stream_->stereo(left, right, ts, w, h);
   }
 
-  // Cambia cuando el motor empieza un mundo nuevo (hay que volver a anclar el suelo).
-  long epoch() {
+  // Época, pose y predicción pertenecen a la misma muestra, incluso durante reinicios.
+  long sample(float out[7], int &status, float predicted[7], double predict_s) {
     std::lock_guard<std::mutex> lock(m_);
+    const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - stamp_).count();
+    // El JSON recién leído puede venir de una cola atrasada. Ambos tiempos de sensor usan el mismo reloj.
+    const double lag = last_imu_s_ - pose_s_;
+    status = have_ && valid_ && age < 0.15 && lag < 0.15 ? 0 : 1;
+    if (have_) {
+      convert(out, 0);
+      if (predicted && status == 0)
+        convert(predicted, predict_s > 0 ? predict_s + std::min(0.03, std::max(age, lag)) : 0);
+    }
     return epoch_;
   }
 
-  // predict_s: rotación extrapolada con el último giróscopo; la posición no se extrapola.
-  void pose(float out[7], int &status, double predict_s) {
-    std::lock_guard<std::mutex> lock(m_);
-    const double age = have_ ? std::chrono::duration<double>(std::chrono::steady_clock::now() - stamp_).count() : 1e9;
-    status = have_ && valid_ && age < 0.15 ? 0 : 1; // sin seguimiento: negro (invariante de seguridad)
-    if (!have_)
-      return;
+private:
+  void convert(float out[7], double dt) const {
     double q[4] = {q_[0], q_[1], q_[2], q_[3]};
-    const double dt = predict_s > 0 ? predict_s + std::min(age, 0.03) : 0;
     if (dt > 0) {
       const double h = 0.5 * dt, d[4] = {1, h * gyro_[0], h * gyro_[1], h * gyro_[2]};
       const double r[4] = {q[0] * d[0] - q[1] * d[1] - q[2] * d[2] - q[3] * d[3], q[0] * d[1] + q[1] * d[0] + q[2] * d[3] - q[3] * d[2],
@@ -126,6 +131,7 @@ public:
       out[3 + i] = (float)g[i];
   }
 
+public:
   // Último resumen del motor (CPU % de un núcleo, ms por actualización, Hz de visión, reinicios).
   std::string status_line() {
     std::lock_guard<std::mutex> lock(m_);
@@ -149,6 +155,7 @@ private:
                       &t, &p[0], &p[1], &p[2], &q[0], &q[1], &q[2], &q[3], state, &valid, &e) == 11) {
         std::lock_guard<std::mutex> lock(m_);
         std::memcpy(p_, p, sizeof p_), std::memcpy(q_, q, sizeof q_);
+        pose_s_ = t * 1e-9;
         valid_ = valid != 0, epoch_ = (long)e, have_ = true, stamp_ = std::chrono::steady_clock::now();
       } else if (std::strncmp(line, "{\"k\":\"s\"", 8) == 0 || std::strncmp(line, "{\"k\":\"end\"", 10) == 0) {
         std::lock_guard<std::mutex> lock(m_);
@@ -171,6 +178,7 @@ private:
   pid_t pid_ = -1;
   int write_fd_ = -1;
   double p_[3] = {0, 0, 0}, q_[4] = {1, 0, 0, 0}, gyro_[3] = {0, 0, 0};
+  double last_imu_s_ = 0, pose_s_ = 0;
   bool have_ = false, valid_ = false;
   long epoch_ = -1;
 };

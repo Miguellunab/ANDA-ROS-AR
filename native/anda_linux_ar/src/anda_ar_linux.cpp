@@ -229,6 +229,9 @@ struct AppConfig {
     std::string render_pose = "pred";  // pred (por defecto, predict_ms) | poll (sin prediccion) | cb (pose VIO 25 Hz)
     // Fuente de pose (lite_pose.hpp): carina (VIO del SDK) | lite (ANDA VIO Lite; Carina en 3DoF, solo datos RAW)
     std::string pose_source = "carina";
+    bool lite_tuned = false;
+    unsigned lite_batch = 1;
+    Vec3 lite_eye_m = {};
     std::string lite_engine;                 // ruta del envoltorio anda_engine del paquete ARM64
     std::string lite_config;                 // estimator_config.yaml de la unidad
     std::string lite_log;                    // salida completa del motor (opcional)
@@ -1483,7 +1486,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                 fusion_pose_t = t_sec;
             }
         } else if (g_lite) {
-            const long epoch = g_lite->epoch();
+            const double horizon = g_cfg.render_pose == "poll" ? 0 : g_cfg.predict_ms * 1e-3;
+            const long epoch = g_lite->sample(pose, status, pred_pose, horizon);
             if (epoch != lite_epoch) {
                 if (lite_epoch >= 0) {  // mundo nuevo: volver a anclar antes de dibujar
                     std::lock_guard<std::mutex> lk(g_state.mtx);
@@ -1496,11 +1500,17 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                 lite_epoch = epoch;
             }
             rc = VITURE_GLASSES_SUCCESS;
-            g_lite->pose(pose, status, 0.0);
+            // Del origen IMU al centro binocular, expresado en ejes de cabeza GL.
+            auto eye_pose = [](float v[7]) {
+                const Vec3 d = mat3_mul_vec(quat_to_mat3(v[3], v[4], v[5], v[6]), g_cfg.lite_eye_m);
+                v[0] += d.x; v[1] += d.y; v[2] += d.z;
+            };
+            if (status == 0) eye_pose(pose);
             sample_mono_ns = steady_now_ns();
             if (status == 0 && g_cfg.render_pose != "poll" && g_cfg.predict_ms > 0.0) {
                 pred_rc = VITURE_GLASSES_SUCCESS;
-                g_lite->pose(pred_pose, pred_status, g_cfg.predict_ms * 1e-3);
+                pred_status = status;
+                eye_pose(pred_pose);
             }
             if (std::chrono::duration<double>(now - lite_status_log).count() >= 5.0) {
                 lite_status_log = now;
@@ -2843,6 +2853,19 @@ int main(int argc, const char* argv[]) {
             g_cfg.show_hud = true;
         } else if (std::strcmp(argv[i], "--pose-source") == 0 && i + 1 < argc) {
             g_cfg.pose_source = argv[++i];
+        } else if (std::strcmp(argv[i], "--lite-tuned") == 0) {
+            g_cfg.lite_tuned = true;
+        } else if (std::strcmp(argv[i], "--lite-batch5") == 0) {
+            g_cfg.lite_batch = 5;
+        } else if (std::strcmp(argv[i], "--lite-eye-mm") == 0) {
+            float xyz[3];
+            if (i + 3 >= argc) return 2;
+            for (auto &mm : xyz) {
+                char* end = nullptr;
+                mm = std::strtof(argv[++i], &end);
+                if (end == argv[i] || *end || !std::isfinite(mm) || std::abs(mm) > 150) return 2;
+            }
+            g_cfg.lite_eye_m = {xyz[0]*0.001f, xyz[1]*0.001f, xyz[2]*0.001f};
         } else if (std::strcmp(argv[i], "--lite-engine") == 0 && i + 1 < argc) {
             g_cfg.lite_engine = argv[++i];
         } else if (std::strcmp(argv[i], "--lite-config") == 0 && i + 1 < argc) {
@@ -3037,7 +3060,7 @@ int main(int argc, const char* argv[]) {
             static anda_lite::PoseSource lite;
             std::string lite_error;
             if (g_cfg.lite_engine.empty() || g_cfg.lite_config.empty() ||
-                !lite.start(g_cfg.lite_engine, g_cfg.lite_config, g_cfg.lite_log, lite_error)) {
+                !lite.start(g_cfg.lite_engine, g_cfg.lite_config, g_cfg.lite_log, lite_error, g_cfg.lite_tuned, g_cfg.lite_batch)) {
                 ar_log("ERROR: --pose-source lite necesita --lite-engine y --lite-config. %s", lite_error.c_str());
                 xr_device_provider_set_log_hook(nullptr);
                 close_native_log();
