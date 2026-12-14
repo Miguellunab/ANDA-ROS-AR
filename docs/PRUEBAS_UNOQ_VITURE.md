@@ -4,7 +4,7 @@ Objetivo del día: medir ANDA VIO Lite en el Cortex-A53 del Arduino UNO Q, conec
 
 Rama: `agent/claude/vio-final`. Código: `research/anda_vio/`. Estado técnico y resultados: [research/anda_vio/README.md](../research/anda_vio/README.md).
 
-**Ejecutada en parte el 14 de diciembre**: ver [resultados](../research/anda_vio/results/2026-12-14/LEEME.md). El texto que sigue es el plan original; cuando se escribió, las cifras de referencia son de un Ryzen 7 5700 (x86) o de qemu. Sirven para comparar variantes. No sirven como rendimiento de la placa.
+**Ejecutada en parte el 14 de diciembre**: ver [resultados](../research/anda_vio/results/2026-12-14/LEEME.md). El texto que sigue es el plan original; cuando se escribió, las cifras de referencia eran de un Ryzen 7 5700 (x86) o de qemu. Sirven para comparar variantes. No sirven como rendimiento de la placa.
 
 ## 0. Material
 
