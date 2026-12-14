@@ -52,6 +52,8 @@ case "${1:-ayuda}" in
         --participante) participant="$2"; shift 2 ;;
         --prueba) test_name="$2"; shift 2 ;;
         --espera) extra+=(--arm-delay "$2"); shift 2 ;;
+        --prediccion) extra+=(--render-predict-ms "$2"); shift 2 ;;
+        --suavizado) extra+=(--smooth-rot-ms "$2"); shift 2 ;;
         *) echo "Opción desconocida: $1" >&2; exit 2 ;;
       esac
     done
@@ -121,6 +123,10 @@ case "${1:-ayuda}" in
   pausar) need_running; send '{"cmd":"lab_rec","on":false}'; echo "Grabación en pausa" ;;
   marca) need_running; send '{"cmd":"mark_incident"}'; echo "Incidencia marcada" ;;
   recentrar) need_running; send '{"cmd":"recenter"}'; echo "Re-anclado donde miras" ;;
+  prediccion)
+    need_running
+    [[ "${2:-}" =~ ^-?[0-9]+([.][0-9]+)?$ ]] || { echo "Uso: anda-lab prediccion MS (p. ej. 30; -1 = como antes)" >&2; exit 2; }
+    send "{\"cmd\":\"predict\",\"ms\":$2}"; echo "Predicción del render: $2 ms" ;;
   estado)
     if running; then cat "$RUNS/$(last_name)/status.json"; else echo "Detenido"; fi
     uploading && { echo "Subiendo a Drive:"; tail -2 "$LAB/subida.log"; }
@@ -131,5 +137,5 @@ case "${1:-ayuda}" in
     name="${2:-$(last_name)}"
     if [ -d "$RUNS/$name" ]; then "$PYTHON_BIN" -m anda_ar_v03.lab_replay informe "$RUNS/$name"
     else cat "$RECEIPTS/$name/informe.txt"; fi ;;
-  *) echo "Uso: anda-lab start --participante P --prueba N [--ojos M] [--siempre] [--sin-grabar] [--sin-subir] [--espera S] | stop | estado | marca | recentrar | grabar | pausar | sesiones | subir | subidas | informe [sesión]" ;;
+  *) echo "Uso: anda-lab start --participante P --prueba N [--ojos M] [--siempre] [--sin-grabar] [--sin-subir] [--espera S] [--prediccion MS] [--suavizado MS] | stop | estado | marca | recentrar | prediccion MS | grabar | pausar | sesiones | subir | subidas | informe [sesión]" ;;
 esac

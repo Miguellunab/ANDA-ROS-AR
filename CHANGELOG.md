@@ -2,6 +2,13 @@
 
 Formato basado en *Keep a Changelog*; versionado `<plataforma>-vX.Y.Z[-rc.N|-preview]`. Historia completa en [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md).
 
+## ANDA LAB rápido (UNO Q, 2026-12-14 tarde, experimental, `agent/claude/anda-lab-rapido`)
+
+- Líneas a los ~4,6 s en vez de 14,6 s: espera de 2 s tras la primera pose válida y prueba de gafas puestas en bloques de 1 s (umbral 0,14°, medido en las grabaciones del 14-dic).
+- Menos vibración: el motor reparte la corrección visual de giro en 50 ms (`smooth_rot_ms`, ya existente).
+- Escrituras a disco fuera de los hilos de pose, render, lectura del motor y bucle del núcleo (apagones de ~1,2 s con el motor válido).
+- Render con la pose tomada al dibujar y predicción ajustable en marcha (`anda-lab prediccion MS`). Detalle en `docs/ANDA_LAB.md`.
+
 ## ANDA LAB (UNO Q, 2026-12-14, sin validar en marcha)
 
 - Marcha con líneas sobre ANDA VIO Lite, armado al estar quieto, grabación sincronizada y reproducible, mando desde el Mac.

@@ -19,7 +19,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -235,6 +237,7 @@ struct AppConfig {
     std::string lite_engine;                 // ruta del envoltorio anda_engine del paquete ARM64
     std::string lite_config;                 // estimator_config.yaml de la unidad
     std::string lite_log;                    // salida completa del motor (opcional)
+    std::vector<std::string> lite_args;      // clave=valor extra para el motor (--lite-arg, repetible)
     // Fusion espacial IMU + Carina (anda_spatial_fusion.hpp, docs/ANDA_UNOQ_SPATIAL_FUSION.md)
     std::string spatial_fusion = "off";     // off | on (dibuja y envia la pose fusionada) | shadow (solo registra)
     std::string fusion_profile = "medio";   // conservador | medio | firme
@@ -283,6 +286,7 @@ struct SharedState {
     bool ref_locked_stable = false;
     Vec3 pos_ref{0, 0, 0};
     float yaw_ref = 0.0f;
+    long lite_epoch = -1;  // mundo de ANDA VIO Lite que vio el hilo de pose (para la pose tomada en el render)
     uint64_t recenter_gen = 1;
     bool recenter_req = false;
     std::string hud_banner = "ANDA UNO Q v0.3.6";
@@ -357,20 +361,75 @@ static std::mutex g_log_mtx;
 static FILE* g_log_fp = nullptr;
 static std::chrono::steady_clock::time_point g_log_t0 = std::chrono::steady_clock::now();
 
+// Escrituras a disco fuera de los hilos de pose, render y lectura del motor. El 14-dic la eMMC del UNO Q bloqueó
+// escrituras 0,2-0,6 s (a la vez en la app y en el núcleo Python) y con ello la pose envejecía y las líneas se
+// apagaban ~1,2 s sin pérdida real del motor. Un único hilo ejecuta las tareas en orden; si no está en marcha
+// (antes de abrir el log o al cerrar) la tarea se ejecuta en el acto, como antes.
+static std::mutex g_io_mtx;
+static std::condition_variable g_io_cv;
+static std::deque<std::function<void()>> g_io_q;
+static std::thread g_io_thread;
+static bool g_io_run = false;
+static long g_io_dropped = 0;
+
+static void io_post(std::function<void()> job) {
+    {
+        std::lock_guard<std::mutex> lk(g_io_mtx);
+        if (g_io_run) {
+            if (g_io_q.size() >= 4000) { ++g_io_dropped; return; }
+            g_io_q.push_back(std::move(job));
+            g_io_cv.notify_one();
+            return;
+        }
+    }
+    job();
+}
+
+static void io_loop() {
+    std::deque<std::function<void()>> batch;
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(g_io_mtx);
+            g_io_cv.wait(lk, [] { return !g_io_run || !g_io_q.empty(); });
+            if (g_io_q.empty() && !g_io_run) return;
+            batch.swap(g_io_q);
+        }
+        for (auto& job : batch) job();
+        batch.clear();
+    }
+}
+
 static void open_native_log(const std::string& path) {
-    std::lock_guard<std::mutex> lk(g_log_mtx);
-    g_log_t0 = std::chrono::steady_clock::now();
-    if (path.empty()) return;
-    std::error_code ec;
-    auto parent = std::filesystem::path(path).parent_path();
-    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-    g_log_fp = std::fopen(path.c_str(), "w");
-    if (g_log_fp) setvbuf(g_log_fp, nullptr, _IOLBF, 0);
+    {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        g_log_t0 = std::chrono::steady_clock::now();
+        if (!path.empty()) {
+            std::error_code ec;
+            auto parent = std::filesystem::path(path).parent_path();
+            if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+            g_log_fp = std::fopen(path.c_str(), "w");
+            if (g_log_fp) setvbuf(g_log_fp, nullptr, _IOLBF, 0);
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_io_mtx);
+    if (!g_io_run) {
+        g_io_run = true;
+        g_io_thread = std::thread(io_loop);
+    }
 }
 
 static void close_native_log() {
+    {
+        std::lock_guard<std::mutex> lk(g_io_mtx);
+        if (g_io_run) {
+            g_io_run = false;
+            g_io_cv.notify_one();
+        }
+    }
+    if (g_io_thread.joinable() && g_io_thread.get_id() != std::this_thread::get_id()) g_io_thread.join();
     std::lock_guard<std::mutex> lk(g_log_mtx);
     if (g_log_fp) {
+        if (g_io_dropped) std::fprintf(g_log_fp, "[io] %ld escrituras descartadas (disco lento)\n", g_io_dropped);
         std::fflush(g_log_fp);
         std::fclose(g_log_fp);
         g_log_fp = nullptr;
@@ -394,13 +453,17 @@ static void ar_log(const char* fmt, ...) {
     va_end(ap);
     if (g_diag_on) g_diag.event("NATIVE_LOG", "%.400s", msg);
     double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_log_t0).count();
-    std::lock_guard<std::mutex> lk(g_log_mtx);
-    std::printf("[+%7.3fs] %s\n", elapsed_s, msg);
-    std::fflush(stdout);
-    if (g_log_fp) {
-        std::fprintf(g_log_fp, "[+%7.3fs] %s\n", elapsed_s, msg);
-        std::fflush(g_log_fp);
-    }
+    char line[2100];
+    std::snprintf(line, sizeof(line), "[+%7.3fs] %s\n", elapsed_s, msg);
+    io_post([text = std::string(line)]() {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        std::fputs(text.c_str(), stdout);
+        std::fflush(stdout);
+        if (g_log_fp) {
+            std::fputs(text.c_str(), g_log_fp);
+            std::fflush(g_log_fp);
+        }
+    });
 }
 
 #ifndef ANDA_NO_VITURE_SDK
@@ -408,15 +471,19 @@ static void sdk_log_hook(int level, const char* tag, const char* message) {
     double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_log_t0).count();
     const char* safe_tag = tag ? tag : "sdk";
     const char* safe_msg = message ? message : "";
-    std::lock_guard<std::mutex> lk(g_log_mtx);
-    if (g_log_fp) {
-        std::fprintf(g_log_fp, "[+%7.3fs] [SDK L%d %s] %s\n", elapsed_s, level, safe_tag, safe_msg);
-        std::fflush(g_log_fp);
-    }
-    if (level <= 1) {
-        std::fprintf(stderr, "[+%7.3fs] [SDK L%d %s] %s\n", elapsed_s, level, safe_tag, safe_msg);
-        std::fflush(stderr);
-    }
+    char line[1200];
+    std::snprintf(line, sizeof(line), "[+%7.3fs] [SDK L%d %s] %.1100s\n", elapsed_s, level, safe_tag, safe_msg);
+    io_post([text = std::string(line), level]() {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        if (g_log_fp) {
+            std::fputs(text.c_str(), g_log_fp);
+            std::fflush(g_log_fp);
+        }
+        if (level <= 1) {
+            std::fputs(text.c_str(), stderr);
+            std::fflush(stderr);
+        }
+    });
 }
 #endif
 
@@ -426,7 +493,11 @@ static void sig_handler(int) {
     g_running = false;
 }
 
-static anda_lite::PoseSource* g_lite = nullptr;  // no nulo solo con --pose-source lite
+static anda_lite::PoseSource* g_lite = nullptr;
+// Con Lite, el render toma la pose justo antes de dibujar y la predice este horizonte (ms) desde ese instante hasta
+// que la luz sale de la pantalla. <0: desactivado (el render usa la pose del hilo de 60 Hz, como hasta el 14-dic).
+// Ajustable en marcha con {"cmd":"predict","ms":X}.
+static std::atomic<float> g_render_predict_ms{-1.0f};  // no nulo solo con --pose-source lite
 
 #ifndef ANDA_NO_VITURE_SDK
 static void state_cb(int state_id, int value) {
@@ -829,6 +900,13 @@ static bool parse_scene_or_cmd_json(
         if (std::strstr(buf, "\"reset_vio\"")) {
             out_is_cmd = true;
             out_cmd = "reset_vio";
+            return true;
+        }
+        if (std::strstr(buf, "\"predict\"")) {
+            out_is_cmd = true;
+            out_cmd = "predict";
+            float ms = 0.0f;
+            if (extract_float_for_key(buf, len, "\"ms\"", ms)) out_text_val = std::to_string(ms);
             return true;
         }
         if (std::strstr(buf, "\"optics\"")) {
@@ -1390,6 +1468,12 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                             }
                         } else if (cmd == "quit") {
                             g_running = false;
+                        } else if (cmd == "predict") {
+                            if (!text_val.empty()) {
+                                const float ms = std::max(-1.0f, std::min(80.0f, static_cast<float>(std::atof(text_val.c_str()))));
+                                g_render_predict_ms = ms;
+                                ar_log("Prediccion del render: %.1f ms%s", ms, ms < 0 ? " (desactivada)" : "");
+                            }
                         } else if (cmd == "optics") {
                             if (optics_val.has_hfov && optics_val.hfov >= 20.0f && optics_val.hfov <= 110.0f) {
                                 g_cfg.hfov_deg = optics_val.hfov;
@@ -1499,6 +1583,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     ar_log("ANDA VIO Lite: mundo nuevo (%ld), se vuelve a anclar", epoch);
                 }
                 lite_epoch = epoch;
+                std::lock_guard<std::mutex> lk(g_state.mtx);
+                g_state.lite_epoch = epoch;
             }
             // Sin seguimiento se descarta la escena: al volver no se pinta una escena anterior a la perdida
             // mientras el nucleo aun no ha respondido (lineas saltando a otro sitio).
@@ -2223,7 +2309,7 @@ static std::vector<Vec3> clip_poly_near_z(const Vec3* pts, size_t n, float near_
 }
 #endif
 
-static void write_stats_json_atomic(
+static void write_stats_json_atomic_now(
     const std::string& path,
     double render_fps,
     double frame_ms_avg,
@@ -2298,6 +2384,17 @@ static void write_stats_json_atomic(
     );
     std::fclose(f);
     std::rename(tmp.c_str(), path.c_str());
+}
+
+// En el hilo de E/S: el render no espera al disco.
+static void write_stats_json_atomic(const std::string& path, double render_fps, double frame_ms_avg, double frame_ms_p95,
+                                    double pose_hz, double imu_hz, double rgb_hz, double udp_tx_hz, double udp_rx_hz,
+                                    double scene_age_ms, double pose_to_render_ms) {
+    if (path.empty()) return;
+    io_post([=]() {
+        write_stats_json_atomic_now(path, render_fps, frame_ms_avg, frame_ms_p95, pose_hz, imu_hz, rgb_hz, udp_tx_hz,
+                                    udp_rx_hz, scene_age_ms, pose_to_render_ms);
+    });
 }
 
 #ifndef ANDA_NO_SDL
@@ -2546,12 +2643,20 @@ static int run_gles2_render_loop() {
         double scene_age_ms = 0.0;
         std::vector<Quad3D> quads;
         std::vector<LineSeg3D> lines;
+        Vec3 latch_ref_p{0, 0, 0};
+        float latch_ref_yaw = 0.0f;
+        long latch_epoch = -1;
+        bool latch_ref_ok = false;
         {
             std::lock_guard<std::mutex> lk(g_state.mtx);
             std::memcpy(rel_pose, g_state.render_rel_pose, sizeof(rel_pose));
             status = g_state.pose_status;
             cur_gen = g_state.recenter_gen;
             pose_ns = g_state.latest_pose_ns;
+            latch_ref_p = g_state.pos_ref;
+            latch_ref_yaw = g_state.yaw_ref;
+            latch_epoch = g_state.lite_epoch;
+            latch_ref_ok = g_state.ref_locked_stable && !g_state.recenter_req;
             if (!carina_tracking::fresh(steady_now_ns(), pose_ns, carina_tracking::max_pose_age_ns)) {
                 status = 1;
             }
@@ -2573,6 +2678,28 @@ static int run_gles2_render_loop() {
 
         const bool has_content = (status == 0) && (!quads.empty() || !lines.empty());
         bool swapped_this_frame = false;
+
+        // Pose tomada ahora (no la del hilo de 60 Hz, de 0 a 17 ms más vieja según el desfase entre ambos relojes) y
+        // predicha hasta la salida de la luz. Solo con contenido, pose válida y el mismo mundo y referencia que el
+        // hilo de pose; si no, se dibuja como antes.
+        const float latch_ms = g_render_predict_ms.load();
+        if (has_content && g_lite && latch_ms >= 0.0f && latch_ref_ok && !g_cfg.mock_mode) {
+            float fresh[7], fresh_pred[7];
+            int fresh_status = 1;
+            const long ep = g_lite->sample(fresh, fresh_status, fresh_pred, latch_ms * 1e-3);
+            if (fresh_status == 0 && ep == latch_epoch) {
+                const float* src = latch_ms > 0.0f ? fresh_pred : fresh;
+                const Vec3 d = mat3_mul_vec(quat_to_mat3(src[3], src[4], src[5], src[6]), g_cfg.lite_eye_m);
+                const Mat3 r_cancel = rot_y(-latch_ref_yaw);
+                const Vec3 dp = {src[0] + d.x - latch_ref_p.x, src[1] + d.y - latch_ref_p.y, src[2] + d.z - latch_ref_p.z};
+                const Vec3 t_rel = mat3_mul_vec(r_cancel, dp);
+                float q_rel[4] = {};
+                mat3_to_quat(mat3_mul(r_cancel, quat_to_mat3(src[3], src[4], src[5], src[6])), q_rel);
+                rel_pose[0] = t_rel.x; rel_pose[1] = t_rel.y; rel_pose[2] = t_rel.z;
+                for (int k = 0; k < 4; ++k) rel_pose[3 + k] = q_rel[k];
+                pose_ns = steady_now_ns();
+            }
+        }
 
         if (!has_content && !g_cfg.always_swap && blank_swaps >= 3 && !size_changed) {
             // Blank screen already flushed to OLED; sleep to save CPU/GPU work
@@ -2886,6 +3013,10 @@ int main(int argc, const char* argv[]) {
             g_cfg.lite_config = argv[++i];
         } else if (std::strcmp(argv[i], "--lite-log") == 0 && i + 1 < argc) {
             g_cfg.lite_log = argv[++i];
+        } else if (std::strcmp(argv[i], "--lite-arg") == 0 && i + 1 < argc) {
+            g_cfg.lite_args.emplace_back(argv[++i]);
+        } else if (std::strcmp(argv[i], "--render-predict-ms") == 0 && i + 1 < argc) {
+            g_render_predict_ms = static_cast<float>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--diag-anchor") == 0) {
             g_cfg.diag_anchor = true;
         } else if (std::strcmp(argv[i], "--windowed") == 0) {
@@ -3074,7 +3205,8 @@ int main(int argc, const char* argv[]) {
             static anda_lite::PoseSource lite;
             std::string lite_error;
             if (g_cfg.lite_engine.empty() || g_cfg.lite_config.empty() ||
-                !lite.start(g_cfg.lite_engine, g_cfg.lite_config, g_cfg.lite_log, lite_error, g_cfg.lite_tuned, g_cfg.lite_batch)) {
+                !lite.start(g_cfg.lite_engine, g_cfg.lite_config, g_cfg.lite_log, lite_error, g_cfg.lite_tuned, g_cfg.lite_batch,
+                            g_cfg.lite_args)) {
                 ar_log("ERROR: --pose-source lite necesita --lite-engine y --lite-config. %s", lite_error.c_str());
                 xr_device_provider_set_log_hook(nullptr);
                 close_native_log();
@@ -3083,6 +3215,11 @@ int main(int argc, const char* argv[]) {
             g_lite = &lite;
             g_cfg.recovery = "observe";  // los reinicios L1/L2 son del VIO de Carina, que aqui no corre
             ar_log("Pose: ANDA VIO Lite (%s, %s); Carina en 3DoF", g_cfg.lite_engine.c_str(), g_cfg.lite_config.c_str());
+            std::string extra;
+            for (const auto& x : g_cfg.lite_args) extra += " " + x;
+            ar_log("Motor: argumentos extra:%s | render: %s", extra.empty() ? " ninguno" : extra.c_str(),
+                   g_render_predict_ms.load() >= 0 ? "pose al dibujar" : "pose del hilo de 60 Hz");
+            if (g_render_predict_ms.load() >= 0) ar_log("Prediccion del render: %.1f ms", g_render_predict_ms.load());
         }
         handle = create_and_start_carina_linux(selected_pid, true);
         if (!handle) {
@@ -3146,6 +3283,7 @@ int main(int argc, const char* argv[]) {
     if (g_lite) {
         g_lite->stop();
         ar_log("ANDA VIO Lite: %s", g_lite->status_line().c_str());
+        if (g_lite->log_dropped() > 0) ar_log("ANDA VIO Lite: %ld lineas de registro descartadas (disco lento)", g_lite->log_dropped());
     }
 #endif
 

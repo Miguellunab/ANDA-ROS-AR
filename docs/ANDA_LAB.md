@@ -21,7 +21,8 @@ que las líneas queden en el suelo y no parezcan moverse contigo.
 
 1. Ponte las gafas **antes** de `start` o justo después. Ponte de pie.
 2. De pie, mira al suelo hacia donde vas a caminar y quédate quieto. No hace falta ningún gesto. `start` espera y
-   escribe `ANCLADO` (unos 15–20 s desde que arranca), o dice qué falta. El rumbo se toma de hacia dónde miras.
+   escribe `ANCLADO` (unos 5 s desde que arranca; en la versión anterior, 15 s), o dice qué falta. El rumbo se toma de
+   hacia dónde miras.
 3. Mira al suelo (unos 42° o más) para ver las líneas. Al levantar la vista se ocultan, como en v0.3.6.
    Con `--siempre` se ven sin esa condición.
 4. Camina. Pantalla negra significa que no hay seguimiento fiable: para y espera.
@@ -30,6 +31,7 @@ que las líneas queden en el suelo y no parezcan moverse contigo.
 ./anda-lab marca        # anota "aquí pasó algo" (repetible)
 ./anda-lab recentrar    # vuelve a anclar hacia donde miras; sin anclar, fuerza el anclaje (solo exige quietud)
 ./anda-lab estado
+./anda-lab prediccion 30  # ms que el render adelanta la pose al girar (ver «Versión rápida»); -1 = como el 14-dic
 ./anda-lab stop         # detiene, muestra el informe y sube a Drive
 ./anda-lab subir        # reintenta todo lo que siga en la placa
 ./anda-lab subidas      # qué se subió y qué falta
@@ -49,10 +51,11 @@ que las líneas queden en el suelo y no parezcan moverse contigo.
 | `ninguna línea en el campo de las gafas` | `./anda-lab recentrar` mirando al frente |
 | `líneas en pantalla` y no se ven | El núcleo las envía: el fallo está en la app o la óptica |
 
-«Gafas puestas» se comprueba con el micro-movimiento de la cabeza: la orientación debe variar al menos 0,18° en cada
-bloque de 2 s de los últimos 6 s. Medido el 14-dic: en la mesa, mediana 0,09° y máximo 0,16° (giróscopo, 45 s; el
-motor además no llegó a inicializar); en la cabeza y quieto, mínimo 0,20° y mediana 0,85°. Antes se exigía girar 20°
-o moverse 15 cm, y por eso las dos primeras pruebas no anclaron nunca. Umbral medido con una persona y una mesa.
+«Gafas puestas» se comprueba con el micro-movimiento de la cabeza: la orientación debe variar al menos 0,14° en cada
+bloque de 1 s de los últimos 2 s. Medido en las grabaciones del 14-dic con bloques de 1 s: en la mesa, máximo 0,09°
+(giróscopo sin su sesgo medio, 45 s; el motor además no llegó a inicializar); en la cabeza y quieto, mínimo 0,22°,
+p5 0,32° y mediana 1,05° (55 bloques de 5 sesiones). Umbral medido con una persona y una mesa. Antes: 0,18° en
+bloques de 2 s de los últimos 6 s, más 12 s de espera fija.
 
 ## Subida a Google Drive
 
@@ -187,3 +190,23 @@ Mejoras pendientes (**propuestas, sin aplicar**):
 
 Para vigilar, no percibido en la toma: el registro de recuperación anotó el suelo en −1,75 m frente a −1,62 m al
 anclar, unos 13 cm de deriva vertical en 40 s de marcha.
+
+## Versión rápida (14-dic tarde, experimental, rama `agent/claude/anda-lab-rapido`)
+
+Análisis de las sesiones `01_Estabilidad`, `02_Rotacion_cabeza`, `03_Marcha_1m`, `04_Marcha_3m` y
+`verificacion-anclaje` del 14-dic (copias de las sesiones en `Results/anda-lab-20261214/`, scripts en
+`research/anda_lab/`). La copia de la versión anterior queda en la placa en `~/ANDA-LAB/respaldo-14dic/`.
+
+| Cambio | Causa medida | Resultado medido sin gafas |
+|---|---|---|
+| Anclaje 2 s tras la primera pose válida (antes 12 s); gafas puestas con 2 bloques de 1 s | En las 5 sesiones las líneas salieron a los 14,6 s; 12 s eran espera fija sin ganancia medible (inclinación y altura iguales que en el primer segundo) | Compuerta real sobre las 5 grabaciones: ancla a 4,5–4,7 s; la mesa sigue sin anclar |
+| Motor con `smooth_rot_ms=50` (opción ya existente) | Vibración: en cada actualización visual (10 Hz) la orientación saltaba de golpe 1,4–2,0′ (p95 4–11′; 1 px ≈ 1,4′). La posición ya se repartía en 100 ms | Reproducido en la placa: salto 0,2–0,4′ (p95 0,5–1,2′); desviación frente a la pose sin repartir 0,5–0,8′; mismas poses válidas, 0 saltos y 0 reinicios |
+| Escrituras a disco fuera de los hilos de pose, lectura del motor, render y bucle del núcleo | 5 apagones de ~1,2 s con el motor válido: la app y el núcleo se congelaron 0,2–0,6 s a la vez; solo se congelaron hilos que escriben archivos | Pruebas: un disco que tarda 0,3 s por escritura no frena el bucle. **Falta confirmarlo con las gafas** (no se reprodujo con una prueba sintética) |
+| Render: pose tomada al dibujar y predicha `--prediccion` ms (30 por defecto) | La pose llegaba al render con 0–17 ms de edad (hilos a 60,7 y 59,7 Hz) y solo se predecían ~16 ms de ~25 ms + retardo de las gafas. Giros de cabeza: p90 32°/s en `02_Rotacion`, 80–96°/s caminando | Sin medir: requiere las gafas. Ajustar con `anda-lab prediccion` |
+
+Sin cambios: VIO (salvo el reparto de giro), calibración, líneas, rumbo, recuperación y seguimiento de suelo. La deriva
+vertical del VIO llegó a −15 cm en 40 s de marcha, pero el seguimiento de suelo ya la absorbe: altura cabeza-suelo
+1,57–1,65 m (p5–p95, objetivo 1,62) en las sesiones de marcha.
+
+Volver al comportamiento anterior sin reinstalar: `start ... --espera 12 --suavizado 0 --prediccion -1`. La compuerta de
+gafas puestas nueva (bloques de 1 s) no tiene interruptor; para la anterior completa, restaurar el respaldo.

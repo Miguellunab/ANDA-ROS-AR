@@ -14,12 +14,15 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "../../../research/anda_vio/unoq/viture_stream.h"
 
@@ -29,8 +32,12 @@ namespace anda_lite {
 
 class PoseSource {
 public:
-  // log_path: si no está vacío, guarda la salida completa del motor (poses y estado) para medir después.
-  bool start(const std::string &engine, const std::string &config, const std::string &log_path, std::string &error, bool tuned = false, unsigned batch = 1) {
+  // log_path: si no está vacío, guarda la salida completa del motor (poses y estado) para medir después. La escritura va
+  // en un hilo aparte: el 14-dic el disco (eMMC) bloqueó escrituras 0,2-0,6 s y, escribiendo desde el lector, la pose
+  // envejecía >150 ms y las líneas se apagaban ~1,2 s con el motor válido (5 veces en 5 sesiones).
+  // extra: argumentos clave=valor añadidos al motor (p. ej. smooth_rot_ms=60).
+  bool start(const std::string &engine, const std::string &config, const std::string &log_path, std::string &error, bool tuned = false, unsigned batch = 1,
+             const std::vector<std::string> &extra = {}) {
     int in[2], out[2];
     if (pipe(in) || pipe(out)) {
       error = "pipe";
@@ -43,9 +50,13 @@ public:
     posix_spawn_file_actions_adddup2(&actions, out[1], 1);
     posix_spawn_file_actions_addclose(&actions, in[0]);
     posix_spawn_file_actions_addclose(&actions, out[1]);
-    const char *args[] = {engine.c_str(), config.c_str(), "backend=1",  "reloc=1", "reloc_v3=1",
-                          "keep_map=1",   "mask=1",       "reloc_rinf=30", tuned ? "lite_noise=5" : nullptr, nullptr};
-    const int rc = posix_spawn(&pid_, engine.c_str(), &actions, nullptr, const_cast<char *const *>(args), environ);
+    std::vector<const char *> args = {engine.c_str(), config.c_str(), "backend=1", "reloc=1", "reloc_v3=1", "keep_map=1", "mask=1", "reloc_rinf=30"};
+    if (tuned)
+      args.push_back("lite_noise=5");
+    for (const auto &a : extra)
+      args.push_back(a.c_str());
+    args.push_back(nullptr);
+    const int rc = posix_spawn(&pid_, engine.c_str(), &actions, nullptr, const_cast<char *const *>(args.data()), environ);
     posix_spawn_file_actions_destroy(&actions);
     close(in[0]), close(out[1]);
     if (rc) {
@@ -54,8 +65,8 @@ public:
       return false;
     }
     write_fd_ = in[1];
-    if (!log_path.empty())
-      log_ = fopen(log_path.c_str(), "w");
+    if (!log_path.empty() && (log_ = fopen(log_path.c_str(), "w")))
+      log_thread_ = std::thread([this] { write_log(); });
     stream_ = std::make_unique<VitureStream>(write_fd_, 12.5, 1, 1, false, batch); // el motor usa ~10 Hz de visión
     reader_ = std::thread([this, fd = out[0]] { read(fd); });
     return true;
@@ -71,8 +82,22 @@ public:
       reader_.join();
     waitpid(pid_, nullptr, 0);
     stream_.reset();
+    if (log_thread_.joinable()) {
+      {
+        std::lock_guard<std::mutex> lock(log_m_);
+        log_quit_ = true;
+      }
+      log_cv_.notify_one();
+      log_thread_.join();
+    }
     if (log_)
       fclose(log_), log_ = nullptr;
+  }
+
+  // Líneas del registro del motor descartadas porque el disco no daba abasto (cola llena).
+  long log_dropped() {
+    std::lock_guard<std::mutex> lock(log_m_);
+    return log_dropped_;
   }
 
   void imu(const float *v, double ts) { // [ax,ay,az,gx,gy,gz]
@@ -146,7 +171,7 @@ private:
     char line[4096];
     while (fgets(line, sizeof line, f)) {
       if (log_)
-        fputs(line, log_);
+        queue_log(line);
       long long t, e;
       double p[3], q[4];
       char state[16];
@@ -169,6 +194,41 @@ private:
     have_ = false; // el motor terminó: sin pose
   }
 
+  void queue_log(const char *line) {
+    {
+      std::lock_guard<std::mutex> lock(log_m_);
+      if (log_q_.size() >= kLogQueueMax) { // ~60 s de motor sin poder escribir: se pierde registro, nunca pose
+        ++log_dropped_;
+        return;
+      }
+      log_q_.emplace_back(line);
+    }
+    log_cv_.notify_one();
+  }
+
+  void write_log() {
+    std::deque<std::string> batch;
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> lock(log_m_);
+        log_cv_.wait(lock, [this] { return log_quit_ || !log_q_.empty(); });
+        if (log_q_.empty() && log_quit_)
+          return;
+        batch.swap(log_q_);
+      }
+      for (const auto &l : batch)
+        fputs(l.c_str(), log_);
+      batch.clear();
+    }
+  }
+
+  static constexpr size_t kLogQueueMax = 12000;
+  std::thread log_thread_;
+  std::mutex log_m_;
+  std::condition_variable log_cv_;
+  std::deque<std::string> log_q_;
+  bool log_quit_ = false;
+  long log_dropped_ = 0;
   std::unique_ptr<VitureStream> stream_;
   std::thread reader_;
   std::mutex m_;

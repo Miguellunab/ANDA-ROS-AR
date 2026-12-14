@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import signal
 import subprocess
 import sys
@@ -31,12 +32,26 @@ from anda_ar_v03.lab_record import free_bytes
 ARM_STILL_S = 2.0
 ARM_MOVE_M = 0.05
 ARM_TURN_DEG = 8.0
-# Gafas puestas: una cabeza "quieta" nunca deja de girar un poco; unas gafas apoyadas sí. En cada bloque de 2 s de los
-# últimos ALIVE_BLOCKS la orientación debe variar al menos ALIVE_DEG. Medido el 14-dic (giro en 2 s): en la mesa,
-# mediana 0,09° y máximo 0,16° (giróscopo); en la cabeza y quieto, mínimo 0,20° y mediana 0,85° (pose del VIO).
-ALIVE_DEG = 0.18
-ALIVE_BLOCKS = 3
+# Gafas puestas: una cabeza "quieta" nunca deja de girar un poco; unas gafas apoyadas sí. En cada bloque de
+# ALIVE_BLOCK_S de los últimos ALIVE_BLOCKS la orientación debe variar al menos ALIVE_DEG. Medido el 14-dic con
+# bloques de 1 s: en la mesa, máximo 0,09° (giróscopo sin su sesgo medio, 45 s); en la cabeza y quieto, mínimo 0,22°,
+# p5 0,32° y mediana 1,05° (pose del VIO, 55 bloques de 5 sesiones). Umbral: media geométrica de ambos extremos.
+ALIVE_DEG = 0.14
+ALIVE_BLOCK_S = 1.0
+ALIVE_BLOCKS = 2
+# Espera desde la primera pose válida. Con 12 s (hasta el 14-dic) las líneas salían a los 14,6 s en las 5 sesiones;
+# en esos 12 s ni la inclinación (R·a frente a la vertical) ni la altura cambiaron más de lo que ya marcaban en el
+# primer segundo (altura ≤2 cm). La espera solo cubre ya las ventanas de quietud y de gafas puestas (2 s).
+ARM_DELAY_S = 2.0
 MIN_FREE_MB = 180
+# Vibración: el motor corrige la orientación de golpe en cada actualización visual (10 Hz). Repartida en 50 ms, en
+# reproducción de las 5 sesiones del 14-dic el salto bajó de 1,4-2,0' a 0,2-0,4' de mediana (p95 de 4-11' a 0,5-1,2';
+# 1 píxel ~1,4'), con 0,5-0,8' de desviación mediana frente a la pose sin repartir. Con 100 ms la desviación se duplica.
+SMOOTH_ROT_MS = 50.0
+# Anclaje al girar: del instante de dibujar a la luz en el centro de la pantalla van ~17 ms hasta el vsync más ~8 ms
+# de barrido, más el retardo propio de las gafas (sin medir). Antes la pose llegaba al render con 0-17 ms de edad
+# (hilo de 60,7 Hz frente a pantalla de 59,7 Hz) y solo se predecían ~16 ms. Se ajusta en las gafas (anda-lab prediccion).
+RENDER_PREDICT_MS = 30.0
 
 
 def _quat(ypr_deg: Tuple[float, float, float]) -> Tuple[float, float, float, float]:
@@ -64,11 +79,11 @@ class ArmGate:
         self.alive_deg: Optional[float] = None
 
     def _alive(self, now: float) -> Optional[float]:
-        if now - self.window[0][0] < ALIVE_BLOCKS * ARM_STILL_S - 0.1:
+        if now - self.window[0][0] < ALIVE_BLOCKS * ALIVE_BLOCK_S - 0.1:
             return None
         blocks: List[List[Tuple[float, ...]]] = [[] for _ in range(ALIVE_BLOCKS)]
         for t, _, _, q in self.window:
-            i = int((now - t) / ARM_STILL_S)
+            i = int((now - t) / ALIVE_BLOCK_S)
             if i < ALIVE_BLOCKS:
                 blocks[i].append(q)
         return min(max(_angle_deg(q, b[0]) for q in b) if b else 0.0 for b in blocks)
@@ -84,7 +99,7 @@ class ArmGate:
             self.first_valid = now
         yaw = ypr_deg[0]
         self.window.append((now, pos, yaw, _quat(ypr_deg)))
-        while len(self.window) > 1 and now - self.window[1][0] >= ALIVE_BLOCKS * ARM_STILL_S:
+        while len(self.window) > 1 and now - self.window[1][0] >= max(ALIVE_BLOCKS * ALIVE_BLOCK_S, ARM_STILL_S):
             self.window.popleft()
         self.alive_deg = self._alive(now)
         recent = [s for s in self.window if now - s[0] <= ARM_STILL_S]
@@ -110,8 +125,63 @@ class ArmGate:
         return False
 
 
+class BackgroundWriter:
+    """Escrituras a disco en un hilo aparte, en orden. El 14-dic la eMMC del UNO Q bloqueó escrituras 0,2-0,6 s (a la
+    vez en la app y en este núcleo): con las escrituras en el bucle, las líneas dejaban de calcularse mientras tanto."""
+
+    def __init__(self) -> None:
+        self._q: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._run, name="anda-lab-io", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            job = self._q.get()
+            if job is None:
+                return
+            try:
+                job()
+            except (OSError, ValueError):
+                pass
+
+    def post(self, job: Any) -> None:
+        if self._thread.is_alive():
+            self._q.put(job)
+        else:
+            job()
+
+    def drain(self) -> None:
+        """Espera a que se escriba todo lo encolado."""
+        done = threading.Event()
+        self.post(done.set)
+        done.wait(timeout=10.0)
+
+    def close(self) -> None:
+        if self._thread.is_alive():
+            self._q.put(None)
+            self._thread.join(timeout=10.0)
+
+
+class _AsyncFile:
+    """Envuelve un archivo de texto: write/flush van al hilo de E/S; close espera a que se haya escrito todo."""
+
+    def __init__(self, fp: Any, io: BackgroundWriter) -> None:
+        self._fp, self._io = fp, io
+
+    def write(self, text: str) -> int:
+        self._io.post(lambda: self._fp.write(text))
+        return len(text)
+
+    def flush(self) -> None:
+        self._io.post(self._fp.flush)
+
+    def close(self) -> None:
+        self._io.post(self._fp.close)
+        self._io.drain()
+
+
 class LabRuntime(DirectSpatialRuntime):
-    def __init__(self, run_dir: Path, arm_delay_s: float = 12.0, **kwargs: Any) -> None:
+    def __init__(self, run_dir: Path, arm_delay_s: float = ARM_DELAY_S, **kwargs: Any) -> None:
         kwargs.setdefault("performance", "optimized")  # sin vídeo del visor ni proyección con líneas ocultas
         kwargs.setdefault("web_port", 0)
         super().__init__(**kwargs)
@@ -129,7 +199,9 @@ class LabRuntime(DirectSpatialRuntime):
         self.pitch_down_deg: Optional[float] = None
         self._logged: Tuple[str, float] = ("", -1e9)
         self._last_lines: Any = None
-        self._lines_fp = (self.run_dir / "lines.jsonl").open("w", encoding="utf-8")
+        self._io = BackgroundWriter()
+        self._metrics_posted_s = -1e9
+        self._lines_fp = _AsyncFile((self.run_dir / "lines.jsonl").open("w", encoding="utf-8"), self._io)
         self._recorder_proc: Optional[subprocess.Popen] = None
         self._segment = 0
         self._core_step = self.spatial_core.step
@@ -149,7 +221,7 @@ class LabRuntime(DirectSpatialRuntime):
             elif st.recenter_gen != self._arm_gen and not lost:
                 self.armed = True
                 self._record_event("LAB_ARMED", {"z_floor_m": st.z_floor_m, "eye_height_m": st.eye_height_m})
-                print("ANDA LAB: suelo y rumbo anclados", flush=True)
+                self._io.post(lambda: print("ANDA LAB: suelo y rumbo anclados", flush=True))
             elif now_s - self._arm_sent_s > 2.0:
                 self._arm_gen = None
         if self.armed:
@@ -181,7 +253,8 @@ class LabRuntime(DirectSpatialRuntime):
         kind = self.lines_reason.split("(")[0].rstrip("0123456789° ")
         if kind != self._logged[0] and now_s - self._logged[1] >= 1.0:
             self._logged = (kind, now_s)
-            print(f"ANDA LAB: {self.lines_reason}", flush=True)
+            msg = f"ANDA LAB: {self.lines_reason}"
+            self._io.post(lambda: print(msg, flush=True))  # lab.log es un archivo: fuera del bucle
 
     def _log_lines(self, st: Any, now_s: float) -> None:
         quads = [[round(float(v), 3) for v in q] for q in st.quads_gl]
@@ -195,6 +268,26 @@ class LabRuntime(DirectSpatialRuntime):
                "health": st.tracker_health, "lab": self.lines_reason, "pitch_down_deg": self.pitch_down_deg,
                "alive_deg": self._gate.alive_deg, "quads": quads}
         self._lines_fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
+
+    # ---- E/S fuera del bucle
+    def _start_recording(self, target_dir: Optional[Path] = None) -> Path:
+        out = super()._start_recording(target_dir)
+        with self._recorder_lock:
+            rec = self._recorder
+            if rec is not None and not isinstance(rec._poses_fp, _AsyncFile):
+                if rec._states_fp is None:
+                    rec._states_fp = (rec.root / "states.jsonl").open("w", encoding="utf-8")
+                for name in ("_poses_fp", "_frames_fp", "_events_fp", "_states_fp"):
+                    setattr(rec, name, _AsyncFile(getattr(rec, name), self._io))
+        return out
+
+    def _maybe_write_core_metrics(self, now_s: float, st: Any) -> None:
+        """core_metrics.json (renombrado atómico) desde el hilo de E/S, como mucho una vez por segundo."""
+        if not self._core_metrics_path or now_s - self._metrics_posted_s < 1.0:
+            return
+        self._metrics_posted_s = now_s
+        base = super()._maybe_write_core_metrics
+        self._io.post(lambda: base(now_s, st))
 
     # ---- grabación
     @property
@@ -237,12 +330,19 @@ class LabRuntime(DirectSpatialRuntime):
         if cmd == "mark_incident" and not self.recording:
             self._record_event("USER_INCIDENT_MARK")
             return
+        if cmd == "predict":  # horizonte de predicción del render de la app (ms), para ajustarlo caminando
+            ms = float(data.get("ms", RENDER_PREDICT_MS))
+            self._send_native_cmd({"cmd": "predict", "ms": ms})
+            self._record_event("LAB_PREDICT_MS", {"ms": ms})
+            print(f"ANDA LAB: predicción del render {ms:.0f} ms", flush=True)
+            return
         super().handle_control_dict(data)
 
     def close(self) -> None:
         self.set_recording(False)
         super().close()
         self._lines_fp.close()
+        self._io.close()
         if os.path.exists(self.tap_path):
             os.unlink(self.tap_path)
 
@@ -333,8 +433,12 @@ def native_command(args: argparse.Namespace, run_dir: Path) -> List[str]:
            "--log-file", str(run_dir / "app.log"), "--stats-file", str(run_dir / "native_stats.json")]
     if args.mock:
         return cmd + ["--mock", "--headless"]
-    return cmd + ["--pose-source", "lite", "--lite-engine", args.tap, "--lite-config", args.config,
-                  "--lite-tuned", "--lite-batch5", "--lite-log", str(run_dir / "motor.jsonl")]
+    cmd += ["--pose-source", "lite", "--lite-engine", args.tap, "--lite-config", args.config,
+            "--lite-tuned", "--lite-batch5", "--lite-log", str(run_dir / "motor.jsonl"),
+            "--render-predict-ms", f"{args.render_predict_ms:g}"]
+    if args.smooth_rot_ms > 0:
+        cmd += ["--lite-arg", f"smooth_rot_ms={args.smooth_rot_ms:g}"]
+    return cmd
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -348,8 +452,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--eye-height", type=float, required=True, help="Altura real de los ojos de pie (m)")
     ap.add_argument("--always-lines", action="store_true", help="Líneas sin necesidad de mirar abajo")
     ap.add_argument("--no-record", action="store_true")
-    ap.add_argument("--arm-delay", type=float, default=12.0)
+    ap.add_argument("--arm-delay", type=float, default=ARM_DELAY_S, help="Espera mínima desde la primera pose válida (s)")
     ap.add_argument("--mock", action="store_true", help="Sin gafas ni motor")
+    ap.add_argument("--smooth-rot-ms", type=float, default=SMOOTH_ROT_MS,
+                    help="Reparto de la corrección visual de giro del motor (ms); 0 = como antes del 14-dic")
+    ap.add_argument("--render-predict-ms", type=float, default=RENDER_PREDICT_MS,
+                    help="Pose tomada al dibujar y predicha estos ms; <0 = pose del hilo de 60 Hz, como antes")
     args = ap.parse_args(argv)
     if not 0.8 <= args.eye_height <= 2.2:
         ap.error("--eye-height debe estar entre 0.8 y 2.2 m")

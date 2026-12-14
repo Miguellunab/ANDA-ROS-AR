@@ -70,9 +70,38 @@ static void batch_test() {
   std::fclose(f);
 }
 
+// El registro del motor se escribe en su propio hilo (no en el lector de poses) y llega completo al cerrar; los
+// argumentos extra llegan al motor.
+static void log_and_args_test(const std::string &dir) {
+  const std::string engine = dir + "/fake_engine_log.sh", log = dir + "/fake_motor.jsonl", argf = dir + "/fake_args.txt";
+  std::ofstream(engine) << "#!/bin/sh\necho \"$@\" > " << argf
+                        << "\ni=0; while [ $i -lt 500 ]; do printf '{\"k\":\"p\",\"t\":%d,\"p\":[0,0,0],\"q\":[1,0,0,0],"
+                           "\"s\":\"TRACKING\",\"valid\":1,\"e\":0}\\n' $i; i=$((i+1)); done\ncat >/dev/null\n";
+  assert(std::system(("chmod +x " + engine).c_str()) == 0);
+  anda_lite::PoseSource source;
+  std::string error;
+  assert(source.start(engine, "cfg", log, error, true, 1, {"smooth_rot_ms=60"}));
+  float out[7];
+  int status = 1;
+  for (int i = 0; i < 400 && source.sample(out, status, nullptr, 0) != 0; i++)
+    usleep(5000);
+  usleep(200000);
+  source.stop();
+  std::ifstream in(log);
+  int lines = 0;
+  for (std::string l; std::getline(in, l);)
+    lines += l.rfind("{\"k\":\"p\"", 0) == 0;
+  assert(lines == 500 && source.log_dropped() == 0);
+  std::ifstream a(argf);
+  std::string args;
+  std::getline(a, args);
+  assert(args.find("lite_noise=5 smooth_rot_ms=60") != std::string::npos);
+}
+
 int main(int argc, char **argv) {
   batch_test();
   const std::string dir = argc > 1 ? argv[1] : "/tmp";
+  log_and_args_test(dir);
   const double forward[3] = {0, 0, -1}, up[3] = {0, 1, 0}, right[3] = {1, 0, 0};
   float p[7] = {};
   int status = 9;

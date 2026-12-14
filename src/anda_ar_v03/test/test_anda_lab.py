@@ -15,7 +15,11 @@ import pytest
 
 from anda_ar_v03.lab_record import pack, read_packets, record
 from anda_ar_v03.lab_replay import expand, report
-from anda_ar_v03.lab_run import ArmGate, LabRuntime
+import argparse
+import time
+
+from anda_ar_v03 import lab_run
+from anda_ar_v03.lab_run import ArmGate, BackgroundWriter, LabRuntime, native_command, _AsyncFile
 
 ROOT = Path(__file__).resolve().parents[3]
 H = 1.6
@@ -215,3 +219,79 @@ def test_derivacion_no_altera_la_entrada_del_motor(tmp_path):
     th.join(timeout=5)
     assert (tmp_path / "engine.in").read_bytes() == packet * 50
     assert bytes(copied) == packet * 50
+
+
+# ---- 15-dic: arranque rápido, E/S fuera del bucle, suavizado de giro y predicción del render
+
+
+def _first_open(gate, sway_deg, seconds=20.0, pitch=68.0):
+    for i in range(int(seconds * 30)):
+        t = i / 30
+        if gate.update(t, True, (0.0, 0.0, 0.0), (sway_deg * math.sin(2 * math.pi * 0.4 * t), pitch, 0.0)):
+            return t
+    return None
+
+
+def test_quieto_con_las_gafas_puestas_ancla_unos_2_s_tras_la_primera_pose():
+    # Antes: 12 s de espera fija (líneas a los 14,6 s en las 5 sesiones del 14-dic). Ahora solo las ventanas de
+    # quietud y de gafas puestas, sobre la micro-oscilación real de la cabeza (mediana ~1° por segundo).
+    t = _first_open(ArmGate(lab_run.ARM_DELAY_S), sway_deg=0.4)
+    assert t is not None and 1.9 <= t <= 2.6
+
+
+def test_en_la_mesa_sigue_sin_anclar_con_la_espera_corta():
+    gate = ArmGate(lab_run.ARM_DELAY_S)
+    assert _first_open(gate, sway_deg=0.04, seconds=30.0) is None
+    assert "apoyadas" in gate.reason
+
+
+def test_la_app_recibe_suavizado_de_giro_y_prediccion_del_render(tmp_path):
+    args = argparse.Namespace(native="app", eye_height=1.62, cache_dir="", mock=False, tap="tap", config="cfg.yaml",
+                              render_predict_ms=30.0, smooth_rot_ms=50.0)
+    cmd = native_command(args, tmp_path)
+    assert cmd[cmd.index("--render-predict-ms") + 1] == "30"
+    assert cmd[cmd.index("--lite-arg") + 1] == "smooth_rot_ms=50"
+    args.render_predict_ms, args.smooth_rot_ms = -1.0, 0.0  # como el 14-dic
+    cmd = native_command(args, tmp_path)
+    assert "--lite-arg" not in cmd and cmd[cmd.index("--render-predict-ms") + 1] == "-1"
+
+
+class _SlowFile(io.StringIO):
+    def write(self, text):
+        time.sleep(0.3)  # la eMMC del UNO Q llegó a bloquear 0,2-0,6 s
+        return super().write(text)
+
+    def close(self):
+        self.closed_value = self.getvalue()
+        super().close()
+
+
+def test_un_disco_lento_no_frena_el_bucle_y_no_se_pierde_nada():
+    io_ = BackgroundWriter()
+    slow = _SlowFile()
+    fp = _AsyncFile(slow, io_)
+    t0 = time.monotonic()
+    for i in range(5):
+        fp.write(f"{i}\n")
+        fp.flush()
+    assert time.monotonic() - t0 < 0.1
+    fp.close()  # espera a que se escriba todo
+    io_.close()
+    assert slow.closed_value == "0\n1\n2\n3\n4\n"
+
+
+def test_la_grabacion_del_nucleo_va_por_el_hilo_de_es(rt):
+    rt.set_recording(False)
+    rt._start_recording(rt.run_dir / "core_x")
+    rec = rt._recorder
+    assert all(isinstance(getattr(rec, n), _AsyncFile) for n in ("_poses_fp", "_events_fp", "_states_fp", "_frames_fp"))
+    rec.write_event(1, "PRUEBA", {})
+    rt._stop_recording()
+    assert "PRUEBA" in (rt.run_dir / "core_x" / "events.jsonl").read_text()
+
+
+def test_prediccion_se_reenvia_a_la_app(rt):
+    sent = []
+    rt._send_native_cmd = sent.append
+    rt.handle_control_dict({"cmd": "predict", "ms": 40})
+    assert sent == [{"cmd": "predict", "ms": 40.0}]
