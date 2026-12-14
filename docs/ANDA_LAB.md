@@ -210,3 +210,30 @@ vertical del VIO llegó a −15 cm en 40 s de marcha, pero el seguimiento de sue
 
 Volver al comportamiento anterior sin reinstalar: `start ... --espera 12 --suavizado 0 --prediccion -1`. La compuerta de
 gafas puestas nueva (bloques de 1 s) no tiene interruptor; para la anterior completa, restaurar el respaldo.
+
+### Prueba con gafas de la versión rápida (14-dic tarde)
+
+Sesiones `05-Arranque`, `06-Rotacion`, `07-Marcha-1m` y `08-Marcha-3m` en Drive (`8.MUESTRAS_Anda_AR/Miguel/`).
+
+| Medida | Versión del 14-dic (01–04) | Versión rápida (05–08) |
+|---|---|---|
+| Líneas desde el arranque | 14,6 s | 5–6 s |
+| Congelamientos del núcleo tras anclar (>150 ms) | 4 en ~4 min (175–570 ms) | 0 en ~9 min (máx. 79 ms) |
+| Apagones con el motor válido | 5 | 0 |
+| Latencia pose→pantalla (mediana) | 25–27 ms | 16–19 ms |
+| CPU app / núcleo (mediana) | 84–86 % / 69–73 % | 86–88 % / 71–74 % |
+| Líneas visibles caminando tras anclar | 87–91 % | 88–93 % |
+
+- Vibración: el usuario la nota menor, pero todavía se ve un poco al fijar la mirada. **Pendiente.**
+- Rotación, A/B a ciegas: sin cambio nuevo (-1) las líneas acompañan un poco la cabeza hacia los dos lados; con 30 ms
+  quedan quietas al girar a la izquierda y se mueven al girar a la derecha; con 50 ms se mueven también a la izquierda.
+  Queda 30 ms. La asimetría apunta a un descentrado geométrico del dibujo (centro óptico, hfov 44,5° sin medir u ojo
+  de referencia), no a latencia. **Pendiente:** medirlo grabando con un móvil a través del lente.
+- Si se mira a un lado y se para la cabeza, las líneas se reorientan hacia la mirada (`CORE_TRACK_ANTICIPATED_GAZE`);
+  en la prueba de rotación eso se percibe como «las líneas se desacomodan». Comportamiento previo, sin cambiar.
+- Marcha: 1 pérdida real del motor (0,31 s, en un giro de 180°, recuperada). Huecos tras cada giro de 180° de
+  0,6–3,1 s, igual que antes (rumbo de la marcha). Repetibilidad de las paradas: ±4 cm en el extremo, vuelta al
+  origen a 1–5 cm tras 80 s.
+- Escala (sin cerrar): entre los puntos de giro (media de la cabeza antes y después de girar) hay 1,52 m en la prueba
+  de «1 m» y 2,73 m en la de «3 m». La razón no es constante, así que depende de dónde se detuvo el usuario y no se
+  toca la calibración hasta medir las paradas con cinta. Girar 180° en el sitio desplaza la cabeza 25–30 cm.
