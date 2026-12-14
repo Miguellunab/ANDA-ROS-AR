@@ -6,6 +6,8 @@ Formato basado en *Keep a Changelog*; versionado `<plataforma>-vX.Y.Z[-rc.N|-pre
 
 - Marcha con líneas sobre ANDA VIO Lite, armado al estar quieto, grabación sincronizada y reproducible, mando desde el Mac.
 - Corrige la compilación sin SDK y descarta la escena al perder seguimiento. Guía en `docs/ANDA_LAB.md`.
+- Corrige que las líneas no aparecieran nunca estando quieto: el anclaje exigía girar 20° o moverse 15 cm como prueba de llevar puestas las gafas; ahora usa el micro-movimiento de la cabeza. `recentrar` fuerza el anclaje, `start` avisa `ANCLADO` y el informe dice por qué no hubo líneas.
+- Nombres de sesión con fecha, participante y prueba; subida a Google Drive al terminar, verificada con `rclone check` antes de borrar de la placa, con reintento (`anda-lab subir`).
 
 ## [Sin publicar]
 

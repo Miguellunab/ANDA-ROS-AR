@@ -50,6 +50,24 @@ def _median_max(values: List[float]) -> str:
     return "sin datos" if not values else f"mediana {np.median(values):.1f}, máximo {max(values):.1f}"
 
 
+def lines_summary(lines: List[Dict[str, Any]], system: List[Dict[str, Any]]) -> List[str]:
+    """Si se ancló, cuánto hubo líneas en pantalla y, si no, por qué (campo ``lab`` de lines.jsonl)."""
+    recs = [r for r in lines if "lab" in r]
+    if not recs:
+        return ["Anclado: no consta (sesión sin diagnóstico de líneas)"]
+    end = max([recs[-1]["mono_ns"]] + [r["mono_ns"] for r in system])
+    spent: Dict[str, float] = {}
+    for r, nxt in zip(recs, [x["mono_ns"] for x in recs[1:]] + [end]):
+        key = r["lab"].split(" (")[0]
+        key = "mirada demasiado alta" if key.startswith("mirada ") else key
+        spent[key] = spent.get(key, 0.0) + (nxt - r["mono_ns"]) * 1e-9
+    armed = next((r for r in recs if not r["lab"].startswith("sin anclar")), None)
+    out = ["Anclado: NO" if armed is None else f"Anclado: sí, a los {(armed['mono_ns'] - recs[0]['mono_ns']) * 1e-9:.0f} s",
+           f"Con líneas en pantalla: {spent.pop('líneas en pantalla', 0.0):.0f} s"]
+    out += [f"  sin líneas {v:.0f} s: {k}" for k, v in sorted(spent.items(), key=lambda kv: -kv[1])[:4] if v >= 0.5]
+    return out
+
+
 def report(session: Path) -> str:
     # Motor: tramos sin pose válida (tiempo de sensor), después de la primera válida.
     losses, lost_since, first, last, resets, epochs, poses = [], None, None, None, 0, set(), 0
@@ -80,11 +98,11 @@ def report(session: Path) -> str:
     for f in sorted(session.glob("core_*/events.jsonl")):
         for r in _jsonl(f):
             events[r.get("type", "?")] = events.get(r.get("type", "?"), 0) + 1
-    states = [r["state"] for r in _jsonl(session / "lines.jsonl")]
+    lines = list(_jsonl(session / "lines.jsonl"))
 
     out = [f"Sesión {session.name}"]
     out.append(f"Duración con pose: {0 if first is None else last - first:.0f} s; poses válidas: {poses}")
-    out.append(f"Anclado: {'sí' if any(s != 'TRACKING_LOST' for s in states) and events.get('LAB_ARMED') else 'no consta'}")
+    out += lines_summary(lines, system)
     out.append(f"Pérdidas del motor: {len(losses)}, {sum(d for _, d in losses):.1f} s en total; reinicios: {resets}; "
                f"mundos distintos: {len(epochs)}")
     out += [f"  a los {t:6.1f} s, durante {d:.2f} s" for t, d in losses[:30]]
@@ -96,7 +114,7 @@ def report(session: Path) -> str:
                               if "pose_to_render_ms" in r.get("native", {})]))
     out.append("Cálculo de líneas p95 (ms): "
                + _median_max([r["core"]["plan_ms_p95"] for r in system if "plan_ms_p95" in r.get("core", {})]))
-    for name in ("LAB_ARMED", "CORE_TRACKING_LOST", "CORE_TRACKER_DEGRADED", "CORE_TRACKER_RECOVERED",
+    for name in ("LAB_ARMED", "LAB_ARM_FORCED", "CORE_TRACKING_LOST", "CORE_TRACKER_DEGRADED", "CORE_TRACKER_RECOVERED",
                  "CORE_RECENTER_RESET", "USER_INCIDENT_MARK"):
         if name in events:
             out.append(f"{name}: {events[name]}")

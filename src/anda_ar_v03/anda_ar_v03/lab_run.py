@@ -31,42 +31,83 @@ from anda_ar_v03.lab_record import free_bytes
 ARM_STILL_S = 2.0
 ARM_MOVE_M = 0.05
 ARM_TURN_DEG = 8.0
-# Antes de anclar las gafas tienen que haberse movido: apoyadas en una mesa también están "quietas".
-WORN_MOVE_M = 0.15
-WORN_TURN_DEG = 20.0
+# Gafas puestas: una cabeza "quieta" nunca deja de girar un poco; unas gafas apoyadas sí. En cada bloque de 2 s de los
+# últimos ALIVE_BLOCKS la orientación debe variar al menos ALIVE_DEG. Medido el 14-dic (giro en 2 s): en la mesa,
+# mediana 0,09° y máximo 0,16° (giróscopo); en la cabeza y quieto, mínimo 0,20° y mediana 0,85° (pose del VIO).
+ALIVE_DEG = 0.18
+ALIVE_BLOCKS = 3
 MIN_FREE_MB = 180
 
 
+def _quat(ypr_deg: Tuple[float, float, float]) -> Tuple[float, float, float, float]:
+    cy, cp, cr = (math.cos(math.radians(a) / 2.0) for a in ypr_deg)
+    sy, sp, sr = (math.sin(math.radians(a) / 2.0) for a in ypr_deg)
+    return (cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy)
+
+
+def _angle_deg(a: Tuple[float, ...], b: Tuple[float, ...]) -> float:
+    return math.degrees(2.0 * math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b))))))
+
+
 class ArmGate:
-    """Decide cuándo anclar: pasada la espera, las gafas se han movido (puestas) y llevan ARM_STILL_S quietas."""
+    """Decide cuándo anclar: pasada la espera, las gafas están puestas (micro-movimiento) y llevan ARM_STILL_S quietas.
+
+    ``reason`` dice qué falta y ``alive_deg`` el giro del bloque más quieto, para el diagnóstico.
+    """
 
     def __init__(self, delay_s: float) -> None:
         self.delay_s = float(delay_s)
         self.first_valid: Optional[float] = None
-        self.first_pose: Optional[Tuple[Tuple[float, float, float], float]] = None
-        self.moved = False
-        self.window: Deque[Tuple[float, Tuple[float, float, float], float]] = collections.deque()
+        self.window: Deque[Tuple[float, Tuple[float, float, float], float, Tuple[float, ...]]] = collections.deque()
+        self.reason = "sin pose válida del motor"
+        self.alive_deg: Optional[float] = None
 
-    def update(self, now: float, valid: bool, pos: Tuple[float, float, float], yaw_deg: float) -> bool:
+    def _alive(self, now: float) -> Optional[float]:
+        if now - self.window[0][0] < ALIVE_BLOCKS * ARM_STILL_S - 0.1:
+            return None
+        blocks: List[List[Tuple[float, ...]]] = [[] for _ in range(ALIVE_BLOCKS)]
+        for t, _, _, q in self.window:
+            i = int((now - t) / ARM_STILL_S)
+            if i < ALIVE_BLOCKS:
+                blocks[i].append(q)
+        return min(max(_angle_deg(q, b[0]) for q in b) if b else 0.0 for b in blocks)
+
+    def update(self, now: float, valid: bool, pos: Tuple[float, float, float],
+               ypr_deg: Tuple[float, float, float], force: bool = False) -> bool:
+        """``force``: orden ``recentrar`` de quien acompaña; solo exige pose válida y quietud."""
         if not valid:
             self.window.clear()
+            self.reason, self.alive_deg = "sin pose válida del motor", None
             return False
         if self.first_valid is None:
             self.first_valid = now
-        if self.first_pose is None:
-            self.first_pose = (pos, yaw_deg)
-        self.moved = self.moved or (math.dist(pos, self.first_pose[0]) > WORN_MOVE_M
-                                    or abs((yaw_deg - self.first_pose[1] + 180.0) % 360.0 - 180.0) > WORN_TURN_DEG)
-        self.window.append((now, pos, yaw_deg))
-        while len(self.window) > 1 and now - self.window[1][0] >= ARM_STILL_S:
+        yaw = ypr_deg[0]
+        self.window.append((now, pos, yaw, _quat(ypr_deg)))
+        while len(self.window) > 1 and now - self.window[1][0] >= ALIVE_BLOCKS * ARM_STILL_S:
             self.window.popleft()
-        t0, p0, y0 = self.window[0]
-        if not self.moved or now - self.first_valid < self.delay_s or now - t0 < ARM_STILL_S:
-            return False
-        for _, p, y in self.window:
-            if math.dist(p, p0) > ARM_MOVE_M or abs((y - y0 + 180.0) % 360.0 - 180.0) > ARM_TURN_DEG:
-                return False
-        return True
+        self.alive_deg = self._alive(now)
+        recent = [s for s in self.window if now - s[0] <= ARM_STILL_S]
+        _, p0, y0, _ = recent[0]
+        moved_m = max(math.dist(s[1], p0) for s in recent)
+        turned = max(abs((s[2] - y0 + 180.0) % 360.0 - 180.0) for s in recent)
+        if moved_m > ARM_MOVE_M or turned > ARM_TURN_DEG:
+            self.reason = f"en movimiento ({100 * moved_m:.0f} cm, {turned:.0f}° en 2 s): quédate quieto"
+        elif now - recent[0][0] < ARM_STILL_S - 0.2:
+            self.reason = "comprobando quietud"
+        elif force:
+            self.reason = "anclando"
+            return True
+        elif now - self.first_valid < self.delay_s:
+            self.reason = f"espera inicial ({self.delay_s - (now - self.first_valid):.0f} s)"
+        elif self.alive_deg is None:
+            self.reason = "comprobando que las gafas estén puestas"
+        elif self.alive_deg < ALIVE_DEG:
+            self.reason = f"las gafas parecen apoyadas (giro {self.alive_deg:.2f}° < {ALIVE_DEG}°)"
+        else:
+            self.reason = "anclando"
+            return True
+        return False
 
 
 class LabRuntime(DirectSpatialRuntime):
@@ -83,6 +124,10 @@ class LabRuntime(DirectSpatialRuntime):
         self._arm_gen: Optional[int] = None
         self._arm_sent_s = 0.0
         self._was_lost = False
+        self._force_arm = False
+        self.lines_reason = "sin anclar"
+        self.pitch_down_deg: Optional[float] = None
+        self._logged: Tuple[str, float] = ("", -1e9)
         self._last_lines: Any = None
         self._lines_fp = (self.run_dir / "lines.jsonl").open("w", encoding="utf-8")
         self._recorder_proc: Optional[subprocess.Popen] = None
@@ -94,17 +139,17 @@ class LabRuntime(DirectSpatialRuntime):
     def _lab_step(self, now_s: float, pose_stale_timeout_s: float = 0.45):
         st = self._core_step(now_s, pose_stale_timeout_s=pose_stale_timeout_s)
         lost = st.state_code == "TRACKING_LOST"
+        self.pitch_down_deg = None if lost else round(float(st.ypr_deg[1]), 1)
         if not self.armed:
-            yaw = st.ypr_deg[0]
             if self._arm_gen is None:
-                if self._gate.update(now_s, not lost and st.pose_status == 0, st.pos_ros, yaw):
+                if self._gate.update(now_s, not lost and st.pose_status == 0, st.pos_ros, st.ypr_deg, self._force_arm):
                     self._arm_gen, self._arm_sent_s = st.recenter_gen, now_s
                     self._send_native_cmd({"cmd": "recenter"})
                     self._record_event("LAB_ARM_REQUEST")
             elif st.recenter_gen != self._arm_gen and not lost:
                 self.armed = True
                 self._record_event("LAB_ARMED", {"z_floor_m": st.z_floor_m, "eye_height_m": st.eye_height_m})
-                print("ANDA LAB: suelo y rumbo anclados; mira abajo para ver las líneas", flush=True)
+                print("ANDA LAB: suelo y rumbo anclados", flush=True)
             elif now_s - self._arm_sent_s > 2.0:
                 self._arm_gen = None
         if self.armed:
@@ -113,19 +158,42 @@ class LabRuntime(DirectSpatialRuntime):
             self._was_lost = lost
         else:
             st = dataclasses.replace(st, quads_gl=[], grid_lines_gl=[], lines_snapshot=[], glasses_visible_lines=0)
-        self._log_lines(st)
+        self.lines_reason = self._why_lines(st)
+        self._report(now_s)
+        self._log_lines(st, now_s)
         return st
 
-    def _log_lines(self, st: Any) -> None:
+    def _why_lines(self, st: Any) -> str:
+        """Por qué hay o no líneas en las gafas, en una frase."""
+        if not self.armed:
+            return f"sin anclar: {self._gate.reason}"
+        if st.state_code == "TRACKING_LOST":
+            return f"sin seguimiento: {st.visibility_reason}"
+        if st.quads_gl:
+            return "líneas en pantalla"
+        cfg = self.spatial_core.cfg
+        if cfg.down_gaze_enabled and st.ypr_deg[1] < cfg.down_gaze_enter_deg:
+            return f"mirada {st.ypr_deg[1]:.0f}° abajo (se ven desde {cfg.down_gaze_enter_deg:.0f}°)"
+        return f"ninguna línea en el campo de las gafas: {st.visibility_reason}"
+
+    def _report(self, now_s: float) -> None:
+        """A lab.log: cada cambio de tipo de motivo, como mucho uno por segundo."""
+        kind = self.lines_reason.split("(")[0].rstrip("0123456789° ")
+        if kind != self._logged[0] and now_s - self._logged[1] >= 1.0:
+            self._logged = (kind, now_s)
+            print(f"ANDA LAB: {self.lines_reason}", flush=True)
+
+    def _log_lines(self, st: Any, now_s: float) -> None:
         quads = [[round(float(v), 3) for v in q] for q in st.quads_gl]
         z = None if st.z_floor_m is None else round(float(st.z_floor_m), 3)
-        key = (st.state_code, st.recenter_gen, z, quads)
+        key = (st.state_code, st.recenter_gen, z, quads, self.lines_reason.split("(")[0])
         if key == self._last_lines:
             return
         self._last_lines = key
-        rec = {"mono_ns": time.monotonic_ns(), "state": st.state_code, "gen": st.recenter_gen, "z_floor_m": z,
+        rec = {"mono_ns": int(now_s * 1e9), "state": st.state_code, "gen": st.recenter_gen, "z_floor_m": z,
                "h_above_floor_m": st.current_height_above_floor_m, "why": st.visibility_reason,
-               "health": st.tracker_health, "quads": quads}
+               "health": st.tracker_health, "lab": self.lines_reason, "pitch_down_deg": self.pitch_down_deg,
+               "alive_deg": self._gate.alive_deg, "quads": quads}
         self._lines_fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
     # ---- grabación
@@ -161,6 +229,10 @@ class LabRuntime(DirectSpatialRuntime):
         cmd = str(data.get("cmd", "")).lower()
         if cmd == "lab_rec":
             self.set_recording(bool(data.get("on")))
+            return
+        if cmd == "recenter" and not self.armed:
+            self._force_arm = True
+            self._record_event("LAB_ARM_FORCED")
             return
         if cmd == "mark_incident" and not self.recording:
             self._record_event("USER_INCIDENT_MARK")
@@ -245,6 +317,7 @@ class Metrics(threading.Thread):
                 st = self.rt._last_status
                 status = {"ts": time.time(), "armed": self.rt.armed, "recording": self.rt.recording,
                           "state": st.state_code if st else None, "why": st.visibility_reason if st else None,
+                          "lines": self.rt.lines_reason, "pitch_down_deg": self.rt.pitch_down_deg,
                           "losses": self.rt.losses, "temp_c": rec["temp_c"], "free_mb": rec["free_mb"], "cpu": rec["cpu"]}
                 tmp = self.rt.run_dir / "status.json.tmp"
                 tmp.write_text(json.dumps(status) + "\n", encoding="utf-8")

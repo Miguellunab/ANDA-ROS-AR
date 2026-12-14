@@ -1,7 +1,10 @@
 #!/bin/bash
 # Mando de ANDA LAB desde el Mac (por Wi-Fi o Tailscale, sin cable).
-#   anda-lab start [--ojos 1.62] | stop | estado | marca | recentrar | grabar | pausar | sesiones | informe
-#   anda-lab bajar [sesión]        copia la sesión al Mac y verifica; 'bajar --borrar' además la quita de la placa
+#   anda-lab start --participante P01 --prueba "marcha 10 m" [--ojos 1.62] [--sin-subir]
+#   anda-lab stop                  detiene, muestra el informe y sube a Drive (borra de la placa solo si verifica)
+#   anda-lab subir | subidas       reintenta lo pendiente | lista lo subido y lo pendiente
+#   anda-lab estado | marca | recentrar | grabar | pausar | sesiones | informe
+#   anda-lab bajar [sesión]        copia al Mac una sesión aún en la placa; 'bajar --borrar' además la quita
 #   anda-lab instalar              copia este código a ~/ANDA-LAB de la placa y lo compila (no toca otras carpetas)
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -31,6 +34,9 @@ if [ ! -f "$L/lab.env" ]; then
   printf 'PYTHON_BIN=%s\nENGINE=%s\nCONFIG=%s\nOJOS=1.60\n' "$PYTHON_BIN" \
     "$HOME/ANDA-UNOQ-vio/anda-vio-unoq/anda_engine" "$L/cfg/estimator_config.yaml" > "$L/lab.env"
 fi
+# Destino en Drive (remoto rclone ya configurado en la placa; no se modifica rclone.conf). Editable en lab.env.
+grep -q '^DRIVE_DEST=' "$L/lab.env" || echo 'DRIVE_DEST="ANDA_VIDEOS:8.MUESTRAS_Anda_AR/Miguel"' >> "$L/lab.env"
+grep -q '^ZONA=' "$L/lab.env" || echo 'ZONA=America/Bogota' >> "$L/lab.env"
 install -m 755 "$A/scripts/anda-lab-unoq" "$L/anda-lab"
 (cd "$L" && sha256sum bin/* cfg/* > SHA256SUMS)
 echo "Instalado $REV en $L"
@@ -39,8 +45,9 @@ BOARD
   bajar)
     shift; borrar=0; [ "${1:-}" = "--borrar" ] && { borrar=1; shift; }
     s="${1:-$(remote 'ls -1 ~/ANDA-LAB/sesiones 2>/dev/null | tail -1')}"
-    [[ "$s" =~ ^[0-9]{8}-[0-9]{6}$ ]] || { echo "No hay sesión que bajar" >&2; exit 1; }
+    [[ "$s" =~ ^[0-9][A-Za-z0-9_-]+$ ]] || { echo "No hay sesión en la placa (las subidas están en Drive: anda-lab subidas)" >&2; exit 1; }
     remote 'systemctl --user is-active --quiet anda-lab' && { echo "Detén ANDA LAB antes de bajar (anda-lab stop)" >&2; exit 1; }
+    remote 'systemctl --user is-active --quiet anda-lab-subida' && { echo "Hay una subida en marcha; espera a que termine" >&2; exit 1; }
     mkdir -p "$DEST"
     remote "cd ~/ANDA-LAB/sesiones/$s && rm -rf cache && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS && tar -C .. -cf - $s" \
       | tar -C "$DEST" -xf -
