@@ -1,0 +1,15 @@
+-- app
+TOTAL 86.3 % de un núcleo
+  anda_ar_linux     3672  27.5% (usr 10.7 sys 16.8) wakeups/s 1613
+  anda_ar_linux     3673  18.0% (usr 15.8 sys 2.2) wakeups/s 1139
+  CommandMonitor    3675  13.6% (usr 4.9 sys 8.7) wakeups/s 1559
+  anda_ar_linux     3658   8.9% (usr 5.8 sys 3.2) wakeups/s 68
+  System            3676   7.2% (usr 5.4 sys 1.9) wakeups/s 1009
+  anda_ar_linux     3662   6.3% (usr 0.9 sys 5.4) wakeups/s 1103
+  anda_ar_linux     3663   2.3% (usr 1.6 sys 0.7) wakeups/s 204
+  anda_ar_linux     3680   1.3% (usr 0.5 sys 0.9) wakeups/s 64
+  anda_ar_linux     3671   0.9% (usr 0.4 sys 0.6) wakeups/s 146
+-- motor
+TOTAL 48.7 % de un núcleo
+  ld-linux-aarch6   3670  32.8% (usr 30.4 sys 2.4) wakeups/s 659
+  ld-linux-aarch6   3661  15.9% (usr 11.0 sys 4.9) wakeups/s 1063

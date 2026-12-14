@@ -1,0 +1,34 @@
+%YAML:1.0
+# Luma01: base efectiva x0.82 por baldosa, NO es medición física de fábrica.
+# p_IinC SUPUESTO: punto medio entre las dos cámaras (sin medir).
+# Generado por rig_to_kalibr.py desde rig_giros.json (misma carpeta)
+# cam0 = L0, cam1 = R0.
+# giro IMU->cam0 y desfase de anda_calib imucam: residuo 0.055 rad/s, 224 pares
+cam0:
+  T_cam_imu:
+    - [-0.983232, -0.181122, -0.021221, 0.05699]
+    - [0.018773, 0.015221, -0.999708, -0.000738]
+    - [0.181392, -0.983343, -0.011566, -0.009512]
+    - [0, 0, 0, 1]
+  cam_overlaps: [1]
+  camera_model: pinhole
+  distortion_coeffs: [0.01171610279, -0.0003634849853, 0.003902234773, -0.004086087854]
+  distortion_model: equidistant
+  intrinsics: [232.3267957, 231.9951451, 327.3745138, 248.9407089]
+  resolution: [640, 480]
+  rostopic: /cam0/image_raw
+  timeshift_cam_imu: -0.002000
+cam1:
+  T_cam_imu:
+    - [-0.9770516223, 0.2102318719, -0.03425255037, -0.056307068945]
+    - [0.03479738246, -0.001110051064, -0.9993938778, 0.0015995128952]
+    - [-0.2101426148, -0.9776510836, -0.006231240655, -0.013117452604]
+    - [0, 0, 0, 1]
+  cam_overlaps: [0]
+  camera_model: pinhole
+  distortion_coeffs: [0.02561379721, -0.04196733225, 0.05031266689, -0.02054563776]
+  distortion_model: equidistant
+  intrinsics: [232.2820899, 232.1084898, 309.7255831, 231.2942483]
+  resolution: [640, 480]
+  rostopic: /cam1/image_raw
+  timeshift_cam_imu: -0.002000

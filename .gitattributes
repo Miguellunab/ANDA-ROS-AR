@@ -52,3 +52,6 @@ id_ed25519 export-ignore
 /research/outputs export-ignore
 /.v027-lab export-ignore
 /calibration/webcam.yaml export-ignore
+/scripts/anda_recorder.py export-subst
+/research/stereo_calibration_lab/app.py export-subst
+research/anda_vio/dist/*.tar.gz filter=lfs diff=lfs merge=lfs -text

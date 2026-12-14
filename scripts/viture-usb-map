@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Mapeador solo-lectura de controladores xHCI duales y topologia USB para VITURE en Linux."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+PCI_RE = re.compile(r"^\d{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.\d$")
+INTEREST_VIDS = {"35ca", "1a86", "0c45"}
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _pci_controller(dev_path: Path) -> str:
+    try:
+        resolved = dev_path.resolve()
+    except OSError:
+        return "unknown"
+    pci = "unknown"
+    for part in resolved.parts:
+        if PCI_RE.match(part):
+            pci = part
+    return pci
+
+
+def _usb_dev_node(dev_dir: Path) -> str | None:
+    bus = _read_text(dev_dir / "busnum")
+    dev = _read_text(dev_dir / "devnum")
+    if not bus or not dev:
+        return None
+    try:
+        return f"/dev/bus/usb/{int(bus):03d}/{int(dev):03d}"
+    except ValueError:
+        return None
+
+
+def scan_usb_topology() -> dict:
+    usb_root = Path("/sys/bus/usb/devices")
+    controllers: dict[str, dict] = {}
+    devices: list[dict] = []
+
+    if not usb_root.exists():
+        return {"controllers": [], "devices": []}
+
+    for entry in sorted(usb_root.iterdir()):
+        name = entry.name
+        if name.startswith("usb") and name[3:].isdigit():
+            pci = _pci_controller(entry)
+            ctrl = controllers.setdefault(
+                pci,
+                {
+                    "pci": pci,
+                    "pci_device": _read_text(Path(f"/sys/bus/pci/devices/{pci}/device")),
+                    "pci_present": Path(f"/sys/bus/pci/devices/{pci}").exists(),
+                    "root_hubs": [],
+                    "hc_died": False,
+                },
+            )
+            ctrl["root_hubs"].append({
+                "bus": name,
+                "speed_mbps": _read_text(entry / "speed"),
+                "maxchild": _read_text(entry / "maxchild"),
+                "runtime_status": _read_text(entry / "power/runtime_status"),
+                "control": _read_text(entry / "power/control"),
+            })
+            continue
+
+        if name.startswith(".") or ":" in name:
+            continue
+        vid = (_read_text(entry / "idVendor") or "").lower()
+        pid = (_read_text(entry / "idProduct") or "").lower()
+        if not vid or not pid:
+            continue
+        if vid not in INTEREST_VIDS:
+            continue
+
+        node = _usb_dev_node(entry)
+        rw = bool(node and os.access(node, os.R_OK | os.W_OK))
+        drivers = []
+        for iface in sorted(usb_root.glob(f"{name}:*")):
+            drv_link = iface / "driver"
+            drivers.append(drv_link.resolve().name if drv_link.is_symlink() else "none")
+
+        role = "viture_other"
+        if vid == "35ca" and pid in {"1104", "1101"}:
+            role = "carina_6dof"
+        elif vid == "35ca" and pid == "1102":
+            role = "viture_audio_hid"
+        elif vid == "1a86" and pid == "8091":
+            role = "glasses_internal_hub"
+        elif vid == "0c45" and pid == "636b":
+            role = "rgb_uvc_codex_only"
+
+        devices.append({
+            "sysfs_id": name,
+            "pci": _pci_controller(entry),
+            "vid": vid,
+            "pid": pid,
+            "role": role,
+            "product": _read_text(entry / "product") or "",
+            "usb_version": _read_text(entry / "version") or "",
+            "speed_mbps": _read_text(entry / "speed") or "",
+            "bMaxPower": _read_text(entry / "bMaxPower") or "",
+            "power_control": _read_text(entry / "power/control") or "",
+            "runtime_status": _read_text(entry / "power/runtime_status") or "",
+            "dev_node": node,
+            "rw_access": rw,
+            "drivers": sorted(set(drivers)),
+        })
+
+    return {
+        "controllers": sorted(controllers.values(), key=lambda c: c["pci"]),
+        "devices": devices,
+    }
+
+
+def read_kernel_usb_events() -> tuple[list[str], dict[str, bool], str | None]:
+    """Lee eventos recientes de xHCI/USB en dmesg sin modificar nada."""
+    res = subprocess.run(["dmesg"], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        return [], {}, "dmesg sin permisos (ejecuta sudo dmesg si necesitas ver eventos del kernel)"
+
+    hc_died_map: dict[str, bool] = {}
+    lines: list[str] = []
+    pattern = re.compile(r"HC died|not responding|error -71|attempt power cycle|USBDEVFS_CLEAR_HALT|USB disconnect|35ca|0c45|1a86", re.I)
+    for line in res.stdout.splitlines():
+        if "HC died" in line:
+            m = re.search(r"(\d{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.\d)", line)
+            if m:
+                hc_died_map[m.group(1)] = True
+        if pattern.search(line):
+            lines.append(line.strip())
+    return lines[-10:], hc_died_map, None
+
+
+def build_report() -> dict:
+    topo = scan_usb_topology()
+    events, hc_died_map, dmesg_note = read_kernel_usb_events()
+    for ctrl in topo["controllers"]:
+        ctrl["hc_died"] = bool(hc_died_map.get(ctrl["pci"], False))
+    topo["recent_kernel_events"] = events
+    topo["dmesg_note"] = dmesg_note
+    return topo
+
+
+def print_report(report: dict, *, brief: bool = False) -> None:
+    print("=== Mapa USB / Controladores xHCI (solo lectura) ===")
+    for ctrl in report["controllers"]:
+        hubs = ", ".join(
+            f"{h['bus']}({h['speed_mbps']}M,{h['runtime_status']})"
+            for h in ctrl["root_hubs"]
+        )
+        health = "CAIDO (HC died en dmesg)" if ctrl["hc_died"] else (
+            "OK" if ctrl["pci_present"] else "AUSENTE EN PCI"
+        )
+        print(f"[PCI {ctrl['pci']}] dev={ctrl['pci_device']} | estado={health} | buses=[{hubs}]")
+
+    carina = [d for d in report["devices"] if d["role"] == "carina_6dof"]
+    if not report["devices"]:
+        print("[Dispositivos] Ningun dispositivo VITURE/UVC conectado actualmente.")
+    else:
+        for d in report["devices"]:
+            extra = " (solo enum sysfs, Codex)" if d["role"] == "rgb_uvc_codex_only" else ""
+            perm = "RW=OK" if d["rw_access"] else "RW=NO"
+            print(
+                f"  - {d['sysfs_id']:<7} @ PCI {d['pci']} | {d['vid']}:{d['pid']} ({d['role']}) | "
+                f"{d['speed_mbps']}M | pwr={d['bMaxPower']}/{d['power_control']} | {perm} | "
+                f"drv={','.join(d['drivers'])}{extra}"
+            )
+
+    if carina:
+        c = carina[0]
+        print(f"[Resumen] Carina activo en {c['sysfs_id']} -> controlador {c['pci']} ({c['speed_mbps']} Mbps)")
+    if not brief:
+        if report["dmesg_note"]:
+            print(f"[Kernel] {report['dmesg_note']}")
+        elif report["recent_kernel_events"]:
+            print("[Ultimos eventos dmesg USB/xHCI]")
+            for ln in report["recent_kernel_events"][-6:]:
+                print("  ", ln)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Mapea controladores xHCI y puertos USB para VITURE")
+    parser.add_argument("--brief", action="store_true", help="Salida compacta")
+    parser.add_argument("--watch", action="store_true", help="Observacion continua cada 1 s (Ctrl+C para salir)")
+    parser.add_argument("--json", action="store_true", help="Salida JSON")
+    args = parser.parse_args()
+
+    if args.watch:
+        try:
+            while True:
+                rep = build_report()
+                sys.stdout.write("\033[2J\033[H")
+                print_report(rep, brief=True)
+                print("\n(Cambia las gafas de puerto USB para identificar el controlador 03:00.3 vs 03:00.4; Ctrl+C para salir)")
+                sys.stdout.flush()
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            return 0
+
+    rep = build_report()
+    if args.json:
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        print_report(rep, brief=args.brief)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,31 @@
+rc=0
+-- app
+TOTAL 88.7 % de un núcleo
+  anda_ar_linux     4178  27.2% (usr 10.3 sys 16.9) wakeups/s 1546
+  anda_ar_linux     4179  18.2% (usr 16.7 sys 1.5) wakeups/s 1134
+  CommandMonitor    4181  14.7% (usr 5.4 sys 9.4) wakeups/s 1503
+  anda_ar_linux     4164   9.5% (usr 6.3 sys 3.2) wakeups/s 68
+  System            4182   7.5% (usr 5.3 sys 2.1) wakeups/s 1005
+  anda_ar_linux     4169   6.4% (usr 0.6 sys 5.7) wakeups/s 1097
+  anda_ar_linux     4171   2.4% (usr 1.8 sys 0.6) wakeups/s 204
+  anda_ar_linux     4177   1.4% (usr 0.5 sys 1.0) wakeups/s 193
+  anda_ar_linux     4186   1.3% (usr 0.5 sys 0.8) wakeups/s 64
+-- motor
+TOTAL 47.0 % de un núcleo
+  ld-linux-aarch6   4176  30.9% (usr 29.3 sys 1.6) wakeups/s 674
+  ld-linux-aarch6   4167  16.1% (usr 11.1 sys 5.0) wakeups/s 1058
+[+ 21.404s] ANDA VIO Lite status=0 p=(0.008,0.002,-0.005) motor={"k":"s","cpu":46.4,"upd_ms":25.4,"vis_hz":11.0,"drop":0,"resets":0,"sup":73}
+[+ 26.420s] ANDA VIO Lite status=0 p=(0.063,0.009,-0.018) motor={"k":"s","cpu":47.3,"upd_ms":26.1,"vis_hz":9.0,"drop":0,"resets":0,"sup":83}
+[+ 31.437s] ANDA VIO Lite status=0 p=(-0.076,0.011,-0.019) motor={"k":"s","cpu":54.5,"upd_ms":25.7,"vis_hz":10.9,"drop":0,"resets":0,"sup":82}
+[+ 36.453s] ANDA VIO Lite status=0 p=(0.026,0.018,-0.007) motor={"k":"s","cpu":37.4,"upd_ms":20.9,"vis_hz":9.0,"drop":0,"resets":0,"sup":74}
+[+ 41.453s] ANDA VIO Lite status=0 p=(0.024,0.047,-0.032) motor={"k":"s","cpu":47.3,"upd_ms":31.4,"vis_hz":11.0,"drop":0,"resets":0,"sup":88}
+[+ 46.470s] ANDA VIO Lite status=0 p=(0.026,0.028,-0.018) motor={"k":"s","cpu":44.7,"upd_ms":24.5,"vis_hz":9.0,"drop":0,"resets":0,"sup":76}
+[+ 51.486s] ANDA VIO Lite status=0 p=(0.106,0.005,-0.036) motor={"k":"s","cpu":59.2,"upd_ms":25.6,"vis_hz":11.0,"drop":0,"resets":0,"sup":78}
+[+ 56.502s] ANDA VIO Lite status=0 p=(-0.004,0.381,0.354) motor={"k":"s","cpu":58.5,"upd_ms":28.9,"vis_hz":9.0,"drop":0,"resets":0,"sup":59}
+[+ 61.519s] ANDA VIO Lite status=0 p=(0.023,0.425,0.290) motor={"k":"s","cpu":43.3,"upd_ms":22.6,"vis_hz":10.0,"drop":0,"resets":0,"sup":73}
+[+ 66.535s] ANDA VIO Lite status=0 p=(0.015,0.395,0.373) motor={"k":"s","cpu":45.5,"upd_ms":20.5,"vis_hz":10.0,"drop":0,"resets":0,"sup":73}
+[+ 71.535s] ANDA VIO Lite status=0 p=(0.016,0.070,-0.227) motor={"k":"s","cpu":44.5,"upd_ms":21.7,"vis_hz":10.0,"drop":0,"resets":0,"sup":74}
+[+ 76.551s] ANDA VIO Lite status=0 p=(0.031,0.055,-0.240) motor={"k":"s","cpu":44.8,"upd_ms":22.8,"vis_hz":10.0,"drop":0,"resets":0,"sup":73}
+[+ 83.195s] ANDA VIO Lite: {"k":"end","duration_s":79.502,"wall_s":83.136,"imu":79502,"frames":994,"frames_used":796,"frames_dropped":0,"poses":15892,"updates":796,"cpu_s":37.231,"cpu_vision_s":19.888,"update_ms_p50":23.04,"update_ms_p95":46.97,"first_valid_s"
+[+ 83.195s] AR Session Summary: render_frames=4769 dropped=2 pose_ok=4801 pose_stable=4702 pose_err=0 imu_cb=79502 stereo_cb=2000 rgb_cb=0 udp_tx=2401 udp_rx=0
+58300

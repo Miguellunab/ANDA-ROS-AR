@@ -16,6 +16,8 @@ from anda_ar_v03.tracker_health import HealthReport, TrackerHealthConfig, Tracke
 from anda_ar_v03.pose_buffer import (
     PoseBuffer,
     PoseSample,
+    batch_floor_visibility,
+    display_camera_transform_gl,
     display_floor_near_bound_along_track,
     gl_pose_to_ros,
     head_forward_xy_from_quat,
@@ -53,6 +55,9 @@ def _point_to_segment_2d_dist(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> fl
     return float(np.linalg.norm(p - proj))
 
 
+_SEGMENT_INTERSECTION_EPS = 1e-9
+
+
 def _segments_intersect_2d(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> bool:
     def ccw(p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> float:
         return float((p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0]))
@@ -65,7 +70,7 @@ def _segments_intersect_2d(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: n
         (d3 > 0.0 and d4 < 0.0) or (d3 < 0.0 and d4 > 0.0)
     ):
         return True
-    eps = 1e-9
+    eps = _SEGMENT_INTERSECTION_EPS
     if abs(d1) <= eps and _point_to_segment_2d_dist(b0, a0, a1) <= eps:
         return True
     if abs(d2) <= eps and _point_to_segment_2d_dist(b1, a0, a1) <= eps:
@@ -87,6 +92,12 @@ def segment_2d_distance(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.n
         _point_to_segment_2d_dist(b0, a0, a1),
         _point_to_segment_2d_dist(b1, a0, a1),
     )
+
+
+def _segment_bounds(a: np.ndarray, b: np.ndarray) -> Tuple[float, float, float, float]:
+    ax, ay = map(float, a)
+    bx, by = map(float, b)
+    return min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
 
 
 @dataclass
@@ -141,11 +152,11 @@ class SpatialLine:
         c_xy = self.corners_xy()
         return np.column_stack([c_xy, np.full(4, float(self.z_floor_m), dtype=np.float64)])
 
-    def to_gl_quad(self) -> List[float]:
+    def to_gl_quad(self, corners_xy: Optional[np.ndarray] = None) -> List[float]:
         """Serializa el quad en coordenadas Carina OpenGL (13 floats: 4 vértices + opacidad)."""
         flat: List[float] = []
         z_fl = float(self.z_floor_m)
-        for xy in self.corners_xy():
+        for xy in (self.corners_xy() if corners_xy is None else corners_xy):
             gx, gy, gz = ros_point_to_gl((float(xy[0]), float(xy[1]), z_fl))
             flat.extend([round(gx, 4), round(gy, 4), round(gz, 4)])
         flat.append(round(float(self.opacity), 3))
@@ -651,6 +662,9 @@ class SpatialFloorCore:
         auto_calibrate_on_lock: Optional[bool] = None,
         heading_mode: Optional[str] = None,
         show_tile_grid: bool = False,
+        batch_projection: bool = False,
+        compute_rgb_visibility: bool = True,
+        optimize_geometry: bool = False,
     ) -> None:
         self.calib = calib
         self.cfg = calib.spatial_dev
@@ -662,6 +676,9 @@ class SpatialFloorCore:
         if heading_mode is not None:
             self.cfg.heading_mode = str(heading_mode)
         self.show_tile_grid = bool(show_tile_grid)
+        self.batch_projection = batch_projection or optimize_geometry
+        self.optimize_geometry = optimize_geometry
+        self.compute_rgb_visibility = bool(compute_rgb_visibility)
 
         self.pose_buffer = PoseBuffer(max_age_s=2.5, max_samples=360)
         self.motion_filter = RealtimeMotionFilter(
@@ -1068,6 +1085,15 @@ class SpatialFloorCore:
         self.latest_rgb_bgr = bgr
         self.latest_rgb_mono_ns = int(capture_mono_ns)
 
+    def reset_motion_after_pose_gap(self) -> None:
+        """Reinicia la estimación de movimiento conservando el plano calibrado."""
+        self.pose_buffer.clear()
+        self.motion_filter.reset()
+        self.heading_tracker.reset(self.heading_tracker.head_fwd_xy)
+        self._last_motion = None
+        self._last_dist_xy = None
+        self._last_trail_xy = None
+
     def ingest_gl_pose(
         self,
         pose_gl_7: List[float],
@@ -1355,10 +1381,14 @@ class SpatialFloorCore:
         active_segs = [
             ln.endpoints_xy()
             for ln in active_sorted
-            if (ln.local_opacity > 0.05 or (float(now_s) - ln.created_s) >= (ln.spawn_delay_s - 0.12))
+            if (self._retiring_lines or not self.optimize_geometry)
+            and (ln.local_opacity > 0.05 or (float(now_s) - ln.created_s) >= (ln.spawn_delay_s - 0.12))
         ]
         overlap_dist = float(self.cfg.retire_overlap_dist_m)
         overlap_dur = max(0.06, float(self.cfg.retire_fade_overlap_s))
+        active_bounds = [_segment_bounds(a, b) for a, b in active_segs] if self.optimize_geometry else []
+        # La intersección exacta admite contacto dentro de un épsilon.
+        overlap_limit = overlap_dist + _SEGMENT_INTERSECTION_EPS
 
         kept_retiring: List[SpatialLine] = []
         for rln in self._retiring_lines:
@@ -1370,7 +1400,13 @@ class SpatialFloorCore:
 
             if active_segs:
                 ra, rb = rln.endpoints_xy()
-                for aa, ab in active_segs:
+                if active_bounds:
+                    min_x, max_x, min_y, max_y = _segment_bounds(ra, rb)
+                for idx, (aa, ab) in enumerate(active_segs):
+                    if active_bounds:
+                        left, right, bottom, top = active_bounds[idx]
+                        if max(left - max_x, min_x - right, bottom - max_y, min_y - top) > overlap_limit:
+                            continue
                     if segment_2d_distance(ra, rb, aa, ab) <= overlap_dist:
                         rln.retire_duration_s = min(rln.retire_duration_s, overlap_dur)
                         break
@@ -1385,6 +1421,25 @@ class SpatialFloorCore:
         visible_active = [ln for ln in active_sorted if ln.local_opacity > 0.015]
         return visible_active + self._retiring_lines
 
+    def live_parameters(self) -> dict[str, str]:
+        """Current controls shown by the development and desktop viewers."""
+        min_d = (
+            self.cfg.near_min_dist_m
+            if self.cfg.near_proximity_enabled
+            else self.cfg.start_dist_m
+        )
+        return {
+            "spacing": f"{self.cfg.step_spacing_m:.2f}",
+            "width": f"{self.cfg.line_length_m:.2f}",
+            "thickness": f"{self.cfg.thickness_cm:.1f}",
+            "max_lines": f"{self.cfg.max_lines}",
+            "min_dist": f"{min_d:.2f}",
+            "gaze_enter": f"{self.cfg.down_gaze_enter_deg:.0f}",
+            "gaze_exit": f"{self.cfg.down_gaze_exit_deg:.0f}",
+            "eye_height": f"{self.eye_height_m:.2f}",
+            "pitch_offset": f"{self.calib.display_optics.pitch_offset_deg:+.1f}",
+            "hfov": f"{self.calib.display_optics.hfov_deg:.1f}",
+        }
     # ------------------------------------------------------------------ salud / recuperacion
     def _health_blocked(self) -> bool:
         return bool(self.cfg.tracker_health_enabled) and self._health_rep is not None and self._health_rep.state != "HEALTHY"
@@ -1698,26 +1753,64 @@ class SpatialFloorCore:
 
         gaze_hidden = bool(self.cfg.down_gaze_enabled) and (self._gaze_opacity <= 0.01)
 
-        # Evaluar visibilidad real en FOV gafas y en cámara RGB
-        K_rgb, D_rgb = self.calib.rgb_camera.intrinsics_for_size(640, 360)
-        t_gr = self.calib.rgb_extrinsic.translation_m
-        r_gr = self.calib.rgb_extrinsic.rotation_matrix()
-        glasses_vis = 0
-        rgb_vis = 0
-        for ln in lines:
-            ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
-            pts_w = ln.corners_world()
-            in_disp = quad_visible_in_display(
-                pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics
-            )
-            ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
-            ln.in_rgb_fov = quad_visible_in_rgb(
-                pts_w, latest.pos_ros, latest.quat_ros_xyzw, t_gr, r_gr, K_rgb, D_rgb, 640, 360
-            )
-            if ln.in_glasses_fov:
-                glasses_vis += 1
-            if ln.in_rgb_fov:
-                rgb_vis += 1
+        cam_tf = display_camera_transform_gl(latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics)
+        corners: Optional[np.ndarray] = None
+        if self.optimize_geometry and gaze_hidden and not self.compute_rgb_visibility:
+            glasses_vis = rgb_vis = 0
+            for ln in lines:
+                ln.opacity = 0.0
+                ln.in_glasses_fov = ln.in_rgb_fov = False
+        elif self.batch_projection:
+            glasses_vis = rgb_vis = 0
+            if lines:
+                corners = np.stack([ln.corners_world() for ln in lines])
+                in_display, in_rgb = batch_floor_visibility(
+                    corners,
+                    latest.pos_ros,
+                    latest.quat_ros_xyzw,
+                    self.calib,
+                    compute_rgb=self.compute_rgb_visibility,
+                    cam_transform=cam_tf,
+                )
+                for ln, display_visible, rgb_visible in zip(lines, in_display, in_rgb):
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    ln.in_glasses_fov = bool(display_visible) and ln.opacity > 0.015
+                    ln.in_rgb_fov = bool(rgb_visible)
+                    glasses_vis += int(ln.in_glasses_fov)
+                    rgb_vis += int(ln.in_rgb_fov)
+        else:
+            # Evaluar visibilidad real en FOV gafas y opcionalmente en cámara RGB
+            glasses_vis = 0
+            rgb_vis = 0
+            if self.compute_rgb_visibility:
+                K_rgb, D_rgb = self.calib.rgb_camera.intrinsics_for_size(640, 360)
+                t_gr = self.calib.rgb_extrinsic.translation_m
+                r_gr = self.calib.rgb_extrinsic.rotation_matrix()
+                for ln in lines:
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    pts_w = ln.corners_world()
+                    in_disp = quad_visible_in_display(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                    )
+                    ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
+                    ln.in_rgb_fov = quad_visible_in_rgb(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, t_gr, r_gr, K_rgb, D_rgb, 640, 360
+                    )
+                    if ln.in_glasses_fov:
+                        glasses_vis += 1
+                    if ln.in_rgb_fov:
+                        rgb_vis += 1
+            else:
+                for ln in lines:
+                    ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
+                    pts_w = ln.corners_world()
+                    in_disp = quad_visible_in_display(
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                    )
+                    ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
+                    ln.in_rgb_fov = False
+                    if ln.in_glasses_fov:
+                        glasses_vis += 1
 
         if self._last_vis_state is not None and (glasses_vis > 0) != self._last_vis_state:
             if glasses_vis > 0:
@@ -1733,7 +1826,6 @@ class SpatialFloorCore:
         elif glasses_vis > 0:
             state_code = "ACTIVE_VISIBLE"
             vis_reason = "OK (en campo visual gafas)"
-            quads_gl = [ln.to_gl_quad() for ln in lines]
         else:
             state_code = "ACTIVE_OUT_OF_FOV"
             if pitch_deg < 15.0:
@@ -1742,7 +1834,12 @@ class SpatialFloorCore:
                 vis_reason = f"MIRANDO A UN LADO (desvio={self.heading_tracker.head_vs_track_deg:+.1f} deg)"
             else:
                 vis_reason = f"FUERA DE FOV GAFAS (pitch={pitch_deg:+.1f} deg)"
-            quads_gl = [ln.to_gl_quad() for ln in lines]
+
+        if not gaze_hidden:
+            if self.optimize_geometry and corners is not None:
+                quads_gl = [ln.to_gl_quad(c[:, :2]) for ln, c in zip(lines, corners)]
+            else:
+                quads_gl = [ln.to_gl_quad() for ln in lines]
 
         oled_near_bound_m, _ = display_floor_near_bound_along_track(
             latest.pos_ros,
@@ -1751,6 +1848,7 @@ class SpatialFloorCore:
             self.track.heading_xy,
             self.calib.display_optics,
             bottom_margin_frac=0.0,
+            cam_transform=cam_tf,
         )
         first_visible_dist_m: Optional[float] = None
         first_visible_euclid_m: Optional[float] = None
@@ -1775,6 +1873,7 @@ class SpatialFloorCore:
                 self.calib.display_optics,
                 width=1920,
                 height=1200,
+                cam_transform=cam_tf,
             )
             valid_idx = [i for i in range(len(active_vis)) if front_disp[i] and np.isfinite(uv_disp[i, 1])]
             if valid_idx:

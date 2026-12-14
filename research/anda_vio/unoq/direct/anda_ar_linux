@@ -1,0 +1,8 @@
+#!/bin/bash
+# Adaptador para el lanzador de la placa, que aún no reenvía --pose-source.
+set -eu
+D="$HOME/ANDA-anclas-lite"
+V="$HOME/ANDA-UNOQ-vio"
+exec "$D/bin/anda_ar_linux" "$@" --cache-dir "$D/direct-cache" --pose-source lite \
+    --lite-engine "$V/anda-vio-unoq/anda_engine" --lite-config "${ANDA_LITE_CFG:-$V/cfg}/estimator_config.yaml" \
+    --lite-tuned --lite-batch5 --lite-log "$D/direct-$(date +%Y%m%d-%H%M%S).jsonl"

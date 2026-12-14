@@ -1,0 +1,59 @@
+#!/bin/bash
+# Mando de ANDA LAB desde el Mac (por Wi-Fi o Tailscale, sin cable).
+#   anda-lab start --participante P01 --prueba "marcha 10 m" [--ojos 1.62] [--sin-subir]
+#   anda-lab stop                  detiene, muestra el informe y sube a Drive (borra de la placa solo si verifica)
+#   anda-lab subir | subidas       reintenta lo pendiente | lista lo subido y lo pendiente
+#   anda-lab estado | marca | recentrar | grabar | pausar | sesiones | informe
+#   anda-lab bajar [sesión]        copia al Mac una sesión aún en la placa; 'bajar --borrar' además la quita
+#   anda-lab instalar              copia este código a ~/ANDA-LAB de la placa y lo compila (no toca otras carpetas)
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+HOST="${ANDA_LAB_HOST:-anda-unoq}"
+DEST="${ANDA_LAB_RECORDINGS:-/Volumes/HumanDev/ANDA/ANDA-LAB-Recordings}"
+remote() { ssh -o ConnectTimeout=8 "$HOST" "$@"; }
+
+case "${1:-ayuda}" in
+  instalar)
+    remote 'systemctl --user is-active --quiet anda-lab && { echo "Detén ANDA LAB antes de instalar" >&2; exit 1; }; mkdir -p ~/ANDA-LAB/app ~/ANDA-LAB/bin ~/ANDA-LAB/cfg'
+    (cd "$here" && COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ --exclude=test -cf - \
+        native src/anda_ar_v02 src/anda_ar_v03 src/anda_ar_lines src/anda_ar_perception config/v036 \
+        research/anda_vio/stream.h research/anda_vio/unoq/viture_stream.h tools scripts/anda-lab-unoq) \
+      | remote 'rm -rf ~/ANDA-LAB/app && mkdir ~/ANDA-LAB/app && tar -C ~/ANDA-LAB/app -xf -'
+    rev="$(git -C "$here" describe --always --dirty)"
+    remote "REV=$rev bash -s" <<'BOARD'
+set -euo pipefail
+L="$HOME/ANDA-LAB"; A="$L/app"
+echo "$REV" > "$L/VERSION"
+source "$HOME/ANDA-UNOQ/.anda_unoq.env"   # SDK VITURE, SDL2 local y Python con cv2 (solo lectura)
+export VITURE_SDK_DIR
+ANDA_UNOQ_NATIVE_DIR="$L/bin" bash "$A/native/anda_linux_ar/build_linux_ar.sh"
+g++ -std=c++17 -O2 -Wall -pthread "$A/native/anda_lab_tap/anda_tap.cpp" -o "$L/bin/anda_tap"
+# Perfil aprobado el 14-dic (cfg82): copia propia.
+cp "$HOME/ANDA-anclas-lite/cfg82/"*.yaml "$L/cfg/"
+if [ ! -f "$L/lab.env" ]; then
+  printf 'PYTHON_BIN=%s\nENGINE=%s\nCONFIG=%s\nOJOS=1.60\n' "$PYTHON_BIN" \
+    "$HOME/ANDA-UNOQ-vio/anda-vio-unoq/anda_engine" "$L/cfg/estimator_config.yaml" > "$L/lab.env"
+fi
+# Destino en Drive (remoto rclone ya configurado en la placa; no se modifica rclone.conf). Editable en lab.env.
+grep -q '^DRIVE_DEST=' "$L/lab.env" || echo 'DRIVE_DEST="ANDA_VIDEOS:8.MUESTRAS_Anda_AR/Miguel"' >> "$L/lab.env"
+grep -q '^ZONA=' "$L/lab.env" || echo 'ZONA=America/Bogota' >> "$L/lab.env"
+install -m 755 "$A/scripts/anda-lab-unoq" "$L/anda-lab"
+(cd "$L" && sha256sum bin/* cfg/* > SHA256SUMS)
+echo "Instalado $REV en $L"
+BOARD
+    ;;
+  bajar)
+    shift; borrar=0; [ "${1:-}" = "--borrar" ] && { borrar=1; shift; }
+    s="${1:-$(remote 'ls -1 ~/ANDA-LAB/sesiones 2>/dev/null | tail -1')}"
+    [[ "$s" =~ ^[0-9][A-Za-z0-9_-]+$ ]] || { echo "No hay sesión en la placa (las subidas están en Drive: anda-lab subidas)" >&2; exit 1; }
+    remote 'systemctl --user is-active --quiet anda-lab' && { echo "Detén ANDA LAB antes de bajar (anda-lab stop)" >&2; exit 1; }
+    remote 'systemctl --user is-active --quiet anda-lab-subida' && { echo "Hay una subida en marcha; espera a que termine" >&2; exit 1; }
+    mkdir -p "$DEST"
+    remote "cd ~/ANDA-LAB/sesiones/$s && rm -rf cache && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS && tar -C .. -cf - $s" \
+      | tar -C "$DEST" -xf -
+    (cd "$DEST/$s" && shasum -a 256 -c SHA256SUMS --quiet)
+    echo "Copiada y verificada: $DEST/$s"
+    if [ "$borrar" = 1 ]; then remote "rm -rf ~/ANDA-LAB/sesiones/$s"; echo "Borrada de la placa"; fi ;;
+  ayuda|-h|--help) sed -n '2,6p' "$0" ;;
+  *) remote "~/ANDA-LAB/anda-lab $(printf '%q ' "$@")" ;;
+esac

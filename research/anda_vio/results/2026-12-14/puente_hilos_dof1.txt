@@ -1,0 +1,12 @@
+TOTAL 184.9 % de un núcleo
+  MsckfVio          2419  90.8% (usr 88.4 sys 2.4) wakeups/s 38
+  anda_viture_hw    2411  18.6% (usr 7.0 sys 11.6) wakeups/s 1675
+  System            2415  16.8% (usr 15.9 sys 0.9) wakeups/s 154
+  anda_viture_hw    2412  11.7% (usr 9.7 sys 2.0) wakeups/s 1151
+  System            2416  10.6% (usr 7.8 sys 2.8) wakeups/s 7860
+  System            2417  10.2% (usr 7.3 sys 2.9) wakeups/s 9267
+  CommandMonitor    2414   9.9% (usr 3.6 sys 6.3) wakeups/s 1627
+  System            2418   8.9% (usr 5.5 sys 3.4) wakeups/s 12722
+  anda_viture_hw    2410   3.8% (usr 1.3 sys 2.5) wakeups/s 587
+  anda_viture_hw    2405   2.3% (usr 0.6 sys 1.7) wakeups/s 969
+  LocalMapping      2421   0.5% (usr 0.2 sys 0.4) wakeups/s 308

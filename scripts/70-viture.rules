@@ -1,0 +1,11 @@
+# Reglas udev para gafas VITURE XR (exclusivo VID 0x35CA).
+# Concede acceso R/W al usuario de consola activo sobre la interfaz Carina (35ca:1104/1101)
+# y los nodos HID asociados (35ca:1102), sin tocar la camara RGB UVC (0c45:636b).
+#
+# Instalacion:
+#   sudo cp scripts/70-viture.rules /etc/udev/rules.d/70-viture.rules
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=35ca
+
+SUBSYSTEM=="usb", ATTR{idVendor}=="35ca", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="35ca", MODE="0660", TAG+="uaccess"

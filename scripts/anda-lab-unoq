@@ -1,0 +1,141 @@
+#!/bin/bash
+# ANDA LAB en el UNO Q. Se instala como ~/ANDA-LAB/anda-lab (ver scripts/anda-lab en el Mac).
+set -euo pipefail
+LAB="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+APP="$LAB/app"
+RUNS="$LAB/sesiones"
+UNIT=anda-lab
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# shellcheck disable=SC1091
+source "$LAB/lab.env"   # PYTHON_BIN, ENGINE, CONFIG, OJOS, DRIVE_DEST, ZONA
+export TZ="${ZONA:-America/Bogota}"   # fecha y hora de los nombres de sesión
+RECEIPTS="$LAB/subidas"
+UPLOAD=anda-lab-subida
+export PYTHONPATH="$APP/src/anda_ar_v03:$APP/src/anda_ar_v02:$APP/src/anda_ar_lines:$APP/src/anda_ar_perception"
+
+running() { systemctl --user is-active --quiet "$UNIT"; }
+# Última sesión: en la placa o, si ya se subió y se borró, su recibo.
+last_name() { cat "$LAB/ultima" 2>/dev/null || true; }
+run_dir() { if [ -d "$RUNS/$1" ]; then echo "$RUNS/$1"; else echo "$RECEIPTS/$1"; fi; }
+uploading() { case "$(systemctl --user show -p ActiveState --value "$UPLOAD" 2>/dev/null)" in active|activating) return 0 ;; *) return 1 ;; esac; }
+# Unidad aparte y de un solo uso: sigue aunque se corte el SSH y no deja nada en segundo plano al terminar.
+upload_unit() {
+  uploading && return 0
+  : > "$LAB/subida.log"
+  systemctl --user reset-failed "$UPLOAD" 2>/dev/null || true
+  systemd-run --user --quiet --collect --unit="$UPLOAD" -p Nice=10 \
+    -p StandardOutput="append:$LAB/subida.log" -p StandardError="append:$LAB/subida.log" \
+    --setenv=PYTHONPATH="$PYTHONPATH" --setenv=PYTHONUNBUFFERED=1 --setenv=TZ="$TZ" \
+    "$PYTHON_BIN" -m anda_ar_v03.lab_upload subir "$RUNS" --destino "$DRIVE_DEST" --recibos "$RECEIPTS"
+}
+follow_upload() {
+  sleep 1
+  tail -n +1 -f "$LAB/subida.log" & local t=$!
+  while uploading; do sleep 2; done
+  sleep 1; kill "$t" 2>/dev/null; wait "$t" 2>/dev/null || true
+}
+send() { "$PYTHON_BIN" -c 'import socket,sys; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(sys.argv[1].encode(),("127.0.0.1",50054))' "$1"; }
+need_running() { running || { echo "ANDA LAB no está en marcha" >&2; exit 1; }; }
+
+case "${1:-ayuda}" in
+  start)
+    shift
+    extra=()
+    participant="" test_name="" upload=1
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --ojos) OJOS="$2"; shift 2
+          sed -i "s/^OJOS=.*/OJOS=$OJOS/" "$LAB/lab.env" ;;
+        --siempre) extra+=(--always-lines); shift ;;
+        --sin-grabar) extra+=(--no-record); shift ;;
+        --sin-subir) upload=0; shift ;;
+        --participante) participant="$2"; shift 2 ;;
+        --prueba) test_name="$2"; shift 2 ;;
+        --espera) extra+=(--arm-delay "$2"); shift 2 ;;
+        --prediccion) extra+=(--render-predict-ms "$2"); shift 2 ;;
+        --suavizado) extra+=(--smooth-rot-ms "$2"); shift 2 ;;
+        *) echo "Opción desconocida: $1" >&2; exit 2 ;;
+      esac
+    done
+    running && { echo "ANDA LAB ya está en marcha (anda-lab stop)"; exit 1; }
+    for p in anda_ar_linux anda_viture_hw; do
+      pgrep -x "$p" >/dev/null && { echo "Las gafas están en uso por otra sesión ($p)" >&2; exit 1; }
+    done
+    grep -qs 35ca /sys/bus/usb/devices/*/idVendor || { echo "No se ven las gafas VITURE por USB" >&2; exit 1; }
+    [ "$(df -Pk "$LAB" | awk 'END {print $4}')" -gt 102400 ] || { echo "Menos de 100 MB libres: baja y borra sesiones" >&2; exit 1; }
+    # Ninguna transferencia durante una prueba: la interrumpida se reanuda al terminar.
+    if uploading; then systemctl --user stop "$UPLOAD"; echo "Subida en curso detenida; se reanudará al terminar esta prueba."; fi
+    mkdir -p "$RUNS"
+    cfgs=()
+    for f in "$LAB"/cfg/*.yaml "$APP"/config/v036/*.yaml "$LAB/lab.env" "$LAB/VERSION" "$LAB/SHA256SUMS"; do
+      [ -f "$f" ] && cfgs+=(--config "$f")
+    done
+    run="$("$PYTHON_BIN" -m anda_ar_v03.lab_upload nueva "$RUNS" --participante "$participant" --prueba "$test_name" \
+      "${cfgs[@]}" --dato "ojos_m=$OJOS" --dato "version=$(cat "$LAB/VERSION" 2>/dev/null)" \
+      --dato "opciones=${extra[*]-}" --dato "destino=$DRIVE_DEST")"
+    basename "$run" > "$LAB/ultima"
+    # Al terminar la sesión por cualquier vía (stop, fallo de la app): informe y después subida, ya sin nada midiendo.
+    close=(cierre "$(basename "$run")")
+    [ "$upload" = 1 ] && close+=(subir)
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    # Unidad de usuario (linger activo): sigue en marcha aunque se corte el SSH o el Wi-Fi.
+    systemd-run --user --quiet --collect --unit="$UNIT" -p "ExecStopPost=$LAB/anda-lab ${close[*]}" \
+      -p KillSignal=SIGINT -p KillMode=mixed -p TimeoutStopSec=25 \
+      -p StandardOutput="append:$run/lab.log" -p StandardError="append:$run/lab.log" \
+      --setenv=PYTHONPATH="$PYTHONPATH" --setenv=PYTHONUNBUFFERED=1 \
+      "$PYTHON_BIN" -m anda_ar_v03.lab_run --run-dir "$run" --native "$LAB/bin/anda_ar_linux" \
+      --tap "$LAB/bin/anda_tap" --engine "$ENGINE" --config "$CONFIG" --eye-height "$OJOS" "${extra[@]+"${extra[@]}"}"
+    sleep 6
+    if ! running; then echo "ANDA LAB no arrancó:"; tail -20 "$run/lab.log" "$run/app.out" 2>/dev/null; exit 1; fi
+    echo "ANDA LAB en marcha, ojos a $OJOS m. Sesión: $(basename "$run")"
+    [ -n "$participant" ] && [ -n "$test_name" ] || echo "Sin --participante o --prueba: el nombre queda genérico."
+    echo "Ponte las gafas, de pie, mirando al suelo hacia donde vas a caminar, y quieto hasta que diga ANCLADO."
+    last=""
+    for _ in $(seq 45); do
+      sleep 1
+      running || { echo "ANDA LAB se cerró:"; tail -5 "$run/lab.log" "$run/app.out" 2>/dev/null; exit 1; }
+      now="$("$PYTHON_BIN" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(int(s["armed"]), s["lines"])' "$run/status.json" 2>/dev/null || true)"
+      [ "${now%% *}" = 1 ] && { echo "ANCLADO. Camina. (${now#* })"; exit 0; }
+      [ -z "$now" ] || [ "${now%%(*}" = "$last" ] || { echo "  ${now#* }"; last="${now%%(*}"; }
+    done
+    echo "AÚN SIN ANCLAR: ${now#* }. La sesión sigue; con la persona quieta usa: anda-lab recentrar" ;;
+  stop)
+    name="$(last_name)"
+    running || { echo "ANDA LAB no estaba en marcha"; exit 0; }
+    upload=0
+    systemctl --user show -p ExecStopPost --value "$UNIT" | grep -q ' subir ;' && upload=1
+    systemctl --user stop "$UNIT"   # espera a 'cierre': el informe ya está escrito y la subida lanzada
+    echo "Detenido."
+    cat "$(run_dir "$name")/informe.txt" 2>/dev/null || true
+    if [ "$upload" = 1 ]; then echo; follow_upload; else echo "Sin subir: queda en la placa (anda-lab subir)."; fi ;;
+  cierre)
+    # Lo llama systemd (ExecStopPost). El informe se escribe una sola vez y antes de que empiece la subida.
+    "$PYTHON_BIN" -m anda_ar_v03.lab_replay informe "$RUNS/$2" > "$RUNS/$2/informe.txt" || true
+    if [ "${3:-}" = subir ]; then upload_unit; fi ;;
+  subir)
+    running && { echo "Detén ANDA LAB antes de subir (anda-lab stop)" >&2; exit 1; }
+    upload_unit
+    follow_upload ;;
+  subidas)
+    for f in "$RECEIPTS"/*/subida.json; do [ -f "$f" ] && grep -h '"destino"' "$f"; done
+    echo "Pendientes en la placa:"; ls -1 "$RUNS" 2>/dev/null || true ;;
+  grabar) need_running; send '{"cmd":"lab_rec","on":true}'; echo "Grabando" ;;
+  pausar) need_running; send '{"cmd":"lab_rec","on":false}'; echo "Grabación en pausa" ;;
+  marca) need_running; send '{"cmd":"mark_incident"}'; echo "Incidencia marcada" ;;
+  recentrar) need_running; send '{"cmd":"recenter"}'; echo "Re-anclado donde miras" ;;
+  prediccion)
+    need_running
+    [[ "${2:-}" =~ ^-?[0-9]+([.][0-9]+)?$ ]] || { echo "Uso: anda-lab prediccion MS (p. ej. 30; -1 = como antes)" >&2; exit 2; }
+    send "{\"cmd\":\"predict\",\"ms\":$2}"; echo "Predicción del render: $2 ms" ;;
+  estado)
+    if running; then cat "$RUNS/$(last_name)/status.json"; else echo "Detenido"; fi
+    uploading && { echo "Subiendo a Drive:"; tail -2 "$LAB/subida.log"; }
+    echo "Sesiones sin subir: $(find "$RUNS" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+    df -h "$LAB" | tail -1 ;;
+  sesiones) du -sh "$RUNS"/* 2>/dev/null || echo "Sin sesiones" ;;
+  informe)
+    name="${2:-$(last_name)}"
+    if [ -d "$RUNS/$name" ]; then "$PYTHON_BIN" -m anda_ar_v03.lab_replay informe "$RUNS/$name"
+    else cat "$RECEIPTS/$name/informe.txt"; fi ;;
+  *) echo "Uso: anda-lab start --participante P --prueba N [--ojos M] [--siempre] [--sin-grabar] [--sin-subir] [--espera S] [--prediccion MS] [--suavizado MS] | stop | estado | marca | recentrar | prediccion MS | grabar | pausar | sesiones | subir | subidas | informe [sesión]" ;;
+esac

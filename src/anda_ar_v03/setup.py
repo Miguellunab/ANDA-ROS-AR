@@ -19,6 +19,9 @@ setup(
             "v03_node = anda_ar_v03.v03_node:main",
             "dev_viewer_node = anda_ar_v03.dev_viewer_node:main",
             "benchmark_v031 = anda_ar_v03.benchmark_v031:main",
+            "direct_runtime = anda_ar_v03.direct_runtime:main",
+            "web_viewer = anda_ar_v03.web_viewer:main",
+            "perf_monitor = anda_ar_v03.perf_monitor:main",
         ],
     },
 )

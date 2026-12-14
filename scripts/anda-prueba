@@ -1,0 +1,168 @@
+#!/bin/bash
+# Sesiones de evaluación con ANDA LAB (desde el Mac). No modifica nada de lo instalado en la placa.
+#
+#   anda-prueba verificar                       placa, versión exacta, gafas, espacio y procesos
+#   anda-prueba start P01 1.62 "marcha" 60      código, altura de ojos (m), nombre, duración (s)
+#        durante la toma:  m = marcar incidente   r = recentrar   q o Ctrl-C = terminar ya
+#   anda-prueba marca | recentrar | stop | estado      (desde otra terminal)
+#   anda-prueba resultados [sesión]             lista, o informe de una sesión
+#   anda-prueba subir                           sube a Drive, verifica y libera la placa
+#   anda-prueba respaldar                       copia la versión de referencia a la placa y al Mac
+#   anda-prueba restaurar referencia|manana     repone la referencia, o la versión de la mañana del 14-dic
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+HOST="${ANDA_LAB_HOST:-anda-unoq}"
+REF="$here/research/anda_lab/referencia/SHA256SUMS"
+BACKUPS="${ANDA_PRUEBA_RESPALDOS:-/Volumes/HumanDev/ANDA/Backups/anda-lab-referencia}"
+FIN=anda-prueba-fin          # temporizador en la placa: detiene la toma aunque se corte el Wi-Fi
+MARGEN=240                   # s que cubre el arranque antes de anclar
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+# -n: ssh no debe comerse las teclas de la toma; solo la comprobación de versión envía datos.
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$HOST" "$@"; }
+remote_in() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$@"; }
+board() { remote "~/ANDA-LAB/anda-lab $(printf '%q ' "$@")"; }
+connect() { remote true 2>/dev/null || die "la placa no responde ($HOST). Enciéndela, mismo Wi-Fi, y reintenta."; }
+is_running() { remote 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active --quiet anda-lab'; }
+free_mb() { remote "df -Pk ~/ANDA-LAB | awk 'END {print int(\$4/1024)}'"; }
+
+check_version() {
+  local out
+  out="$(remote_in 'cd ~/ANDA-LAB && sha256sum -c --quiet - 2>&1' < "$REF")" || {
+    echo "$out" | head -15; die "la placa NO tiene la versión de referencia. No hagas pruebas (ver docs/ANDA_LAB_PRUEBAS.md)."; }
+  echo "Versión de referencia verificada ($(grep -c . "$REF") archivos; instalada: $(remote 'cat ~/ANDA-LAB/VERSION'))"
+}
+
+strays() {
+  remote "pgrep -a -f 'anda_ar_linux|anda_engine|anda_tap|anda_ar_v03[.]lab_' | grep -v pgrep || true"
+}
+
+verificar() {
+  connect
+  check_version
+  remote 'grep -qs 35ca /sys/bus/usb/devices/*/idVendor' && echo "Gafas VITURE: conectadas" || echo "AVISO: no se ven las gafas por USB"
+  local mb; mb="$(free_mb)"
+  echo "Espacio libre: $mb MB (≈ $(( mb > 200 ? (mb - 200) / 60 : 0 )) tomas de 60 s con imágenes)"
+  echo "Sesiones sin subir: $(remote 'ls -1 ~/ANDA-LAB/sesiones 2>/dev/null | wc -l')"
+  remote 'awk "{printf \"Temperatura máx.: %.0f °C\n\", \$1/1000}" <(cat /sys/class/thermal/thermal_zone*/temp | sort -nr | head -1)' || true
+  if is_running; then echo "ANDA LAB: EN MARCHA"; else
+    local s; s="$(strays)"
+    if [ -n "$s" ]; then echo "AVISO: procesos de ANDA LAB sin sesión:"; echo "$s"; else echo "ANDA LAB detenido, sin procesos sobrantes"; fi
+  fi
+}
+
+cancel_timer() { remote "XDG_RUNTIME_DIR=/run/user/\$(id -u) systemctl --user stop $FIN.timer 2>/dev/null || true"; }
+set_timer() {
+  cancel_timer
+  remote "XDG_RUNTIME_DIR=/run/user/\$(id -u) systemd-run --user --quiet --collect --unit=$FIN --on-active=$1s --timer-property=AccuracySec=1s \$HOME/ANDA-LAB/anda-lab stop"
+}
+
+finish() {
+  trap '' INT TERM HUP
+  set +e
+  echo; echo "Terminando..."
+  if ! board stop; then
+    echo "AVISO: no pude confirmar la parada por Wi-Fi. La placa la detiene sola al cumplirse el tiempo; comprueba con: anda-prueba estado" >&2
+    exit 1
+  fi
+  cancel_timer || true
+  local name; name="$(remote 'cat ~/ANDA-LAB/ultima')"
+  board informe "$name" || true
+  if is_running; then die "ANDA LAB sigue en marcha. Ejecuta: anda-prueba stop"; fi
+  local s; s="$(strays)"; [ -z "$s" ] || { echo "AVISO: quedaron procesos:"; echo "$s"; }
+  echo "Sesión guardada en la placa: $name   (libre: $(free_mb) MB)"
+}
+
+start() {
+  [ $# -ge 4 ] || die 'uso: anda-prueba start CODIGO OJOS "nombre de la prueba" SEGUNDOS'
+  local code="$1" eyes="$2" name="$3" secs="$4"
+  [[ "$code" =~ ^[A-Za-z]{1,3}[0-9]{1,3}$ ]] || die "participante: usa un código (P01), no un nombre"
+  [[ "$eyes" =~ ^[0-9]\.[0-9]{1,3}$ ]] || die "altura de ojos en metros, con punto (1.62)"
+  awk -v e="$eyes" 'BEGIN {exit !(e >= 0.8 && e <= 2.2)}' || die "altura de ojos fuera de 0.8–2.2 m"
+  [ -n "$name" ] || die "falta el nombre de la prueba"
+  [[ "$secs" =~ ^[0-9]+$ ]] && [ "$secs" -ge 10 ] && [ "$secs" -le 600 ] || die "duración entre 10 y 600 segundos"
+  connect
+  is_running && die "ya hay una toma en marcha (anda-prueba stop)"
+  check_version
+  local need=$(( (secs + 30) * 6 / 5 + 200 )) mb; mb="$(free_mb)"
+  [ "$mb" -ge "$need" ] || die "espacio insuficiente ($mb MB; hacen falta $need). Ejecuta: anda-prueba subir"
+  set_timer $(( secs + MARGEN ))
+  trap 'finish; exit 130' INT TERM HUP
+  command -v caffeinate >/dev/null && caffeinate -i -w $$ &
+  board start --participante "$code" --prueba "$name ${secs}s" --ojos "$eyes" --sin-subir || { cancel_timer; die "no arrancó"; }
+  local armed=0 st
+  while [ "$armed" != 1 ]; do
+    st="$(board estado 2>/dev/null | head -1 || true)"
+    armed="$(printf '%s' "$st" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["armed"]))' 2>/dev/null || echo 0)"
+    [ "$armed" = 1 ] && break
+    is_running || { cancel_timer; die "ANDA LAB se cerró antes de anclar"; }
+    echo "Sin anclar todavía. r = recentrar (persona quieta), q = cancelar"
+    key=""; read -r -s -t 3 -n 1 key || true
+    case "$key" in r) board recentrar || true ;; q) finish; return 0 ;; esac
+  done
+  set_timer "$(( secs + 3 ))"
+  echo; echo ">>> TOMA EN CURSO: $secs s.   m = incidente   r = recentrar   q = terminar ya"
+  command -v say >/dev/null && say "Comienza" &
+  local end=$(( $(date +%s) + secs )) last=0 now key
+  while now=$(date +%s); [ "$now" -lt "$end" ]; do
+    key=""
+    if [ -t 0 ]; then read -r -s -t 1 -n 1 key || true; else sleep 1; fi
+    case "$key" in
+      m) board marca || echo "No se pudo marcar" ;;
+      r) board recentrar || echo "No se pudo recentrar" ;;
+      q) break ;;
+    esac
+    if [ $(( now - last )) -ge 10 ]; then
+      last=$now
+      echo "  quedan $(( end - now )) s"
+      is_running || { echo "La toma ya no está en marcha"; break; }
+    fi
+  done
+  command -v say >/dev/null && say "Fin de la prueba. Detente" &
+  finish
+}
+
+resultados() {
+  connect
+  if [ -n "${1:-}" ]; then board informe "$1"; return; fi
+  echo "En la placa (sin subir):"; remote 'ls -1 ~/ANDA-LAB/sesiones 2>/dev/null' || true
+  echo "Ya en Drive (verificadas):"; remote 'ls -1 ~/ANDA-LAB/subidas 2>/dev/null' || true
+  echo "Informe: anda-prueba resultados NOMBRE"
+}
+
+respaldar() {
+  connect; check_version
+  is_running && die "detén la toma antes"
+  remote 'set -e; cd ~/ANDA-LAB; R=respaldo-referencia; if [ ! -e $R ]; then mkdir $R; cp -a app bin cfg anda-lab VERSION SHA256SUMS lab.env $R/; fi'
+  mkdir -p "$BACKUPS"
+  local f="$BACKUPS/anda-lab-referencia-$(date +%Y%m%d-%H%M%S).tar.gz"
+  # Incluye el motor VIO, que solo existe en la placa. Sin sesiones ni SDK de VITURE.
+  remote 'source ~/ANDA-LAB/lab.env; cd ~ && tar -czf - --exclude=__pycache__ ANDA-LAB/app ANDA-LAB/bin ANDA-LAB/cfg ANDA-LAB/anda-lab ANDA-LAB/VERSION ANDA-LAB/SHA256SUMS ANDA-LAB/lab.env ANDA-LAB/respaldo-14dic "${ENGINE%/*}"' > "$f"
+  tar -tzf "$f" >/dev/null || die "respaldo incompleto"
+  (cd "$BACKUPS" && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
+  echo "Respaldo: en la placa ~/ANDA-LAB/respaldo-referencia y en $f ($(du -h "$f" | cut -f1))"
+}
+
+case "${1:-ayuda}" in
+  verificar) verificar ;;
+  start) shift; start "$@" ;;
+  marca|recentrar) connect; board "$1" ;;
+  stop) connect; board stop; cancel_timer ;;
+  estado) connect; board estado ;;
+  resultados) shift; resultados "$@" ;;
+  subir) connect; board subir; echo "Pendientes en la placa: $(remote 'ls -1 ~/ANDA-LAB/sesiones 2>/dev/null | wc -l')" ;;
+  respaldar) respaldar ;;
+  restaurar)
+    connect; is_running && die "detén la toma antes"
+    case "${2:-}" in
+      referencia)   # deja la placa como la referencia guardada con 'respaldar'
+        remote 'set -e; cd ~/ANDA-LAB; R=respaldo-referencia; [ -d $R ] || { echo "No existe $R (anda-prueba respaldar)"; exit 1; }; rm -rf app bin cfg; cp -a $R/app $R/bin $R/cfg $R/anda-lab $R/VERSION $R/SHA256SUMS $R/lab.env .'
+        check_version ;;
+      manana)
+        echo "Cambia la placa a la versión de la MAÑANA del 14-dic (arranque lento, distinta de la referencia)."
+        read -r -p "Escribe RESTAURAR para continuar: " ok; [ "$ok" = RESTAURAR ] || die "cancelado"
+        remote '~/ANDA-LAB/respaldo-14dic/RESTAURAR.sh' ;;
+      *) die "uso: anda-prueba restaurar referencia | manana" ;;
+    esac ;;
+  *) sed -n '2,12p' "$0" ;;
+esac
