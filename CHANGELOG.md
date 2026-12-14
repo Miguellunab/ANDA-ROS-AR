@@ -2,6 +2,11 @@
 
 Formato basado en *Keep a Changelog*; versionado `<plataforma>-vX.Y.Z[-rc.N|-preview]`. Historia completa en [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md).
 
+## ANDA LAB: sesiones de evaluación (2026-12-14, `agent/claude/anda-lab-pruebas`)
+
+- `scripts/anda-prueba` (solo Mac): participante por código, altura de ojos, nombre y duración; parada automática en la placa, comprobación de la versión exacta y del espacio, respaldo y restauración. No cambia nada instalado en la placa.
+- Referencia de las pruebas: `79472a3` (código instalado `d2ee535`; después solo hay documentación). Huellas en `research/anda_lab/referencia/`. Guía: `docs/ANDA_LAB_PRUEBAS.md`.
+
 ## ANDA LAB rápido (UNO Q, 2026-12-14 tarde, experimental, `agent/claude/anda-lab-rapido`)
 
 - Líneas a los ~4,6 s en vez de 14,6 s: espera de 2 s tras la primera pose válida y prueba de gafas puestas en bloques de 1 s (umbral 0,14°, medido en las grabaciones del 14-dic).
