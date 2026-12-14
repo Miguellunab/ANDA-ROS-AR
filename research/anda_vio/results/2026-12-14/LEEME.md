@@ -18,7 +18,7 @@ Al arrancar, el SDK entrega 9–13 imágenes con un reloj ~34 s anterior al de l
 | Motor sobre grabación VITURE, en tiempo real | 56 % | — | 76 % |
 | Banco TUM-VI room3, sin esperas / en tiempo real | 26,0 / 53 % | — | 49,2 / 74 % |
 
-- Con la app completa el ahorro es de 71 puntos (34 % del total del proceso). Solo en posicionamiento (hilos de VIO de Carina frente al motor Lite) es de unos 2/3.
+- Con la app completa el ahorro es de 71 puntos (34 % del total del proceso). Solo en posicionamiento, el motor Lite (49) ahorra cerca de un 60 % frente a lo que añade Carina en 6DoF a la app (206 − 86 = 120) y la mitad frente a su hilo `MsckfVio` solo (98).
 - El resto del coste es el SDK como fuente de datos: ~75 % de un núcleo en hilos de USB/IMU con ~1000 despertares por segundo, también en 3DoF. Es ahora la mayor partida.
 - Una toma por modo y movimientos humanos no idénticos. Temperatura máxima: 57,6 °C con Lite, 62,0 °C con Carina.
 
