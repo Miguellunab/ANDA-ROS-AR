@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import math
 from typing import Deque, Optional, Sequence, Tuple
 
-from anda_ar_v03.calibration import DisplayOpticsCalibration
+from anda_ar_v03.calibration import AndaCalibrationConfig, DisplayOpticsCalibration
 import cv2
 import numpy as np
 
@@ -155,6 +155,7 @@ def quad_visible_in_display(
     width: int = 1920,
     height: int = 1200,
     near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> bool:
     """Devuelve True si el polígono 3D en mundo ROS cae dentro del frustum OLED de las gafas."""
     opt = display_optics or DisplayOpticsCalibration()
@@ -162,7 +163,11 @@ def quad_visible_in_display(
     if len(pts) < 3:
         return False
 
-    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    t_gl, r_wc_gl, r_disp = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
     pts_gl = np.column_stack([-pts[:, 1], pts[:, 2], -pts[:, 0]])
     cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
     clipped = clip_poly_near_z_gl(cam_pts, near_z=near_z)
@@ -186,6 +191,76 @@ def quad_visible_in_display(
     )
 
 
+def batch_quads_visible_in_display(
+    corners_world_ros: np.ndarray,
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+    width: int = 1920,
+    height: int = 1200,
+    near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+) -> np.ndarray:
+    """Evalúa en lote la visibilidad en el frustum OLED de N quads (N, 4, 3) ROS."""
+    arr = np.asarray(corners_world_ros, dtype=np.float64)
+    if arr.size == 0:
+        return np.zeros(0, dtype=bool)
+    arr = arr.reshape(-1, 4, 3)
+    n_quads = len(arr)
+    opt = display_optics or DisplayOpticsCalibration()
+    tf = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
+    t_gl, r_wc_gl, r_disp = tf
+
+    pts_flat = arr.reshape(-1, 3)
+    pts_gl = np.column_stack([-pts_flat[:, 1], pts_flat[:, 2], -pts_flat[:, 0]])
+    cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
+    cam_q = cam_pts.reshape(n_quads, 4, 3)
+
+    front = cam_q[:, :, 2] <= near_z
+    all_front = front.all(axis=1)
+    out = np.zeros(n_quads, dtype=bool)
+    # Resolver con el camino de referencia los casos sensibles al orden de redondeo.
+    scalar = (front.any(axis=1) & ~all_front) | np.any(
+        np.abs(cam_q[:, :, 2] - near_z) <= 1e-12, axis=1
+    )
+
+    if np.any(all_front):
+        hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+        fx = (0.5 * float(width)) / math.tan(0.5 * hfov_rad)
+        fy = fx
+        cx = 0.5 * float(width) + float(opt.cx_offset_px)
+        cy = 0.5 * float(height) + float(opt.cy_offset_px)
+
+        cf = cam_q[all_front]
+        inv_neg_z = 1.0 / (-cf[:, :, 2])
+        u = cx + fx * cf[:, :, 0] * inv_neg_z
+        v = cy + fy * cf[:, :, 1] * inv_neg_z
+        margins = np.column_stack((
+            np.max(u, axis=1), float(width) - np.min(u, axis=1),
+            np.max(v, axis=1), float(height) - np.min(v, axis=1),
+        ))
+        out[all_front] = (margins >= 0.0).all(axis=1)
+        scalar[all_front] |= np.any(np.abs(margins) <= 1e-8, axis=1)
+
+    for i in np.flatnonzero(scalar):
+        out[i] = quad_visible_in_display(
+            arr[i],
+            pos_glasses_ros,
+            quat_glasses_xyzw,
+            opt,
+            width=width,
+            height=height,
+            near_z=near_z,
+            cam_transform=tf,
+        )
+
+    return out
+
+
 def project_world_points_to_display(
     pts_world_ros: np.ndarray,
     pos_glasses_ros: np.ndarray,
@@ -194,11 +269,16 @@ def project_world_points_to_display(
     width: int = 1920,
     height: int = 1200,
     near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Proyecta puntos 3D ROS al lienzo OLED (u, v) con coordenadas Cocoa (y arriba) o píxeles."""
     opt = display_optics or DisplayOpticsCalibration()
     pts = np.asarray(pts_world_ros, dtype=np.float64).reshape(-1, 3)
-    t_gl, r_wc_gl, r_disp = display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    t_gl, r_wc_gl, r_disp = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
     pts_gl = np.column_stack([-pts[:, 1], pts[:, 2], -pts[:, 0]])
     cam_pts = ((pts_gl - t_gl) @ r_wc_gl) @ r_disp.T
     front = cam_pts[:, 2] <= near_z
@@ -239,6 +319,46 @@ def quad_visible_in_rgb(
         and float(np.min(uv[:, 0])) <= float(width)
         and float(np.max(uv[:, 1])) >= 0.0
         and float(np.min(uv[:, 1])) <= float(height)
+    )
+
+
+def batch_floor_visibility(
+    corners: np.ndarray,
+    pos: np.ndarray,
+    quat: np.ndarray,
+    calibration: AndaCalibrationConfig,
+    compute_rgb: bool = True,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Evalúa los frustums con una transformación por cámara y lote de cuadriláteros."""
+    glasses = batch_quads_visible_in_display(
+        corners,
+        pos,
+        quat,
+        calibration.display_optics,
+        width=1920,
+        height=1200,
+        cam_transform=cam_transform,
+    )
+    if not compute_rgb or len(glasses) == 0:
+        return glasses, np.zeros(len(glasses), dtype=bool)
+
+    K, D = calibration.rgb_camera.intrinsics_for_size(640, 360)
+    extrinsic = calibration.rgb_extrinsic
+    rgb_uv, rgb_front = project_world_points_to_rgb(
+        corners, pos, quat, extrinsic.translation_m, extrinsic.rotation_matrix(), K, D
+    )
+    rgb = _visible_quad_bounds(rgb_uv, rgb_front.reshape(-1, 4), 640, 360)
+    return glasses, rgb
+
+
+def _visible_quad_bounds(uv: np.ndarray, front: np.ndarray, width: int, height: int) -> np.ndarray:
+    quads = uv.reshape(-1, 4, 2)
+    return (
+        front.all(axis=1)
+        & np.isfinite(quads).all(axis=(1, 2))
+        & (quads.max(axis=1) >= 0).all(axis=1)
+        & (quads.min(axis=1) <= (width, height)).all(axis=1)
     )
 
 
@@ -286,6 +406,159 @@ def project_display_fov_to_rgb(
     if not np.all(front) or not np.all(np.isfinite(uv)):
         return None
     return uv
+
+
+def _intersect_ray_with_floor_xy(
+    origin_ros: np.ndarray,
+    ray_ros: np.ndarray,
+    z_floor_m: float,
+    max_dist_m: float = 6.5,
+) -> np.ndarray:
+    """Intersecta un rayo 3D ROS con Z = z_floor_m o lo proyecta al horizonte a max_dist_m."""
+    ox, oy, oz = float(origin_ros[0]), float(origin_ros[1]), float(origin_ros[2])
+    rx, ry, rz = float(ray_ros[0]), float(ray_ros[1]), float(ray_ros[2])
+    if rz < -1e-4 and oz > float(z_floor_m) + 0.05:
+        t_hit = (float(z_floor_m) - oz) / rz
+        t_hit = min(max(t_hit, 0.15), float(max_dist_m))
+        return np.array([ox + t_hit * rx, oy + t_hit * ry], dtype=np.float64)
+    horiz_n = math.hypot(rx, ry)
+    if horiz_n > 1e-6:
+        scale = float(max_dist_m) / horiz_n
+        return np.array([ox + scale * rx, oy + scale * ry], dtype=np.float64)
+    return np.array([ox, oy], dtype=np.float64)
+
+
+def display_floor_near_bound_along_track(
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    z_floor_m: float,
+    track_heading_xy: np.ndarray,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+    width: int = 1920,
+    height: int = 1200,
+    bottom_margin_frac: float = 0.05,
+    near_z: float = -0.15,
+    cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Devuelve (d_lo, d_hi) en metros sobre la recta del suelo a lo largo de track_heading_xy dentro del frustum OLED."""
+    opt = display_optics or DisplayOpticsCalibration()
+    h_arr = np.asarray(track_heading_xy, dtype=np.float64).reshape(2)
+    hn = float(np.linalg.norm(h_arr))
+    if not math.isfinite(hn) or hn < 1e-9:
+        return None, None
+    h_u = h_arr / hn
+
+    t_gl, r_wc_gl, r_disp = (
+        cam_transform
+        if cam_transform is not None
+        else display_camera_transform_gl(pos_glasses_ros, quat_glasses_xyzw, opt)
+    )
+    hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+    fx = (0.5 * float(width)) / math.tan(0.5 * hfov_rad)
+    fy = fx
+    cx = 0.5 * float(width) + float(opt.cx_offset_px)
+    cy = 0.5 * float(height) + float(opt.cy_offset_px)
+    v_min = float(height) * float(np.clip(bottom_margin_frac, 0.0, 0.45))
+
+    p0_gl = np.array([-float(pos_glasses_ros[1]), float(z_floor_m), -float(pos_glasses_ros[0])], dtype=np.float64)
+    h_gl = np.array([-float(h_u[1]), 0.0, -float(h_u[0])], dtype=np.float64)
+    c0 = ((p0_gl - t_gl) @ r_wc_gl) @ r_disp.T
+    dc = (h_gl @ r_wc_gl) @ r_disp.T
+
+    d_lo, d_hi = -2.0, 12.0
+    inequalities = (
+        (-dc[2], -c0[2] + float(near_z)),
+        (fy * dc[1] + (v_min - cy) * dc[2], fy * c0[1] + (v_min - cy) * c0[2]),
+        (-(fy * dc[1] + (float(height) - cy) * dc[2]), -(fy * c0[1] + (float(height) - cy) * c0[2])),
+        (fx * dc[0] - cx * dc[2], fx * c0[0] - cx * c0[2]),
+        (-(fx * dc[0] + (float(width) - cx) * dc[2]), -(fx * c0[0] + (float(width) - cx) * c0[2])),
+    )
+    for a, b in inequalities:
+        if abs(a) < 1e-12:
+            if b < 0.0:
+                return None, None
+        elif a > 0.0:
+            d_lo = max(d_lo, -b / a)
+        else:
+            d_hi = min(d_hi, -b / a)
+
+    if d_lo > d_hi:
+        return None, None
+    return float(d_lo), float(d_hi)
+
+
+def project_display_floor_footprint_world(
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    z_floor_m: float,
+    display_optics: Optional[DisplayOpticsCalibration] = None,
+    width_disp: int = 1920,
+    height_disp: int = 1200,
+    max_dist_m: float = 6.5,
+) -> Optional[np.ndarray]:
+    """Devuelve las 4 esquinas (4, 2) del área proyectable OLED en el suelo ROS XY ([0]->[1] es borde inferior)."""
+    pos = np.asarray(pos_glasses_ros, dtype=np.float64).reshape(3)
+    if float(pos[2]) <= float(z_floor_m) + 0.05:
+        return None
+    opt = display_optics or DisplayOpticsCalibration()
+    _, r_wc_gl, r_disp = display_camera_transform_gl(pos, quat_glasses_xyzw, opt)
+    hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
+    fx = (0.5 * float(width_disp)) / math.tan(0.5 * hfov_rad)
+    fy = fx
+    cx = 0.5 * float(width_disp) + float(opt.cx_offset_px)
+    cy = 0.5 * float(height_disp) + float(opt.cy_offset_px)
+
+    corners_px = (
+        (0.0, 0.0),
+        (float(width_disp), 0.0),
+        (float(width_disp), float(height_disp)),
+        (0.0, float(height_disp)),
+    )
+    pts_xy = []
+    for u, v in corners_px:
+        ray_disp = np.array([(u - cx) / fx, (v - cy) / fy, -1.0], dtype=np.float64)
+        ray_disp /= float(np.linalg.norm(ray_disp))
+        ray_gl = r_wc_gl @ (r_disp.T @ ray_disp)
+        ray_ros = np.array([-ray_gl[2], -ray_gl[0], ray_gl[1]], dtype=np.float64)
+        pts_xy.append(_intersect_ray_with_floor_xy(pos, ray_ros, z_floor_m, max_dist_m=max_dist_m))
+    return np.asarray(pts_xy, dtype=np.float64)
+
+
+def project_rgb_floor_footprint_world(
+    pos_glasses_ros: np.ndarray,
+    quat_glasses_xyzw: np.ndarray,
+    z_floor_m: float,
+    t_glasses_rgb: np.ndarray,
+    r_glasses_rgb: np.ndarray,
+    K: np.ndarray,
+    width: int = 640,
+    height: int = 360,
+    max_dist_m: float = 6.5,
+) -> Optional[np.ndarray]:
+    """Devuelve las 4 esquinas (4, 2) del FOV de la cámara RGB en el suelo ROS XY."""
+    cam_pos_w, r_wc = compute_camera_world_pose(
+        pos_glasses_ros, quat_glasses_xyzw, t_glasses_rgb, r_glasses_rgb
+    )
+    if float(cam_pos_w[2]) <= float(z_floor_m) + 0.05:
+        return None
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    cx, cy = float(K[0, 2]), float(K[1, 2])
+    if fx <= 1e-6 or fy <= 1e-6:
+        return None
+
+    corners_px = (
+        (0.0, float(height)),
+        (float(width), float(height)),
+        (float(width), 0.0),
+        (0.0, 0.0),
+    )
+    pts_xy = []
+    for u, v in corners_px:
+        ray_cam = np.array([(u - cx) / fx, (v - cy) / fy, 1.0], dtype=np.float64)
+        ray_cam /= float(np.linalg.norm(ray_cam))
+        ray_ros = r_wc @ ray_cam
+        pts_xy.append(_intersect_ray_with_floor_xy(cam_pos_w, ray_ros, z_floor_m, max_dist_m=max_dist_m))
+    return np.asarray(pts_xy, dtype=np.float64)
 
 
 def ros_quat_to_ypr_deg(q: Sequence[float]) -> Tuple[float, float, float]:

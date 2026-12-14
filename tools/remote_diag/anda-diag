@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Estacion remota de diagnostico de ANDA (Mac) para la UNO Q.  Guia: docs/ANDA_UNOQ_REMOTE_DIAG.md
+#   anda-diag live [--host anda-unoq] [--name X] [--profile completo|ligero|imagenes|telemetria]
+#   anda-diag replay SESION | report SESION | inspect SESION
+#   anda-diag build-selftest | selftest   (emisor sintetico: prueba el protocolo sin placa ni gafas)
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
+PY="${ANDA_PY:-$ANDA_ROOT/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
+CACHE="${ANDA_DIAG_CACHE:-$ANDA_ROOT/Cache/remote-diag}"
+case "${1:-}" in
+  build-selftest)
+    mkdir -p "$CACHE"
+    "${CXX:-g++}" -std=c++17 -O2 -Wall -Wextra -pthread "$REPO/native/remote_diag/diag_selftest.cpp" -o "$CACHE/diag_selftest"
+    echo "$CACHE/diag_selftest" ;;
+  selftest)
+    shift
+    [[ -x "$CACHE/diag_selftest" ]] || "$0" build-selftest >/dev/null
+    JPG="$CACHE/selftest.jpg"
+    [[ -f "$JPG" ]] || "$PY" -c "import cv2,numpy as np;cv2.imwrite('$JPG',(np.random.rand(480,640,3)*255).astype('uint8'))"
+    "$CACHE/diag_selftest" "${1:-50060}" "${2:-60}" "$JPG" ;;
+  test) shift; exec "$PY" -m pytest -q -p no:cacheprovider "$HERE/test_remote_diag.py" "$@" ;;
+  ""|-h|--help|help) sed -n 2,6p "$0"; "$PY" -I "$HERE/anda_diag.py" --help | tail -n +2 ;;
+  *) exec "$PY" "$HERE/anda_diag.py" "$@" ;;
+esac

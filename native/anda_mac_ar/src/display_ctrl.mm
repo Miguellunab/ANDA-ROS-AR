@@ -185,11 +185,38 @@ static int cmd_mirror() {
     return err == kCGErrorSuccess ? 0 : 1;
 }
 
+static int cmd_restore() {
+    auto ids = get_online_displays();
+    if (ids.empty()) {
+        return 0;
+    }
+    CGDirectDisplayID builtin_id = kCGNullDirectDisplay;
+    bool any_mirror = false;
+    for (CGDirectDisplayID d : ids) {
+        if (CGDisplayIsInMirrorSet(d)) any_mirror = true;
+        if (CGDisplayIsBuiltin(d)) builtin_id = d;
+    }
+    CGDisplayConfigRef cfg = nullptr;
+    if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess) {
+        if (any_mirror) {
+            for (CGDirectDisplayID d : ids) {
+                CGConfigureDisplayMirrorOfDisplay(cfg, d, kCGNullDirectDisplay);
+            }
+        }
+        if (builtin_id != kCGNullDirectDisplay) {
+            CGConfigureDisplayOrigin(cfg, builtin_id, 0, 0);
+        }
+        CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+    }
+    return 0;
+}
+
 int main(int argc, const char* argv[]) {
     const char* cmd = (argc >= 2) ? argv[1] : "status";
     if (std::strcmp(cmd, "status") == 0) return cmd_status();
     if (std::strcmp(cmd, "extend-60hz") == 0) return cmd_extend_60hz();
     if (std::strcmp(cmd, "mirror") == 0) return cmd_mirror();
-    fprintf(stderr, "Usage: %s [status|extend-60hz|mirror]\n", argv[0]);
+    if (std::strcmp(cmd, "restore") == 0) return cmd_restore();
+    fprintf(stderr, "Usage: %s [status|extend-60hz|mirror|restore]\n", argv[0]);
     return 2;
 }

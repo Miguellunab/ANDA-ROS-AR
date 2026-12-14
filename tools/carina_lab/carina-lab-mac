@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Laboratorio Carina desde el Mac: despliega en el UNO Q, ejecuta etapas con instrucciones habladas,
+# descarga los datos y genera el informe.  Guia: docs/ANDA_UNOQ_CARINA_LAB.md
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+HOST="${UNOQ_HOST:-anda-unoq}"
+# Rama consolidada unoq-stable: directorio propio en la placa (no pisa otras instalaciones)
+REMOTE_DIR="${UNOQ_LAB_DIR:-ANDA-UNOQ-stable}"
+ENV_FROM="${UNOQ_ENV_FROM:-ANDA-ROS-AR}"
+ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
+RESULTS="${CARINA_LAB_RESULTS:-$ANDA_ROOT/Results/unoq-stable-20261211/runs}"
+PY="${ANDA_PY:-$ANDA_ROOT/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
+VOICE="${CARINA_LAB_VOICE:-}"
+SSH=(ssh -o ConnectTimeout=8 "$HOST")
+
+say_text() {
+  command -v say >/dev/null 2>&1 || return 0
+  if [[ -n "$VOICE" ]]; then say -v "$VOICE" "$1" & else say "$1" & fi
+}
+
+usage() {
+  cat <<'EOF'
+Uso: tools/carina_lab/carina-lab-mac <comando>
+
+  deploy                copia HEAD de esta rama a ~/ANDA-UNOQ-stable (UNOQ_LAB_DIR) y compila
+  check                 prueba sin gafas en la placa (compilacion simulada + trazas)
+  run ETAPA [--sdk 2.4.3|2.4.1] [--script S] [--note T] [--fusion-profile conservador|medio|firme] [--diag]
+                        --diag: emite al Mac (tools/remote_diag/anda-diag live, en otra terminal) camaras, poses, eventos y rendimiento
+                        ejecuta la etapa con voz (SDK 2.4.3 por defecto); al terminar descarga, verifica
+                        con SHA-256 y genera el informe (y el de fusion espacial si hay fusion.bin)
+  bench [RUN]           coste de la fusion espacial en la placa con los eventos reales de RUN (sin gafas)
+  sdks                  SDK instalados en la placa, hashes y binarios compilados
+  prune [--yes]         borra de la placa las ejecuciones ya descargadas y verificadas (sin --yes solo las lista)
+  fetch [RUN]           descarga una ejecucion (o todas las que falten)
+  report [RUN ...]      informe de ejecuciones ya descargadas (por defecto todas)
+  stages                lista de etapas
+
+Etapas: E0 E0n E1 E2 E2cb E2p0 E2f E3 E4 E4f E5 E5d E5r   Guiones: estandar marcha quieto recuperacion oclusion
+SDK: 2.4.3 por defecto (CARINA_SDK=2.4.1 o --sdk 2.4.1 para la referencia)
+EOF
+}
+
+cmd_deploy() {
+  local commit; commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  if [[ -n "$(git -C "$REPO_DIR" status --porcelain)" ]]; then
+    echo "AVISO: hay cambios sin confirmar; se despliega HEAD ($commit) sin ellos." >&2
+  fi
+  echo "Desplegando $commit en $HOST:~/$REMOTE_DIR ..."
+  "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR && find ~/$REMOTE_DIR -mindepth 1 -maxdepth 1 ! -name lab-runs ! -name .runtime -exec rm -rf {} +"
+  git -C "$REPO_DIR" archive --format=tar HEAD | "${SSH[@]}" "tar -x -C ~/$REMOTE_DIR"
+  "${SSH[@]}" "cd ~/$REMOTE_DIR && echo $commit > BUILD_COMMIT && \
+    grep -E '^PYTHON_BIN=|^export PKG_CONFIG_PATH' ~/$ENV_FROM/.anda_unoq.env > .anda_unoq.env && \
+    echo '# SDK: lo fija carina-lab por ejecucion (CARINA_SDK); aqui solo un valor por defecto que no pisa al llamador' >> .anda_unoq.env && \
+    echo 'VITURE_SDK_DIR=\"\${VITURE_SDK_DIR:-\$HOME/anda-sdk/viture-2.4.3}\"' >> .anda_unoq.env && \
+    echo 'ANDA_RECORDINGS_DIR=\$HOME/$REMOTE_DIR/lab-runs/sessions' >> .anda_unoq.env && \
+    nice -n 5 scripts/carina-lab build"
+}
+
+cmd_run() {
+  local stage="${1:?falta ETAPA}"; shift
+  local remote_args=("$@")
+  echo "Ejecutando $stage en $HOST (Ctrl-C detiene la prueba y guarda lo grabado)."
+  local out_line="" line
+  # -tt: Ctrl-C llega al guion remoto, que cierra la prueba ordenadamente
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    echo "$line"
+    if [[ "$line" == CUE* ]]; then
+      say_text "${line#*| }"
+    elif [[ "$line" == RESULT* ]]; then
+      out_line="$line"
+    fi
+  done < <("${SSH[@]}" -tt "cd ~/$REMOTE_DIR && scripts/carina-lab run $stage $(printf '%q ' ${remote_args[@]+"${remote_args[@]}"})" 2>&1 || true)
+  local remote_out="${out_line##*out=}"
+  if [[ -z "$remote_out" || "$out_line" == "" ]]; then
+    echo "No se recibio el resultado; usa '$0 fetch' para descargar." >&2
+    return 1
+  fi
+  cmd_fetch "$(basename "$remote_out")"
+  cmd_report "$RESULTS/$(basename "$remote_out")"
+  if [[ -s "$RESULTS/$(basename "$remote_out")/trace/fusion.bin" ]]; then
+    "$PY" "$REPO_DIR/tools/spatial_fusion/sf_live_report.py" "$RESULTS/$(basename "$remote_out")" || true
+  fi
+}
+
+cmd_bench() {
+  local run="${1:-20261211_172407_E4_sdk243}"
+  local base="$ANDA_ROOT/Results/unoq-carina-lab-20261211/runs"
+  local ev; ev="$(mktemp -d "$ANDA_ROOT/Cache/sfbench.XXXX")/events.bin"
+  CARINA_LAB_RUNS="$base" "$PY" "$REPO_DIR/tools/spatial_fusion/sf_parity.py" "$run" --export "$ev"
+  "${SSH[@]}" "mkdir -p ~/$REMOTE_DIR/.runtime/sf_bench"
+  scp -q "$ev" "$HOST:$REMOTE_DIR/.runtime/sf_bench/events.bin"
+  "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab bench .runtime/sf_bench/events.bin && rm -f .runtime/sf_bench/events.bin"
+  rm -rf "$(dirname "$ev")"
+}
+
+cmd_fetch() {
+  mkdir -p "$RESULTS"
+  local runs=()
+  if [[ $# -gt 0 ]]; then
+    runs=("$@")
+  else
+    while IFS= read -r r; do runs+=("$r"); done < <("${SSH[@]}" "ls ~/$REMOTE_DIR/lab-runs | grep -E '^[0-9]{8}_[0-9]{6}_'")
+  fi
+  for r in "${runs[@]}"; do
+    if [[ -f "$RESULTS/$r/run.json" ]]; then continue; fi
+    echo "Descargando $r ..."
+    mkdir -p "$RESULTS/$r"
+    "${SSH[@]}" "tar -C ~/$REMOTE_DIR/lab-runs/$r --exclude=viture_cache -cf - ." | tar -x -C "$RESULTS/$r"
+    verify_run "$RESULTS/$r" || echo "AVISO: $r no coincide con su manifiesto" >&2
+  done
+}
+
+verify_run() {
+  local d="$1"
+  if [[ ! -f "$d/MANIFEST.sha256" ]]; then
+    echo "   (sin MANIFEST.sha256: ejecucion anterior al manifiesto)"
+    return 0
+  fi
+  if (cd "$d" && shasum -a 256 -c MANIFEST.sha256 >/dev/null 2>&1); then
+    echo "   verificado: $(wc -l < "$d/MANIFEST.sha256" | tr -d ' ') ficheros coinciden (SHA-256)"
+    touch "$d/.verified"
+    return 0
+  fi
+  return 1
+}
+
+cmd_prune() {
+  local doit=0
+  [[ "${1:-}" == "--yes" ]] && doit=1
+  local r todel=()
+  while IFS= read -r r; do
+    [[ -z "$r" ]] && continue
+    if [[ -f "$RESULTS/$r/.verified" ]] && verify_run "$RESULTS/$r" >/dev/null; then
+      todel+=("$r")
+    else
+      echo "se conserva en la placa (no descargada o sin verificar): $r"
+    fi
+  done < <("${SSH[@]}" "ls ~/$REMOTE_DIR/lab-runs | grep -E '^[0-9]{8}_[0-9]{6}_'")
+  if [[ ${#todel[@]} -eq 0 ]]; then echo "Nada que limpiar."; return 0; fi
+  printf 'verificada en el Mac: %s\n' "${todel[@]}"
+  if [[ "$doit" -eq 0 ]]; then
+    echo "Para borrarlas de la placa: $0 prune --yes"
+    return 0
+  fi
+  local list; list="$(printf '%q ' "${todel[@]}")"
+  "${SSH[@]}" "cd ~/$REMOTE_DIR/lab-runs && rm -rf -- $list && df -h ~ | tail -1"
+}
+
+cmd_report() {
+  local runs=("$@")
+  if [[ ${#runs[@]} -eq 0 ]]; then
+    while IFS= read -r r; do runs+=("$r"); done < <(ls -d "$RESULTS"/2*_* 2>/dev/null)
+  fi
+  local stamp; stamp="$(date +%H%M%S)"
+  "$PY" "$SCRIPT_DIR/lab_report.py" "${runs[@]}" --json "$RESULTS/../informe_$stamp.json" --md "$RESULTS/../informe_$stamp.md"
+  echo "Informe: $RESULTS/../informe_$stamp.md"
+}
+
+case "${1:-}" in
+  deploy) cmd_deploy ;;
+  check) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab check" ;;
+  run) shift; cmd_run "$@" ;;
+  fetch) shift; cmd_fetch "$@" ;;
+  report) shift; cmd_report "$@" ;;
+  stages) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab stages" ;;
+  sdks) "${SSH[@]}" "cd ~/$REMOTE_DIR && scripts/carina-lab sdks" ;;
+  prune) shift; cmd_prune "$@" ;;
+  bench) shift; cmd_bench "$@" ;;
+  -h|--help|"") usage ;;
+  *) echo "comando desconocido: $1" >&2; usage; exit 2 ;;
+esac
