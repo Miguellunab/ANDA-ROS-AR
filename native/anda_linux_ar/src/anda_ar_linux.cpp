@@ -55,6 +55,7 @@ using XRCameraProviderHandle = void*;
 #include "../../carina_lab/lab_trace.hpp"
 #include "../../viture_bridge/include/anda_spatial_fusion.hpp"
 #include "carina_tracking.hpp"
+#include "lite_pose.hpp"
 #include "../../viture_bridge/include/anda_remote_diag.hpp"
 
 #ifndef M_PI
@@ -226,6 +227,11 @@ struct AppConfig {
     bool recovery_still = true;    // reinicios L1/L2 solo con la cabeza quieta (Carina no reinicializa caminando)
     std::string recovery = "on";   // on | observe (registra disparos sin reset/L2; las lineas se ocultan igual)
     std::string render_pose = "pred";  // pred (por defecto, predict_ms) | poll (sin prediccion) | cb (pose VIO 25 Hz)
+    // Fuente de pose (lite_pose.hpp): carina (VIO del SDK) | lite (ANDA VIO Lite; Carina en 3DoF, solo datos RAW)
+    std::string pose_source = "carina";
+    std::string lite_engine;                 // ruta del envoltorio anda_engine del paquete ARM64
+    std::string lite_config;                 // estimator_config.yaml de la unidad
+    std::string lite_log;                    // salida completa del motor (opcional)
     // Fusion espacial IMU + Carina (anda_spatial_fusion.hpp, docs/ANDA_UNOQ_SPATIAL_FUSION.md)
     std::string spatial_fusion = "off";     // off | on (dibuja y envia la pose fusionada) | shadow (solo registra)
     std::string fusion_profile = "medio";   // conservador | medio | firme
@@ -422,9 +428,12 @@ static void state_cb(int state_id, int value) {
     ar_log("  [StateCB] id=%d val=%d", state_id, value);
 }
 
+static anda_lite::PoseSource* g_lite = nullptr;  // no nulo solo con --pose-source lite
+
 static void imu_cb(float* imu, double ts) {
     g_state.imu_cb_count++;
     if (!imu) return;
+    if (g_lite) g_lite->imu(imu, ts);
     const uint64_t now_ns = steady_now_ns();
     if (g_trace.enabled()) {
         lab::ImuRec tr{now_ns, ts, {imu[0], imu[1], imu[2], imu[3], imu[4], imu[5]}};
@@ -517,6 +526,7 @@ static void vsync_cb_lab(double ts) {
 static void stereo_cb(char* l0, char* r0, char* /*l1*/, char* /*r1*/,
                       double ts, int w, int h) {
     const uint64_t now_ns = steady_now_ns();
+    if (g_lite) g_lite->stereo(l0, r0, ts, w, h);
     if (l0 && r0 && w > 0 && h > 0) {
         g_state.stereo_arrival_ns.store(now_ns, std::memory_order_relaxed);
     }
@@ -1062,7 +1072,8 @@ static XRDeviceProviderHandle create_and_start_carina_linux(int pid, bool config
         ar_log("ERROR: xr_device_provider_create(pid=0x%04X) failed", pid);
         return nullptr;
     }
-    const int rc_dof = xr_device_provider_set_dof_type_carina(h, 1); // 6DoF
+    // 6DoF; con ANDA VIO Lite 3DoF: el VIO interno no corre y siguen llegando IMU y estéreo RAW.
+    const int rc_dof = xr_device_provider_set_dof_type_carina(h, g_lite ? 0 : 1);
     if (rc_dof != VITURE_GLASSES_SUCCESS) {
         ar_log("ERROR: xr_device_provider_set_dof_type_carina failed rc=%d", rc_dof);
         xr_device_provider_destroy(h);
@@ -1191,6 +1202,8 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     auto err_since = t0;
     auto last_err_log_tp = t0 - std::chrono::seconds(10);
     auto last_vio_reset_tp = t0 - std::chrono::seconds(10);
+    long lite_epoch = -1;                                        // mundo actual de ANDA VIO Lite
+    auto lite_status_log = t0;
     auto last_level2_tp = t0 - std::chrono::seconds(10);
     auto reset_grace_until = t0;
     bool stable_timer_active = false;
@@ -1468,6 +1481,31 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             if (g_fusion) {
                 g_fusion->push_imu(t_sec, mock_imu, mock_imu + 3);
                 fusion_pose_t = t_sec;
+            }
+        } else if (g_lite) {
+            const long epoch = g_lite->epoch();
+            if (epoch != lite_epoch) {
+                if (lite_epoch >= 0) {  // mundo nuevo: volver a anclar antes de dibujar
+                    std::lock_guard<std::mutex> lk(g_state.mtx);
+                    g_state.recenter_req = true;
+                    g_state.has_ext_scene = false;
+                    g_state.ext_quads.clear();
+                    g_state.ext_lines.clear();
+                    ar_log("ANDA VIO Lite: mundo nuevo (%ld), se vuelve a anclar", epoch);
+                }
+                lite_epoch = epoch;
+            }
+            rc = VITURE_GLASSES_SUCCESS;
+            g_lite->pose(pose, status, 0.0);
+            sample_mono_ns = steady_now_ns();
+            if (status == 0 && g_cfg.render_pose != "poll" && g_cfg.predict_ms > 0.0) {
+                pred_rc = VITURE_GLASSES_SUCCESS;
+                g_lite->pose(pred_pose, pred_status, g_cfg.predict_ms * 1e-3);
+            }
+            if (std::chrono::duration<double>(now - lite_status_log).count() >= 5.0) {
+                lite_status_log = now;
+                ar_log("ANDA VIO Lite status=%d p=(%.3f,%.3f,%.3f) motor=%s", status, pose[0], pose[1], pose[2],
+                       g_lite->status_line().c_str());
             }
         } else if (handle != nullptr) {
 #ifndef ANDA_NO_VITURE_SDK
@@ -2803,6 +2841,14 @@ int main(int argc, const char* argv[]) {
             g_cfg.diag_label = argv[++i];
         } else if (std::strcmp(argv[i], "--hud") == 0) {
             g_cfg.show_hud = true;
+        } else if (std::strcmp(argv[i], "--pose-source") == 0 && i + 1 < argc) {
+            g_cfg.pose_source = argv[++i];
+        } else if (std::strcmp(argv[i], "--lite-engine") == 0 && i + 1 < argc) {
+            g_cfg.lite_engine = argv[++i];
+        } else if (std::strcmp(argv[i], "--lite-config") == 0 && i + 1 < argc) {
+            g_cfg.lite_config = argv[++i];
+        } else if (std::strcmp(argv[i], "--lite-log") == 0 && i + 1 < argc) {
+            g_cfg.lite_log = argv[++i];
         } else if (std::strcmp(argv[i], "--diag-anchor") == 0) {
             g_cfg.diag_anchor = true;
         } else if (std::strcmp(argv[i], "--windowed") == 0) {
@@ -2987,6 +3033,20 @@ int main(int argc, const char* argv[]) {
         }
         selected_pid = pids[0];
         ar_log("Detected VITURE Carina device PID=0x%04X", selected_pid);
+        if (g_cfg.pose_source == "lite") {
+            static anda_lite::PoseSource lite;
+            std::string lite_error;
+            if (g_cfg.lite_engine.empty() || g_cfg.lite_config.empty() ||
+                !lite.start(g_cfg.lite_engine, g_cfg.lite_config, g_cfg.lite_log, lite_error)) {
+                ar_log("ERROR: --pose-source lite necesita --lite-engine y --lite-config. %s", lite_error.c_str());
+                xr_device_provider_set_log_hook(nullptr);
+                close_native_log();
+                return 2;
+            }
+            g_lite = &lite;
+            g_cfg.recovery = "observe";  // los reinicios L1/L2 son del VIO de Carina, que aqui no corre
+            ar_log("Pose: ANDA VIO Lite (%s, %s); Carina en 3DoF", g_cfg.lite_engine.c_str(), g_cfg.lite_config.c_str());
+        }
         handle = create_and_start_carina_linux(selected_pid, true);
         if (!handle) {
             xr_device_provider_set_log_hook(nullptr);
@@ -3045,6 +3105,10 @@ int main(int argc, const char* argv[]) {
         xr_device_provider_stop(handle);
         xr_device_provider_shutdown(handle);
         xr_device_provider_destroy(handle);
+    }
+    if (g_lite) {
+        g_lite->stop();
+        ar_log("ANDA VIO Lite: %s", g_lite->status_line().c_str());
     }
 #endif
 

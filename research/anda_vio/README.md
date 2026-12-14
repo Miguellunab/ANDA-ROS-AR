@@ -1,6 +1,6 @@
 # ANDA VIO
 
-Odometría visual-inercial estéreo propia para ANDA, sin ROS, con pose a ritmo de IMU (200 Hz), capa de mapa con relocalización y mundo persistente. Corre offline, en tiempo real con un simulador de dispositivo y, compilada para ARM64, en el Arduino UNO Q. **No está integrada en la app ANDA ni validada todavía con las VITURE ni en la placa.**
+Odometría visual-inercial estéreo propia para ANDA, sin ROS, con pose a ritmo de IMU (200 Hz), capa de mapa con relocalización y mundo persistente. Corre offline, en tiempo real con un simulador de dispositivo y, compilada para ARM64, en el Arduino UNO Q. Desde el 14 dic está medida en el UNO Q con las VITURE e integrada de forma **experimental** en `anda_ar_linux` (`--pose-source lite`): [resultados](results/2026-12-14/LEEME.md). Sin validación métrica ni recorrido caminando.
 
 ## Estado consolidado (13 dic 2026)
 
