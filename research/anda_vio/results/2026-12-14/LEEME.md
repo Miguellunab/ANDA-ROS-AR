@@ -42,10 +42,15 @@ El perfil público de DroidDeck para Luma Ultra no sirve para esta unidad (20 px
 | Cabeza girando sentado, 73 s | Lite | 0,95 s | 100 % | 5,6 cm | −1,2° |
 | La misma | OpenVINS | 13,2 s | 100 % | 7,8 cm | 29° |
 | App en vivo, de pie y un paso, 74 s | Lite | 0,93 s | 98,8 % del total | 11,6 cm | −2,3° |
+| App en vivo, segunda ronda (giros, ponerse de pie), 80 s | Lite | 0,93 s | 98,8 % del total | 24,3 cm | 0,3° |
 
 En vivo, al ponerse de pie Lite marcó +0,43 m estables durante 30 s y al sentarse volvió a 0; el paso apareció como una salida de ~0,7 m y regreso. Es coherente, **sin referencia métrica externa**.
 
 Observación del responsable (cuadro `--diag-anchor`): con Lite el cuadro se acercó y alejó al dar el paso (compatible con un ancla correcta, no confirmado); no pudo juzgar los giros. Con Carina el cuadro también se movió, peor al girar la cabeza. La óptica de la pantalla está sin calibrar (`hfov` 44,5° nominal), lo que mueve el cuadro en ambos modos.
+
+**Segunda ronda de Lite** (`ab_lite_ronda2.txt`; app 88,7 % + motor 47,0 %, sin reinicios ni imágenes perdidas). Ponerse de pie volvió a medir +0,43 m. El cierre de 24,3 cm es de la cabeza, que pudo no volver al mismo sitio de la silla. El responsable vio el cuadro «mucho mejor que Carina»: fiel al espacio, volvió a su lugar, con una traslación ligera al girar; tras levantarse y sentarse quedó corrido hasta 30 cm.
+
+Hipótesis para la traslación al girar, **sin probar**: la óptica sin calibrar (`hfov` 44,5°) y que la app dibuja desde la posición de la IMU, sin el desplazamiento hasta los ojos (`lite_pose.hpp`). La primera se puede tantear con `--hfov`.
 
 ## 5. Límites encontrados
 
