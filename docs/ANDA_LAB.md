@@ -234,6 +234,11 @@ Sesiones `05-Arranque`, `06-Rotacion`, `07-Marcha-1m` y `08-Marcha-3m` en Drive 
 - Marcha: 1 pérdida real del motor (0,31 s, en un giro de 180°, recuperada). Huecos tras cada giro de 180° de
   0,6–3,1 s, igual que antes (rumbo de la marcha). Repetibilidad de las paradas: ±4 cm en el extremo, vuelta al
   origen a 1–5 cm tras 80 s.
-- Escala (sin cerrar): entre los puntos de giro (media de la cabeza antes y después de girar) hay 1,52 m en la prueba
-  de «1 m» y 2,73 m en la de «3 m». La razón no es constante, así que depende de dónde se detuvo el usuario y no se
-  toca la calibración hasta medir las paradas con cinta. Girar 180° en el sitio desplaza la cabeza 25–30 cm.
+- Escala (`09-Escala-3m`): puntas de los pies sobre cintas a 0 y 3 m medidas con flexómetro, siempre mirando hacia
+  la de 3 m y mirando las puntas. Tres vueltas: 2,897 / 2,903 / 2,893 m, es decir, **escala 0,967 (−3,3 %, ±0,5 %)**.
+  Con cfg82 las líneas se adelantan con el usuario unos 3 cm por metro caminado. Las pruebas 07–08 sin cinta daban
+  1,52 y 2,73 m porque el usuario no se detenía en las marcas, y girar 180° en el sitio desplaza la cabeza 25–30 cm.
+  **Pendiente:** probar en el banco de la placa una base efectiva algo mayor (de ×0,82 a ≈×0,85) antes de cambiarla.
+- Junto a la pared del extremo (mirándose las puntas) la cámara ve poca textura: el motor pierde el seguimiento
+  0,3–0,5 s y la protección de vista tapada de la app oculta las líneas unos 4 s cada vez (3 veces en `09`). Es la
+  protección prevista; para la demo conviene girar a ≥1 m de la pared.
