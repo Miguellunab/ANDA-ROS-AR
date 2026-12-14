@@ -61,7 +61,7 @@ static int replay(const char *path) {
 
 int main(int argc, char **argv) {
   std::string sdk = "libglasses.so", cache = "/tmp/anda-viture";
-  int pid = 0, dof = 1;
+  int pid = 0, dof = 1, log_level = -1;
   double seconds = 0, fps = 20, acc_scale = 1, gyro_scale = 1;
   bool gyro_first = false;
   signal(SIGINT, on_signal), signal(SIGTERM, on_signal), signal(SIGPIPE, SIG_IGN);
@@ -77,6 +77,8 @@ int main(int argc, char **argv) {
       cache = v;
     else if (k == "--dof")
       dof = std::stoi(v);
+    else if (k == "--log-level")
+      log_level = std::stoi(v);
     else if (k == "--seconds")
       seconds = std::stod(v);
     else if (k == "--max-fps")
@@ -91,7 +93,7 @@ int main(int argc, char **argv) {
       pid = 0, i = argc;
   }
   if (!pid) {
-    fprintf(stderr, "usage: anda_viture --sdk libglasses.so --pid 0xNNNN [--cache DIR --dof 1 --seconds N --max-fps 20 --acc-scale 1 --gyro-scale 1 --gyro-first 0]\n"
+    fprintf(stderr, "usage: anda_viture --sdk libglasses.so --pid 0xNNNN [--log-level 0..3 --cache DIR --dof 1 --seconds N --max-fps 20 --acc-scale 1 --gyro-scale 1 --gyro-first 0]\n"
                     "       anda_viture --replay sesion.stream\n");
     return 2;
   }
@@ -110,6 +112,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "falta xr_device_provider_" #name "\n");                                                                       \
     return 1;                                                                                                                      \
   }
+  if (log_level >= 0)
+    if (const auto set_log = reinterpret_cast<void (*)(int)>(dlsym(lib, "xr_device_provider_set_log_level")))
+      set_log(log_level); // 0 nada, 1 errores, 2 info, 3 depuración
   SDK(void *, create, int)
   SDK(int, initialize, void *, const char *, const char *)
   SDK(int, set_dof_type_carina, void *, int)
@@ -144,7 +149,7 @@ int main(int argc, char **argv) {
   quit_requested = true;
   stop(h), shutdown(h), destroy(h);
   stream.close();
-  fprintf(stderr, "rc=%d imu=%ld (perdidas %ld) estereo=%ld (descartadas %ld)\n", rc, stream.imu_count, stream.imu_dropped,
-          stream.frame_count, stream.frames_dropped);
+  fprintf(stderr, "rc=%d imu=%ld (perdidas %ld) estereo=%ld (descartadas %ld, fuera de reloj %ld)\n", rc, stream.imu_count,
+          stream.imu_dropped, stream.frame_count, stream.frames_dropped, stream.frames_off_clock);
   return rc ? 1 : 0;
 }

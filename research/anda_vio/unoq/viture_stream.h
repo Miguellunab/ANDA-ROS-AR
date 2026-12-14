@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -36,6 +37,7 @@ public:
     Packet p = make('I', ts, sizeof out);
     std::memcpy(p.data() + sizeof(Header), out, sizeof out);
     std::lock_guard<std::mutex> lock(m_);
+    last_imu_ = ts;
     if (imu_.size() >= 4000)
       imu_.pop_front(), ++imu_dropped;
     imu_.push_back(std::move(p));
@@ -46,6 +48,15 @@ public:
   void stereo(const void *left, const void *right, double ts, int w, int h) {
     if (!left || !right || w <= 0 || h <= 0 || ts - last_frame_ < period_ * 0.8)
       return;
+    {
+      // Al arrancar, el SDK entrega unas imágenes con un reloj anterior (~34 s atrás en el UNO Q): se descartan las
+      // que no coinciden con la última muestra de IMU.
+      std::lock_guard<std::mutex> lock(m_);
+      if (std::abs(ts - last_imu_) > 1.0) {
+        ++frames_off_clock;
+        return;
+      }
+    }
     last_frame_ = ts;
     const uint32_t size = (uint32_t)w * h;
     Packet p = make('F', ts, 8 + 2 * size);
@@ -76,7 +87,7 @@ public:
       writer_.join();
   }
 
-  long imu_count = 0, frame_count = 0, imu_dropped = 0, frames_dropped = 0;
+  long imu_count = 0, frame_count = 0, imu_dropped = 0, frames_dropped = 0, frames_off_clock = 0;
 
 private:
   using Packet = std::vector<uint8_t>;
@@ -127,7 +138,7 @@ private:
   }
 
   int fd_;
-  double period_, acc_scale_, gyro_scale_, last_frame_ = -1e18;
+  double period_, acc_scale_, gyro_scale_, last_frame_ = -1e18, last_imu_ = -1e18;
   bool gyro_first_;
   std::mutex m_;
   std::condition_variable cv_;
