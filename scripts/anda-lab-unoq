@@ -1,0 +1,70 @@
+#!/bin/bash
+# ANDA LAB en el UNO Q. Se instala como ~/ANDA-LAB/anda-lab (ver scripts/anda-lab en el Mac).
+set -euo pipefail
+LAB="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+APP="$LAB/app"
+RUNS="$LAB/sesiones"
+UNIT=anda-lab
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# shellcheck disable=SC1091
+source "$LAB/lab.env"   # PYTHON_BIN, ENGINE, CONFIG, OJOS
+export PYTHONPATH="$APP/src/anda_ar_v03:$APP/src/anda_ar_v02:$APP/src/anda_ar_lines:$APP/src/anda_ar_perception"
+
+running() { systemctl --user is-active --quiet "$UNIT"; }
+last_run() { ls -1d "$RUNS"/*/ 2>/dev/null | tail -1; }
+send() { "$PYTHON_BIN" -c 'import socket,sys; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(sys.argv[1].encode(),("127.0.0.1",50054))' "$1"; }
+need_running() { running || { echo "ANDA LAB no está en marcha" >&2; exit 1; }; }
+
+case "${1:-ayuda}" in
+  start)
+    shift
+    extra=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --ojos) OJOS="$2"; shift 2
+          sed -i "s/^OJOS=.*/OJOS=$OJOS/" "$LAB/lab.env" ;;
+        --siempre) extra+=(--always-lines); shift ;;
+        --sin-grabar) extra+=(--no-record); shift ;;
+        --espera) extra+=(--arm-delay "$2"); shift 2 ;;
+        *) echo "Opción desconocida: $1" >&2; exit 2 ;;
+      esac
+    done
+    running && { echo "ANDA LAB ya está en marcha (anda-lab stop)"; exit 1; }
+    for p in anda_ar_linux anda_viture_hw; do
+      pgrep -x "$p" >/dev/null && { echo "Las gafas están en uso por otra sesión ($p)" >&2; exit 1; }
+    done
+    grep -qs 35ca /sys/bus/usb/devices/*/idVendor || { echo "No se ven las gafas VITURE por USB" >&2; exit 1; }
+    [ "$(df -Pk "$LAB" | awk 'END {print $4}')" -gt 102400 ] || { echo "Menos de 100 MB libres: baja y borra sesiones" >&2; exit 1; }
+    mkdir -p "$RUNS"
+    run="$RUNS/$(date +%Y%m%d-%H%M%S)"
+    mkdir "$run"
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    # Unidad de usuario (linger activo): sigue en marcha aunque se corte el SSH o el Wi-Fi.
+    systemd-run --user --quiet --collect --unit="$UNIT" \
+      -p KillSignal=SIGINT -p KillMode=mixed -p TimeoutStopSec=25 \
+      -p StandardOutput="append:$run/lab.log" -p StandardError="append:$run/lab.log" \
+      --setenv=PYTHONPATH="$PYTHONPATH" --setenv=PYTHONUNBUFFERED=1 \
+      "$PYTHON_BIN" -m anda_ar_v03.lab_run --run-dir "$run" --native "$LAB/bin/anda_ar_linux" \
+      --tap "$LAB/bin/anda_tap" --engine "$ENGINE" --config "$CONFIG" --eye-height "$OJOS" "${extra[@]+"${extra[@]}"}"
+    sleep 6
+    if ! running; then echo "ANDA LAB no arrancó:"; tail -20 "$run/lab.log" "$run/app.out" 2>/dev/null; exit 1; fi
+    echo "ANDA LAB en marcha, ojos a $OJOS m. Sesión: $(basename "$run")"
+    echo "Con las gafas puestas y de pie: mira a la izquierda y vuelve al frente, quédate quieto 15 s y mira al suelo." ;;
+  stop)
+    running || { echo "ANDA LAB no estaba en marcha"; exit 0; }
+    systemctl --user stop "$UNIT"
+    echo "Detenido."
+    "$PYTHON_BIN" -m anda_ar_v03.lab_replay informe "$(last_run)" | tee "$(last_run)/informe.txt" ;;
+  grabar) need_running; send '{"cmd":"lab_rec","on":true}'; echo "Grabando" ;;
+  pausar) need_running; send '{"cmd":"lab_rec","on":false}'; echo "Grabación en pausa" ;;
+  marca) need_running; send '{"cmd":"mark_incident"}'; echo "Incidencia marcada" ;;
+  recentrar) need_running; send '{"cmd":"recenter"}'; echo "Re-anclado donde miras" ;;
+  estado)
+    if running; then cat "$(last_run)/status.json"; else echo "Detenido"; fi
+    df -h "$LAB" | tail -1 ;;
+  sesiones) du -sh "$RUNS"/* 2>/dev/null || echo "Sin sesiones" ;;
+  informe)
+    d="$RUNS/${2:-$(basename "$(last_run)")}"
+    "$PYTHON_BIN" -m anda_ar_v03.lab_replay informe "$d" ;;
+  *) echo "Uso: anda-lab start [--ojos M] [--siempre] [--sin-grabar] [--espera S] | stop | estado | marca | recentrar | grabar | pausar | sesiones | informe [sesión]" ;;
+esac

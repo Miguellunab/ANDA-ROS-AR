@@ -2,6 +2,11 @@
 
 Formato basado en *Keep a Changelog*; versionado `<plataforma>-vX.Y.Z[-rc.N|-preview]`. Historia completa en [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md).
 
+## ANDA LAB (UNO Q, 2026-12-14, sin validar en marcha)
+
+- Marcha con líneas sobre ANDA VIO Lite, armado al estar quieto, grabación sincronizada y reproducible, mando desde el Mac.
+- Corrige la compilación sin SDK y descarta la escena al perder seguimiento. Guía en `docs/ANDA_LAB.md`.
+
 ## [Sin publicar]
 
 ### UNO Q · diagnóstico remoto (`agent/claude/unoq-remote-diag`)

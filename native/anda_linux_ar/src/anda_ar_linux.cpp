@@ -426,12 +426,12 @@ static void sig_handler(int) {
     g_running = false;
 }
 
+static anda_lite::PoseSource* g_lite = nullptr;  // no nulo solo con --pose-source lite
+
 #ifndef ANDA_NO_VITURE_SDK
 static void state_cb(int state_id, int value) {
     ar_log("  [StateCB] id=%d val=%d", state_id, value);
 }
-
-static anda_lite::PoseSource* g_lite = nullptr;  // no nulo solo con --pose-source lite
 
 static void imu_cb(float* imu, double ts) {
     g_state.imu_cb_count++;
@@ -1206,6 +1206,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     auto last_err_log_tp = t0 - std::chrono::seconds(10);
     auto last_vio_reset_tp = t0 - std::chrono::seconds(10);
     long lite_epoch = -1;                                        // mundo actual de ANDA VIO Lite
+    int lite_prev_status = 1;
     auto lite_status_log = t0;
     auto last_level2_tp = t0 - std::chrono::seconds(10);
     auto reset_grace_until = t0;
@@ -1498,6 +1499,19 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     ar_log("ANDA VIO Lite: mundo nuevo (%ld), se vuelve a anclar", epoch);
                 }
                 lite_epoch = epoch;
+            }
+            // Sin seguimiento se descarta la escena: al volver no se pinta una escena anterior a la perdida
+            // mientras el nucleo aun no ha respondido (lineas saltando a otro sitio).
+            if (status != lite_prev_status) {
+                if (status != 0) {
+                    std::lock_guard<std::mutex> lk(g_state.mtx);
+                    g_state.has_ext_scene = false;
+                    g_state.ext_quads.clear();
+                    g_state.ext_lines.clear();
+                    g_state.has_nonempty_scene = false;
+                }
+                ar_log("ANDA VIO Lite: seguimiento %s", status == 0 ? "recuperado" : "perdido");
+                lite_prev_status = status;
             }
             rc = VITURE_GLASSES_SUCCESS;
             // Del origen IMU al centro binocular, expresado en ejes de cabeza GL.
