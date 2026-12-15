@@ -21,9 +21,9 @@ def one(a):
     a, b = o[0][0], o[1][0]; k = (a[:, 0] > s.arm + 1) & (a[:, 0] < s.flat_end) & (a[:, 2] > 0); d = abs(wrap(a[k, 1] - b[k, 1])); n = lambda ev: sum(e[1] in ("TRACK_REALIGNED_TO_MOVE", "TRACK_ANTICIPATED_GAZE") for e in ev)
     return s.who, d[np.isfinite(d)], n(o[0][1]), n(o[1][1])
 if __name__ == "__main__":
-    S = [s for s in sessions() if not s.stairs]; H = dict(P, heading_head_support=True)
-    M = lambda a, h, **k: dict(H, gaze_small_turn_deg=a, gaze_small_hold_s=h, **k)
-    V = {"postura": P, "cabeza": H, "cabeza+mirada<50 .9": M(50., .9), "cabeza+mirada<75 1.2": M(75., 1.2), "cab+mir75 1.2 ventana 2": M(75., 1.2, heading_head_window_s=2.), "cab+mir75 1.2 conj 0": M(75., 1.2, heading_head_joint_dev_deg=0.), "solo mirada<75 1.2": dict(P, gaze_small_turn_deg=75., gaze_small_hold_s=1.2)}
+    S = [s for s in sessions() if not s.stairs]; 
+    from e11_candidata import cfg, MEJORAS_POR_DEFECTO
+    V = {"d2ee535": {}, "candidata": cfg(MEJORAS_POR_DEFECTO, .33)}
     with X(5) as ex:
         for A, dur in ((45, 1.5), (60, 3.)):
             for k, v in V.items():

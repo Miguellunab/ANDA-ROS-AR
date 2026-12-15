@@ -357,17 +357,7 @@ class SpatialHeadingTracker:
                 req = max(req, float(self.cfg.heading_head_doubt_s))  # el rumbo nuevo se aleja de la cabeza
             if st[0] >= req:
                 info = f"e={diff:+.0f}deg sig={sigma:.1f}deg thr={thr:.0f}deg win={window_s:.2f}s sc={key}"
-                new_dir = move_dir.copy()
-                if support and head_vs_new <= float(self.cfg.heading_head_blend_max_deg):
-                    lim = float(self.cfg.heading_head_max_pull_deg)
-                    pull = float(self.cfg.heading_head_blend) * _signed_angle_deg(move_dir, self._head_avg_xy)
-                    a = math.radians(max(-lim, min(lim, pull)))
-                    c, s = math.cos(a), math.sin(a)
-                    new_dir = np.array([c * new_dir[0] - s * new_dir[1], s * new_dir[0] + c * new_dir[1]])
-                    if abs(_signed_angle_deg(track_heading_xy, new_dir)) < 0.5 * thr:
-                        st[0] = 0.0  # con la cabeza, la pista actual ya es buena
-                        return None
-                return new_dir, info
+                return move_dir.copy(), info
         else:
             st[0] = max(0.0, st[0] - 2.0 * dt)
             if st[0] <= 1e-6:

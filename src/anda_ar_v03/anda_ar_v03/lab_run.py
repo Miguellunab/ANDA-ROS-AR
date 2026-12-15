@@ -204,10 +204,16 @@ class _AsyncFile:
 
 class LabRuntime(DirectSpatialRuntime):
     def __init__(self, run_dir: Path, arm_delay_s: float = ARM_DELAY_S, mejoras: Sequence[str] = (),
-                 **kwargs: Any) -> None:
+                 eye_mm: Optional[Sequence[float]] = None, **kwargs: Any) -> None:
         kwargs.setdefault("performance", "optimized")  # sin vídeo del visor ni proyección con líneas ocultas
         kwargs.setdefault("web_port", 0)
         super().__init__(**kwargs)
+        if eye_mm:
+            # La caída de la postura se midió en el punto que sigue el motor (centro de las cámaras). Con la pose ya en
+            # los ojos, lo que aporta el brazo cámara-ojos al inclinar la cabeza deja de ser caída.
+            cfg = self.spatial_core.cfg
+            cfg.posture_f_m -= eye_mm[2] * 1e-3
+            cfg.posture_u_m += eye_mm[1] * 1e-3
         self.mejoras = {name: False for name in MEJORAS}
         for name in mejoras:
             self.set_mejora(name, True)
@@ -527,7 +533,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     run_dir = Path(args.run_dir).resolve()
     rt = LabRuntime(run_dir, arm_delay_s=args.arm_delay, eye_height_m=args.eye_height,
-                    mejoras=args.mejoras, step_spacing_m=args.spacing,
+                    mejoras=args.mejoras, eye_mm=args.eye_mm, step_spacing_m=args.spacing,
                     down_gaze_enabled=False if args.always_lines else None,
                     core_metrics_path=str(run_dir / "core_metrics.json"))
     env = dict(os.environ, ANDA_LAB_ENGINE=args.engine, ANDA_LAB_TAP=rt.tap_path)

@@ -163,9 +163,8 @@ def test_la_marcha_que_se_aleja_de_la_cabeza_necesita_mas_evidencia():
     assert heading_case(-60.0, True, seconds=2.0) == pytest.approx(35.0)   # sostenida: manda la marcha
 
 
-def test_la_cabeza_no_tira_del_rumbo_mas_de_su_tope():
-    got = heading_case(90.0, True)
-    assert got is not None and 35.0 < got <= 50.01
+def test_la_cabeza_nunca_fija_el_rumbo():
+    assert heading_case(90.0, True) == pytest.approx(35.0)           # avala el lado, pero el rumbo es el de la marcha
 
 
 @pytest.fixture
@@ -207,3 +206,20 @@ def test_opciones_de_arranque(tmp_path):
     args.eye_mm = None
     assert "--lite-eye-mm" not in native_command(args, tmp_path)
     assert lab_run.LINE_SPACING_M == 0.33 and lab_run.ORIGINAL_SPACING_M == 0.42
+
+
+def test_con_la_pose_en_los_ojos_el_suelo_es_el_mismo(tmp_path):
+    """Punto del motor 30 mm delante y 20 mm encima de los ojos: corregir ojo y postura a la vez no mueve el suelo."""
+    down, back = 0.020, 0.030
+    drop = lambda p: F * math.sin(p) + U * (1 - math.cos(p))
+    rt = LabRuntime(tmp_path, eye_height_m=H, mejoras=["postura"], eye_mm=[0.0, -1e3 * down, 1e3 * back],
+                    udp_rx_port=0, udp_tx_port=0, rgb_tcp_port=0, ctrl_udp_port=0, status_udp_port=0)
+    try:
+        core = rt.spatial_core
+        for deg in (0.0, 40.0, 80.0):
+            p = math.radians(deg)
+            eye_z = -drop(p) + back * math.sin(p) - down * math.cos(p)
+            quat = np.array([0.0, math.sin(p / 2), 0.0, math.cos(p / 2)])
+            assert core._z_upright(np.array([0.0, 0.0, eye_z]), quat) == pytest.approx(-down, abs=1e-6)
+    finally:
+        rt.close()

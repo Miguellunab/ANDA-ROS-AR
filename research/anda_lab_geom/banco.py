@@ -3,10 +3,10 @@
 Reinyecta ``core_N/poses.jsonl`` (pose + IMU agregada) y llama a ``step`` en los instantes de ``states.jsonl``, con el
 perfil grabado en ``core_N/meta.json``. Con todo desactivado reproduce las líneas originales (``fidelidad``).
 """
-import dataclasses, json, sys, time
+import dataclasses, json, os, sys, time
 from pathlib import Path
 import numpy as np
-W = Path(__file__).resolve().parents[2]
+W = Path(os.environ.get("ANDA_CODIGO") or Path(__file__).resolve().parents[2])   # otro worktree para comparar versiones
 for p in ("anda_ar_v03", "anda_ar_v02", "anda_ar_lines", "anda_ar_perception"):
     sys.path.insert(0, str(W / "src" / p))
 from anda_ar_v03.calibration import calibration_from_dict  # noqa: E402
