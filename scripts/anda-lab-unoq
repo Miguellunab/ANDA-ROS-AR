@@ -138,8 +138,8 @@ case "${1:-ayuda}" in
   mejora)
     need_running
     case "${2:-} ${3:-}" in
-      "postura on"|"rejilla on"|"rumbo on"|"mirada on"|"escala on") on=true ;;
-      "postura off"|"rejilla off"|"rumbo off"|"mirada off"|"escala off") on=false ;;
+      "postura on"|"rejilla on"|"rumbo on"|"mirada on"|"quieto on"|"firme on"|"escala on") on=true ;;
+      "postura off"|"rejilla off"|"rumbo off"|"mirada off"|"quieto off"|"firme off"|"escala off") on=false ;;
       *) echo "Uso: anda-lab mejora postura|rejilla|rumbo|mirada|quieto|firme|escala on|off" >&2; exit 2 ;;
     esac
     send "{\"cmd\":\"lab_mejora\",\"name\":\"$2\",\"on\":$on}"; echo "$2: $3" ;;
