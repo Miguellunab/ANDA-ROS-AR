@@ -228,6 +228,7 @@ class SpatialDevConfig:
     heading_head_support: bool = False
     heading_head_window_s: float = 1.0
     heading_head_doubt_s: float = 0.8
+    heading_head_doubt_max_deg: float = 180.0  # desvíos mayores son giros de verdad: no se retrasan
     heading_head_joint_dev_deg: float = 18.0
     gaze_rephase_min_hidden_s: float = 1.5
     # Parado, espera como mucho esto a que la cabeza deje de bajar para colocar la primera fila donde de verdad se mira.
@@ -405,6 +406,7 @@ class AndaCalibrationConfig:
                 "heading_head_support": self.spatial_dev.heading_head_support,
                 "heading_head_window_s": self.spatial_dev.heading_head_window_s,
                 "heading_head_doubt_s": self.spatial_dev.heading_head_doubt_s,
+                "heading_head_doubt_max_deg": self.spatial_dev.heading_head_doubt_max_deg,
                 "heading_head_joint_dev_deg": self.spatial_dev.heading_head_joint_dev_deg,
                 "gaze_rephase_enabled": self.spatial_dev.gaze_rephase_enabled,
                 "gaze_rephase_min_hidden_s": self.spatial_dev.gaze_rephase_min_hidden_s,
@@ -588,6 +590,7 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         heading_head_support=bool(sdev_raw.get("heading_head_support", False)),
         heading_head_window_s=float(sdev_raw.get("heading_head_window_s", 1.0)),
         heading_head_doubt_s=float(sdev_raw.get("heading_head_doubt_s", 0.8)),
+        heading_head_doubt_max_deg=float(sdev_raw.get("heading_head_doubt_max_deg", 180.0)),
         heading_head_joint_dev_deg=float(sdev_raw.get("heading_head_joint_dev_deg", 18.0)),
         gaze_rephase_enabled=bool(sdev_raw.get("gaze_rephase_enabled", False)),
         gaze_rephase_min_hidden_s=float(sdev_raw.get("gaze_rephase_min_hidden_s", 1.5)),

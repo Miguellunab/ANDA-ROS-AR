@@ -62,7 +62,7 @@ MEJORAS: Dict[str, Dict[str, Tuple[Any, Any]]] = {  # campo de spatial_dev: (apa
     "postura": {"posture_comp_enabled": (False, True)},
     "rejilla": {"gaze_rephase_enabled": (False, True), "display_height_px": (1200, 1080)},
     "rumbo": {"heading_head_support": (False, True)},
-    "mirada": {"gaze_small_turn_deg": (0.0, 75.0)},
+    "mirada": {"gaze_small_turn_deg": (0.0, 50.0)},
     "escala": {"floor_vio_scale": (1.0, 0.967)},
 }
 MEJORAS_POR_DEFECTO = ("postura", "rejilla", "rumbo", "mirada")

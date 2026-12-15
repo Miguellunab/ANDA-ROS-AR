@@ -353,7 +353,7 @@ class SpatialHeadingTracker:
                 req *= 0.5
             if head_agrees:
                 req *= 0.7
-            if support and head_vs_new > abs(head_dev):
+            if support and head_vs_new > abs(head_dev) and abs(diff) <= float(self.cfg.heading_head_doubt_max_deg):
                 req = max(req, float(self.cfg.heading_head_doubt_s))  # el rumbo nuevo se aleja de la cabeza
             if st[0] >= req:
                 info = f"e={diff:+.0f}deg sig={sigma:.1f}deg thr={thr:.0f}deg win={window_s:.2f}s sc={key}"

@@ -23,7 +23,7 @@ def one(a):
 if __name__ == "__main__":
     S = [s for s in sessions() if not s.stairs]; 
     from e11_candidata import cfg, MEJORAS_POR_DEFECTO
-    V = {"d2ee535": {}, "candidata": cfg(MEJORAS_POR_DEFECTO, .33)}
+    V = {"d2ee535": {}, "candidata, mirada<75": dict(cfg(MEJORAS_POR_DEFECTO, .33), gaze_small_turn_deg=75.), "candidata": cfg(MEJORAS_POR_DEFECTO, .33)}
     with X(5) as ex:
         for A, dur in ((45, 1.5), (60, 3.)):
             for k, v in V.items():
