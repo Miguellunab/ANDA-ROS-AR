@@ -2,7 +2,7 @@
 """Pruebas con gafas guiadas por voz desde el Mac. Cambia de versión mientras la persona mira al frente (líneas ocultas) y
 no dice cuál es: la opinión es a ciegas. La clave queda en Results/anda-lab-geometria-20261215/fisicas/.
 
-    guia.py completa|anclaje|cabeza|giros|separacion|marcha [--ojos 1.62] [--ojos-mm D A T] [--persona Miguel] [--orden ABBA]
+    guia.py completa|anclaje|cabeza|giros|lateral|separacion|marcha [--ojos 1.62] [--ojos-mm D A T] [--persona Miguel] [--orden ABBA]
 """
 import argparse, json, random, signal, subprocess, sys, time
 from pathlib import Path
@@ -44,6 +44,7 @@ class Guia:
 INTRO = dict(completa="Es una sola ronda de unos seis minutos, en cuatro partes. No te quites las gafas hasta que yo diga: terminamos.", anclaje="Prueba uno: anclaje. Fíjate si cada línea se queda pegada al piso, o si se va contigo cuando caminas. Son cuatro rondas.",
     cabeza="Prueba dos: cabeza. No vas a caminar. Fíjate si las líneas suben, bajan o cambian de tamaño cuando mueves la cabeza. Son cuatro rondas.",
     giros="Prueba tres: giros. Fíjate si las líneas se mueven solo cuando giras el cuerpo, y no cuando giras la cabeza. Son dos rondas.",
+    lateral="Prueba corta para saber cuándo se mueven las líneas hacia los lados. Son cuatro movimientos. Recuerda en cuáles se mueve la línea respecto al piso, y hacia qué lado.",
     separacion="Prueba cuatro: separación. Son cuatro opciones. Escoge con cuál caminas más natural.",
     marcha="Última prueba: caminata normal, un poco más de un minuto.")
 NUM = ("Uno", "Dos", "Tres", "Cuatro", "Cinco", "Seis")
@@ -66,9 +67,18 @@ def giros(g):
         g.oculto(); g.version(v); g.paso(f"Versión {NUM[i]}. Baja la vista al piso.", 2, f"base {v}")
         g.paso("Sin mover los pies, mira un segundo a tu derecha, y vuelve.", 4, f"vistazo der {v}")
         g.paso("Ahora un segundo a tu izquierda, y vuelve.", 4, f"vistazo izq {v}")
-        g.paso("Gira todo el cuerpo a la derecha y camina tres pasos.", 8, f"giro der {v}")
-        g.paso("Gira todo el cuerpo a la izquierda y camina tres pasos.", 8, f"giro izq {v}")
+        g.paso("Sin avanzar, gira todo el cuerpo a la derecha, y quédate ahí.", 5, f"giro der {v}"); g.paso("Vuelve a mirar hacia el pasillo.", 5, f"regreso der {v}")
+        g.paso("Sin avanzar, gira todo el cuerpo a la izquierda, y quédate ahí.", 5, f"giro izq {v}"); g.paso("Vuelve a mirar hacia el pasillo.", 5, f"regreso izq {v}")
         g.paso("Da media vuelta y camina recto. Mientras caminas, mira un momento a un lado y vuelve.", 9, f"marcha vistazo {v}")
+def lateral(g):
+    """Pasillo, unos 2 min, una sola versión: separa traslación, guiñada, ladeo y avance como causa del movimiento lateral."""
+    g.inicia(33); g.oculto(); g.version("B", 33)
+    g.paso("Baja la vista. Escoge una línea a un paso de ti, y fíjate en qué punto del piso cae su punta derecha.", 5, "base")
+    g.paso("Uno. Sin girar la cabeza, pasa el peso del cuerpo de un pie al otro, despacio, varias veces.", 9, "balanceo")
+    g.paso("Dos. Cuerpo quieto. Gira la cabeza un poco a la derecha y un poco a la izquierda, despacio, sin dejar de ver la línea.", 10, "guiñada")
+    g.paso("Tres. Inclina la cabeza hacia un hombro, y luego hacia el otro, despacio.", 10, "ladeo")
+    g.paso("Cuatro. Camina recto y despacio hacia el fondo, mirando las puntas de las líneas.", 8, "ida")
+    g.oculto(); g.paso("Date la vuelta, baja la vista, y regresa igual.", 9, "vuelta")
 def separacion(g):
     S = [33, 36, 42, 30]; random.shuffle(S); g.inicia(S[0])
     for i, s in enumerate(S):
@@ -90,8 +100,8 @@ def completa(g):
         g.oculto(); g.version(v); g.paso(f"Ronda {NUM[i]}. Baja la vista al piso.", 2, f"base {v}")
         g.paso("Sin mover los pies, mira un segundo a tu derecha, y vuelve.", 4, f"vistazo der {v}")
         g.paso("Ahora un segundo a tu izquierda, y vuelve.", 4, f"vistazo izq {v}")
-        g.paso("Gira todo el cuerpo a la derecha y camina tres pasos.", 7, f"giro der {v}")
-        g.paso("Gira todo el cuerpo a la izquierda y camina tres pasos.", 7, f"giro izq {v}")
+        g.paso("Sin avanzar, gira todo el cuerpo a la derecha, y quédate ahí.", 5, f"giro der {v}"); g.paso("Vuelve a mirar hacia el pasillo.", 5, f"regreso der {v}")
+        g.paso("Sin avanzar, gira todo el cuerpo a la izquierda, y quédate ahí.", 5, f"giro izq {v}"); g.paso("Vuelve a mirar hacia el pasillo.", 5, f"regreso izq {v}")
     S = [33, 36, 42]; random.shuffle(S); di("Parte cuatro: separación. Son tres opciones. Escoge con cuál caminas más natural.")
     for i, s in enumerate(S):
         g.oculto(); g.version("B", s); g.paso(f"Opción {NUM[i]}. Baja la vista y camina pisando las líneas.", 8, f"ida {s}")
@@ -100,7 +110,7 @@ def marcha(g):
     g.inicia(33); g.oculto(); g.version("B", 33)
     for i in range(5): g.paso("Camina normal, ve y vuelve, mirando las líneas." if i == 0 else "Sigue.", 14, f"marcha {i}")
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("prueba", choices=("completa", "anclaje", "cabeza", "giros", "separacion", "marcha")); ap.add_argument("--ojos", default="1.62"); ap.add_argument("--ojos-mm", nargs=3, type=float); ap.add_argument("--persona", default="Miguel"); ap.add_argument("--orden"); ap.add_argument("--intro", action="store_true")
+    ap = argparse.ArgumentParser(); ap.add_argument("prueba", choices=("completa", "anclaje", "cabeza", "giros", "lateral", "separacion", "marcha")); ap.add_argument("--ojos", default="1.62"); ap.add_argument("--ojos-mm", nargs=3, type=float); ap.add_argument("--persona", default="Miguel"); ap.add_argument("--orden"); ap.add_argument("--intro", action="store_true")
     g = Guia(ap.parse_args())
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # si se cancela, la placa también se detiene
     try: globals()[g.a.prueba](g)

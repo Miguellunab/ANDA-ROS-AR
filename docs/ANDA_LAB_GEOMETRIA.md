@@ -144,3 +144,28 @@ Coste en la placa en esa sesión (2,7 min): latencia 17 ms, cálculo p95 27 ms, 
 `mirada` pasa de 75° a 50°: la espera larga ya solo se aplica a vistazos cortos de ángulo. Error andando >30° el 14-dic: 26,4 → 25,1 %
 (`d2ee535`: 24,4). Con vistazos simulados de 45° la pista se desvía el 9,2 % del tiempo (antes 9,8; `d2ee535`: 12,8). Con los de 60° y 3 s
 sigue peor que `d2ee535` (19,4 frente a 16,6).
+
+## Segunda ronda física (Miguel, 15-dic, 11:10) y movimiento lateral
+
+Sesión `completa`, 36 cm, `--ojos 1.57`, en un pasillo: **no hay sitio para dar pasos a los lados**, así que se descartan los tramos
+«giro» con pasos y `guia.py` ahora los pide sin avanzar. Opinión: el anclaje vertical está logrado, prefiere la primera opción de
+separación (33 cm) y queda un movimiento de las líneas a izquierda y derecha.
+
+- Patinaje visto: `d2ee535` 12,6 cm/m (una ronda, 8 medidas); candidata 0,0–3,3 cm/m en las tres caminatas finales (44 medidas) y +5,5
+  en la primera (4 medidas, solo 0,45 m andados). Altura efectiva 1,54 m (dispersión 4 cm) frente a 1,57 puesta.
+- Placa: latencia 17 ms, cálculo p95 25 ms, 66 °C de mediana y 70 °C como máximo en 6 min.
+
+Qué se ha medido sobre el movimiento lateral:
+
+| Causa posible | Medida | Conclusión |
+|---|---|---|
+| La pose del motor se mueve de lado respecto al piso (`e24`) | resto de 0,2 cm en 0,5 s y 0,5 cm en 1 s; sin relación con guiñada ni ladeo | no es |
+| Filas vecinas descentradas entre sí (`e23`) | menos de 2 cm en rectas | no es |
+| Predicción distinta del retraso real (`e27`) | 10 ms de desfase: p90 0,8 cm de lado y 1,0 de frente | no basta sola |
+| La pista no apunta exactamente por donde se camina (`e25`) | 0,6–7,4°; hasta 15–19 cm de corrimiento respecto a la persona en 2–2,7 m | posible: la línea sigue fija en el piso |
+| Giro o guiñada de la pantalla respecto al motor, y posición del ojo | nunca medidos (puestos a 0) | pendiente: `guia.py lateral` |
+
+Se probó centrar en la trayectoria las filas que aún no se han visto y **se descartó**: con extrapolación empeora (P02 4,9 → 8,2 cm de
+mediana) y sin ella apenas gana (9,8 → 8,5 cm en todas las sesiones), con escalones de 8 cm entre filas vecinas en el p95.
+
+`guia.py lateral` (unos 2 min, pasillo, una sola versión) separa balanceo del cuerpo, giro de cabeza, ladeo y marcha recta.
