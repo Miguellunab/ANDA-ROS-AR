@@ -169,3 +169,7 @@ Se probó centrar en la trayectoria las filas que aún no se han visto y **se de
 mediana) y sin ella apenas gana (9,8 → 8,5 cm en todas las sesiones), con escalones de 8 cm entre filas vecinas en el p95.
 
 `guia.py lateral` (unos 2 min, pasillo, una sola versión) separa balanceo del cuerpo, giro de cabeza, ladeo y marcha recta.
+
+## Pruebas de pasillo con P02 (15-dic, 11:44 y 14:26)
+
+Causa del movimiento al girar, mejoras `quieto` y `firme` (apagadas por defecto) y límites: [ANDA_LAB_INFORME_PASILLO.md](ANDA_LAB_INFORME_PASILLO.md).

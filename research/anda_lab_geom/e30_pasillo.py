@@ -5,7 +5,7 @@ from banco import OUT, Session, sessions
 from e8_rumbo import run, wrap, err
 from e11_candidata import cfg
 B = ("postura", "rejilla", "rumbo", "mirada"); F = OUT / "fisicas/sesiones"
-N = ("2026-12-15_09-08-58_P02_anclaje", "2026-12-15_11-10-09_Miguel_completa", "2026-12-15_11-44-56_P02_pasillo")
+N = ("2026-12-15_09-08-58_P02_anclaje", "2026-12-15_11-10-09_Miguel_completa", "2026-12-15_11-44-56_P02_pasillo", "2026-12-15_14-26-31_P02_quieto")
 def one(x):
     s, o, phys = x; a, ev = run(s, o); t = a[:, 0]; e = err(a[np.isfinite(a[:, 1])], s)
     if not phys: return e, None, None, None

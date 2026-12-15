@@ -29,7 +29,7 @@ def one(x):
         if r0 is not None and r1 is not None and abs(wrap(r1 - r0)) < 15: E.append(abs(wrap(a[i, 3] - r1)))
     return out, np.array(E)
 if __name__ == "__main__":
-    S = [s for s in sessions() if not s.stairs] + [Session(NEW / n) for n in ("2026-12-15_09-08-58_P02_anclaje", "2026-12-15_11-10-09_Miguel_completa", "2026-12-15_11-44-56_P02_pasillo")]
+    S = [s for s in sessions() if not s.stairs] + [Session(NEW / n) for n in ("2026-12-15_09-08-58_P02_anclaje", "2026-12-15_11-10-09_Miguel_completa", "2026-12-15_11-44-56_P02_pasillo", "2026-12-15_14-26-31_P02_quieto")]
     V = {"d2ee535": {}, "candidata": cfg(B, .33), "+quieto": cfg((*B, "quieto"), .33), "+firme": cfg((*B, "firme"), .33), "+quieto+firme": cfg((*B, "quieto", "firme"), .33)}
     for a in sys.argv[1:]: V[a] = dict(V["+quieto+firme"], **{k: float(v) for k, v in (z.split("=") for z in a.split(","))})
     with X(6) as ex:
