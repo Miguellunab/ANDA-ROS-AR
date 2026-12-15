@@ -24,7 +24,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 from anda_ar_v03.direct_runtime import DirectSpatialRuntime
 from anda_ar_v03.lab_record import free_bytes
@@ -52,6 +52,28 @@ SMOOTH_ROT_MS = 50.0
 # de barrido, más el retardo propio de las gafas (sin medir). Antes la pose llegaba al render con 0-17 ms de edad
 # (hilo de 60,7 Hz frente a pantalla de 59,7 Hz) y solo se predecían ~16 ms. Se ajusta en las gafas (anda-lab prediccion).
 RENDER_PREDICT_MS = 30.0
+
+# Separación entre líneas (m). Con 0,42 m y el suelo dibujado demasiado hondo, el 14-dic se veían a 35-39 cm; con el suelo
+# corregido, 0,42 se vería a 39-42 cm. 0,33 se ve a 31-33 cm: un paso corto, algo más juntas que ese día.
+LINE_SPACING_M = 0.33
+ORIGINAL_SPACING_M = 0.42
+# Mejoras de geometría del 15-dic, cada una con su interruptor. Sin ninguna y a 0,42 m las líneas son las de d2ee535.
+MEJORAS: Dict[str, Dict[str, Tuple[Any, Any]]] = {  # campo de spatial_dev: (apagada, encendida)
+    "postura": {"posture_comp_enabled": (False, True)},
+    "rejilla": {"gaze_rephase_enabled": (False, True), "display_height_px": (1200, 1080)},
+    "rumbo": {"heading_head_support": (False, True)},
+    "mirada": {"gaze_small_turn_deg": (0.0, 75.0)},
+    "escala": {"floor_vio_scale": (1.0, 0.967)},
+}
+MEJORAS_POR_DEFECTO = ("postura", "rejilla", "rumbo", "mirada")
+
+
+def parse_mejoras(text: str) -> List[str]:
+    names = [] if text.strip() in ("", "ninguna") else [n.strip() for n in text.split(",") if n.strip()]
+    bad = [n for n in names if n not in MEJORAS]
+    if bad:
+        raise argparse.ArgumentTypeError(f"mejora desconocida: {', '.join(bad)} (hay: {', '.join(MEJORAS)}, ninguna)")
+    return names
 
 
 def _quat(ypr_deg: Tuple[float, float, float]) -> Tuple[float, float, float, float]:
@@ -181,10 +203,14 @@ class _AsyncFile:
 
 
 class LabRuntime(DirectSpatialRuntime):
-    def __init__(self, run_dir: Path, arm_delay_s: float = ARM_DELAY_S, **kwargs: Any) -> None:
+    def __init__(self, run_dir: Path, arm_delay_s: float = ARM_DELAY_S, mejoras: Sequence[str] = (),
+                 **kwargs: Any) -> None:
         kwargs.setdefault("performance", "optimized")  # sin vídeo del visor ni proyección con líneas ocultas
         kwargs.setdefault("web_port", 0)
         super().__init__(**kwargs)
+        self.mejoras = {name: False for name in MEJORAS}
+        for name in mejoras:
+            self.set_mejora(name, True)
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.tap_path = str(self.run_dir / "tap.fifo")
@@ -336,7 +362,31 @@ class LabRuntime(DirectSpatialRuntime):
             self._record_event("LAB_PREDICT_MS", {"ms": ms})
             print(f"ANDA LAB: predicción del render {ms:.0f} ms", flush=True)
             return
+        if cmd == "lab_mejora":
+            name, on = str(data.get("name", "")), bool(data.get("on"))
+            if name in MEJORAS:
+                self.set_mejora(name, on)
+                self._record_params_snapshot("lab_mejora")
+                self._record_event("LAB_MEJORA", {"name": name, "on": on})
+                print(f"ANDA LAB: {name} {'activada' if on else 'desactivada'}", flush=True)
+            return
+        if cmd == "lab_spacing":
+            with self._lock:
+                m = self.spatial_core.set_line_spacing(float(data.get("m", LINE_SPACING_M)), time.monotonic())
+            self._record_params_snapshot("lab_spacing")
+            self._record_event("LAB_SPACING", {"m": m})
+            print(f"ANDA LAB: separación {100 * m:.0f} cm", flush=True)
+            return
         super().handle_control_dict(data)
+
+    def set_mejora(self, name: str, on: bool) -> None:
+        with self._lock:
+            core = self.spatial_core
+            before = core.upright_offset_m()
+            for field, values in MEJORAS[name].items():
+                setattr(core.cfg, field, values[int(on)])
+            core.rebase_floor(before)
+            self.mejoras[name] = on
 
     def close(self) -> None:
         self.set_recording(False)
@@ -415,7 +465,9 @@ class Metrics(threading.Thread):
                 fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
                 fp.flush()
                 st = self.rt._last_status
-                status = {"ts": time.time(), "armed": self.rt.armed, "recording": self.rt.recording,
+                status = {"ts": time.time(), "armed": self.rt.armed,
+                          "mejoras": [n for n, on in self.rt.mejoras.items() if on],
+                          "separacion_m": self.rt.spatial_core.cfg.step_spacing_m, "recording": self.rt.recording,
                           "state": st.state_code if st else None, "why": st.visibility_reason if st else None,
                           "lines": self.rt.lines_reason, "pitch_down_deg": self.rt.pitch_down_deg,
                           "losses": self.rt.losses, "temp_c": rec["temp_c"], "free_mb": rec["free_mb"], "cpu": rec["cpu"]}
@@ -436,6 +488,8 @@ def native_command(args: argparse.Namespace, run_dir: Path) -> List[str]:
     cmd += ["--pose-source", "lite", "--lite-engine", args.tap, "--lite-config", args.config,
             "--lite-tuned", "--lite-batch5", "--lite-log", str(run_dir / "motor.jsonl"),
             "--render-predict-ms", f"{args.render_predict_ms:g}"]
+    if getattr(args, "eye_mm", None):
+        cmd += ["--lite-eye-mm", *(f"{v:g}" for v in args.eye_mm)]
     if args.smooth_rot_ms > 0:
         cmd += ["--lite-arg", f"smooth_rot_ms={args.smooth_rot_ms:g}"]
     return cmd
@@ -453,6 +507,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--always-lines", action="store_true", help="Líneas sin necesidad de mirar abajo")
     ap.add_argument("--no-record", action="store_true")
     ap.add_argument("--arm-delay", type=float, default=ARM_DELAY_S, help="Espera mínima desde la primera pose válida (s)")
+    ap.add_argument("--mejoras", type=parse_mejoras, default=list(MEJORAS_POR_DEFECTO),
+                    help=f"Lista separada por comas ({', '.join(MEJORAS)}) o 'ninguna'")
+    ap.add_argument("--spacing", type=float, default=LINE_SPACING_M, help="Separación entre líneas (m)")
+    ap.add_argument("--eye-mm", type=float, nargs=3, default=None, metavar=("DER", "ARRIBA", "ATRAS"),
+                    help="Posición de los ojos respecto al punto que sigue el motor (mm, ejes de la cabeza)")
     ap.add_argument("--mock", action="store_true", help="Sin gafas ni motor")
     ap.add_argument("--smooth-rot-ms", type=float, default=SMOOTH_ROT_MS,
                     help="Reparto de la corrección visual de giro del motor (ms); 0 = como antes del 14-dic")
@@ -461,9 +520,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
     if not 0.8 <= args.eye_height <= 2.2:
         ap.error("--eye-height debe estar entre 0.8 y 2.2 m")
+    if not 0.2 <= args.spacing <= 0.8:
+        ap.error("--spacing debe estar entre 0.2 y 0.8 m")
+    if args.eye_mm and max(abs(v) for v in args.eye_mm) > 100:
+        ap.error("--eye-mm: cada valor debe estar entre -100 y 100 mm")
 
     run_dir = Path(args.run_dir).resolve()
     rt = LabRuntime(run_dir, arm_delay_s=args.arm_delay, eye_height_m=args.eye_height,
+                    mejoras=args.mejoras, step_spacing_m=args.spacing,
                     down_gaze_enabled=False if args.always_lines else None,
                     core_metrics_path=str(run_dir / "core_metrics.json"))
     env = dict(os.environ, ANDA_LAB_ENGINE=args.engine, ANDA_LAB_TAP=rt.tap_path)

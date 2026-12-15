@@ -215,6 +215,8 @@ class SpatialHeadingTracker:
         self._turn_accum_disp_m: float = 0.0
         self._prev_pos_xy: Optional[np.ndarray] = None
         self._turn_sign: int = 0
+        self._head_hist: Deque[Tuple[float, float, float]] = deque()
+        self._head_avg_xy: np.ndarray = self.head_fwd_xy
         self._dev: Dict[str, list] = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
         self.last_realign_info: str = ""
         self._anticipate_anchor_xy: Optional[np.ndarray] = None
@@ -239,6 +241,8 @@ class SpatialHeadingTracker:
         self._prev_pos_xy = None
         self._turn_sign = 0
         self._reset_cycle_dev()
+        self._head_hist.clear()
+        self._head_avg_xy = self.head_fwd_xy
         self._anticipate_anchor_xy = None
         self._anticipate_last_t_s = None
         self._anticipate_hold_s = 0.0
@@ -247,6 +251,11 @@ class SpatialHeadingTracker:
         self._short_yaw_hist.clear()
         self._short_last_raw_yaw = None
         self._short_unwrapped_yaw = 0.0
+
+    def _gaze_hold_s(self) -> float:
+        hold = max(0.15, float(self.cfg.gaze_anticipate_hold_s))
+        small = abs(self.head_vs_track_deg) < float(self.cfg.gaze_small_turn_deg)
+        return max(hold, float(self.cfg.gaze_small_hold_s)) if small else hold
 
     def _reset_anticipation(self) -> None:
         self._anticipate_anchor_xy = None
@@ -290,6 +299,15 @@ class SpatialHeadingTracker:
     def _reset_cycle_dev(self) -> None:
         self._dev = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
 
+    def _head_mean(self, now_s: float) -> np.ndarray:
+        """Dirección media de la cabeza en la ventana: un vistazo corto pesa poco."""
+        h = self._head_hist
+        h.append((now_s, float(self.head_fwd_xy[0]), float(self.head_fwd_xy[1])))
+        while h[0][0] < now_s - float(self.cfg.heading_head_window_s) or h[0][0] > now_s:
+            h.popleft()
+        x, y = sum(v[1] for v in h), sum(v[2] for v in h)
+        return _normalize_2d(np.array([x, y])) if math.hypot(x, y) > 0.2 * len(h) else self.head_fwd_xy
+
     def _scale_check(
         self,
         key: str,
@@ -318,6 +336,12 @@ class SpatialHeadingTracker:
         if head_agrees and 0.0 < assist < base:
             base = assist  # la cabeza respalda el nuevo rumbo: umbral base menor (nunca obligatoria)
         thr = max(base, k_sig * float(sigma))
+        support = bool(self.cfg.heading_head_support)
+        head_dev = _signed_angle_deg(track_heading_xy, self._head_avg_xy) if support else 0.0
+        head_vs_new = abs(_signed_angle_deg(self._head_avg_xy, move_dir)) if support else 0.0
+        joint = float(self.cfg.heading_head_joint_dev_deg)
+        if support and joint > 0.0 and head_dev * diff > 0.0 and abs(head_dev) >= joint:
+            thr = max(joint, 0.5 * thr)  # marcha y cabeza se desvían hacia el mismo lado
         if abs(diff) >= thr:
             sgn = 1 if diff >= 0.0 else -1
             if sgn != st[1]:
@@ -329,9 +353,21 @@ class SpatialHeadingTracker:
                 req *= 0.5
             if head_agrees:
                 req *= 0.7
+            if support and head_vs_new > abs(head_dev):
+                req = max(req, float(self.cfg.heading_head_doubt_s))  # el rumbo nuevo se aleja de la cabeza
             if st[0] >= req:
                 info = f"e={diff:+.0f}deg sig={sigma:.1f}deg thr={thr:.0f}deg win={window_s:.2f}s sc={key}"
-                return move_dir.copy(), info
+                new_dir = move_dir.copy()
+                if support and head_vs_new <= float(self.cfg.heading_head_blend_max_deg):
+                    lim = float(self.cfg.heading_head_max_pull_deg)
+                    pull = float(self.cfg.heading_head_blend) * _signed_angle_deg(move_dir, self._head_avg_xy)
+                    a = math.radians(max(-lim, min(lim, pull)))
+                    c, s = math.cos(a), math.sin(a)
+                    new_dir = np.array([c * new_dir[0] - s * new_dir[1], s * new_dir[0] + c * new_dir[1]])
+                    if abs(_signed_angle_deg(track_heading_xy, new_dir)) < 0.5 * thr:
+                        st[0] = 0.0  # con la cabeza, la pista actual ya es buena
+                        return None
+                return new_dir, info
         else:
             st[0] = max(0.0, st[0] - 2.0 * dt)
             if st[0] <= 1e-6:
@@ -393,6 +429,8 @@ class SpatialHeadingTracker:
         """Actualiza cabeza y movimiento; devuelve nuevo rumbo de pista si hay giro sostenido o anticipación."""
         self.head_fwd_xy = head_forward_xy_from_quat(quat_ros_xyzw)
         self.head_vs_track_deg = _signed_angle_deg(track_heading_xy, self.head_fwd_xy)
+        if self.cfg.heading_head_support:
+            self._head_avg_xy = self._head_mean(float(now_s))
         raw_yaw_rad = math.atan2(float(self.head_fwd_xy[1]), float(self.head_fwd_xy[0]))
 
         xy = np.asarray(pos_xy, dtype=np.float64).reshape(2).copy()
@@ -510,7 +548,7 @@ class SpatialHeadingTracker:
                         self._anticipate_hold_s = 0.0
                     self._anticipate_last_t_s = t_now
 
-                req_hold = max(0.15, float(self.cfg.gaze_anticipate_hold_s))
+                req_hold = self._gaze_hold_s()
                 self.anticipate_progress = min(1.0, self._anticipate_hold_s / req_hold)
                 if self._anticipate_hold_s >= req_hold:
                     new_dir = self.head_fwd_xy.copy()
@@ -531,7 +569,7 @@ class SpatialHeadingTracker:
                         dt_decay = max(0.0, min(0.25, t_now - self._anticipate_last_t_s))
                         self._anticipate_hold_s = max(0.0, self._anticipate_hold_s - decay_rate * dt_decay)
                         self._anticipate_last_t_s = t_now
-                        req_hold = max(0.15, float(self.cfg.gaze_anticipate_hold_s))
+                        req_hold = self._gaze_hold_s()
                         self.anticipate_progress = min(1.0, self._anticipate_hold_s / req_hold)
                         if self._anticipate_hold_s <= 1e-4:
                             self._reset_anticipation()
@@ -714,6 +752,8 @@ class SpatialFloorCore:
         self._last_motion: Optional[MotionEstimate] = None
 
         self._last_shown: Tuple[int, float] = (-1, -1e9)  # (pista, último instante) con las líneas encendidas
+        self._rephase_since: Optional[float] = None  # refase pendiente de que la cabeza termine de bajar
+        self._last_pitch: Tuple[float, float] = (-1e9, 0.0)
         self._gaze_down_active: bool = not bool(self.cfg.down_gaze_enabled)
         self._gaze_opacity: float = 0.0 if self.cfg.down_gaze_enabled else 1.0
 
@@ -762,6 +802,23 @@ class SpatialFloorCore:
         p = max(-0.5, math.asin(max(-1.0, min(1.0, 2.0 * (w * y - zq * x)))))
         return z + float(self.cfg.posture_f_m) * math.sin(p) + float(self.cfg.posture_u_m) * (1.0 - math.cos(p))
 
+    def upright_offset_m(self) -> Tuple[float, float]:
+        """(corrección de postura actual, altura de ojos del suelo); para ``rebase_floor``."""
+        s = self.pose_buffer.latest
+        return (0.0 if s is None else self._z_upright(s.pos_ros, s.quat_ros_xyzw) - float(s.pos_ros[2])), self._floor_height()
+
+    def rebase_floor(self, before: Tuple[float, float]) -> None:
+        """Tras cambiar en marcha postura o escala: mueve la referencia lenta al nuevo criterio sin esperar su filtro."""
+        dz, h = (b - a for a, b in zip(before, self.upright_offset_m()))
+        if self.z_floor_m is None or (dz == 0.0 and h == 0.0):
+            return
+        if self._h_target_m is not None:
+            self._h_target_m += h
+        z_ref = self.health.z_ref
+        if z_ref is not None:
+            self.health.set_z_ref(float(z_ref) + dz)
+        self.z_floor_m += dz - h
+
     def _floor_height(self) -> float:
         """Altura de ojos erguido en metros del motor."""
         return float(self.eye_height_m) * float(self.cfg.floor_vio_scale)
@@ -783,7 +840,7 @@ class SpatialFloorCore:
         head_xy = head_forward_xy_from_quat(tail[-1].quat_ros_xyzw)
         return pos_mean, head_xy
 
-    def _compute_track_phase(self, heading_xy: np.ndarray) -> float:
+    def _compute_track_phase(self, heading_xy: np.ndarray, margin_frac: Optional[float] = None) -> float:
         spacing = max(0.20, float(self.cfg.step_spacing_m))
         if not bool(self.cfg.near_proximity_enabled):
             return 0.5 * spacing
@@ -798,7 +855,7 @@ class SpatialFloorCore:
                 heading_xy,
                 self.calib.display_optics,
                 height=int(self.cfg.display_height_px),
-                bottom_margin_frac=float(self.cfg.near_display_margin_frac),
+                bottom_margin_frac=float(self.cfg.near_display_margin_frac if margin_frac is None else margin_frac),
             )
             if d_lo is not None and d_lo <= (float(self.cfg.max_range_m) - spacing):
                 d_target = max(d_min, float(d_lo))
@@ -813,12 +870,20 @@ class SpatialFloorCore:
         return (self.track is None or seen_track != self.track.track_id
                 or (now_s - seen_s) >= float(self.cfg.gaze_rephase_min_hidden_s))
 
+    def _gaze_still_lowering(self, pitch_deg: float, now_s: float, motion: MotionEstimate) -> bool:
+        """Parado y con la cabeza todavía bajando: el borde visible aún no es el definitivo. Andando no se espera."""
+        t0, p0 = self._last_pitch
+        if motion.v_comp_mps >= 0.35 or not (1e-3 < now_s - t0 < 0.2):
+            return False
+        return (pitch_deg - p0) / (now_s - t0) > float(self.cfg.gaze_settle_rate_dps)
+
     def _rephase_track(self, latest: PoseSample, now_s: float, dt_step: Optional[float]) -> List[SpatialLine]:
         """Coloca la primera fila justo sobre el borde inferior visible ahora. No cambia rumbo, origen ni separación."""
         assert self.track is not None
         spacing = max(0.20, float(self.cfg.step_spacing_m))
         s_user, _ = self.track.world_to_local(latest.pos_ros[:2])
-        new_phase = float((s_user + self._compute_track_phase(self.track.heading_xy)) % spacing)
+        new_phase = float((s_user + self._compute_track_phase(
+            self.track.heading_xy, float(self.cfg.gaze_rephase_margin_frac))) % spacing)
         shift = (new_phase - self.track.phase_offset_m + 0.5 * spacing) % spacing - 0.5 * spacing
         self.track.phase_offset_m = new_phase
         self.track.lines_by_row.clear()
@@ -1774,13 +1839,20 @@ class SpatialFloorCore:
             if not self._gaze_down_active and pitch_deg >= float(self.cfg.down_gaze_enter_deg):
                 self._gaze_down_active = True
                 self._log_event(t_now, "GAZE_DOWN_ENTER", f"pitch={pitch_deg:+.1f}deg")
-                if self._should_rephase(t_now):
-                    lines = self._rephase_track(latest, t_now, dt_step)
+                self._rephase_since = t_now if self._should_rephase(t_now) else None
             elif self._gaze_down_active and pitch_deg <= float(self.cfg.down_gaze_exit_deg):
                 self._gaze_down_active = False
+                self._rephase_since = None
                 self._log_event(t_now, "GAZE_DOWN_EXIT", f"pitch={pitch_deg:+.1f}deg")
+            if self._rephase_since is not None and (
+                not self._gaze_still_lowering(pitch_deg, t_now, motion)
+                or t_now - self._rephase_since >= float(self.cfg.gaze_settle_max_s)
+            ):
+                self._rephase_since = None
+                lines = self._rephase_track(latest, t_now, dt_step)
 
-            target_op = 1.0 if self._gaze_down_active else 0.0
+            target_op = 1.0 if (self._gaze_down_active and self._rephase_since is None) else 0.0
+            self._last_pitch = (t_now, pitch_deg)
             fade_s = float(self.cfg.down_gaze_fade_s)
             if fade_s <= 0.0 or dt_step is None or dt_step > 0.5:
                 self._gaze_opacity = target_op

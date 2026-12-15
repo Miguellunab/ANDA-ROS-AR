@@ -220,7 +220,24 @@ class SpatialDevConfig:
     floor_vio_scale: float = 1.0
     # Fase de la rejilla: se recalcula al encenderse las líneas (nunca con líneas a la vista), no solo al anclar.
     gaze_rephase_enabled: bool = False
+    # Parado: por debajo de gaze_small_turn_deg puede ser solo el cuello; se pide mirar gaze_small_hold_s (0 = como antes).
+    gaze_small_turn_deg: float = 0.0
+    gaze_small_hold_s: float = 1.2
+    # Andando, la cabeza (media de heading_head_window_s) avala las realineaciones por marcha: si el rumbo nuevo se
+    # aleja de ella se exige heading_head_doubt_s de evidencia; nunca se realinea solo por girar la cabeza.
+    heading_head_support: bool = False
+    heading_head_window_s: float = 1.0
+    heading_head_doubt_s: float = 0.8
+    heading_head_blend: float = 0.6
+    heading_head_blend_max_deg: float = 60.0
+    heading_head_max_pull_deg: float = 15.0
+    heading_head_joint_dev_deg: float = 18.0
     gaze_rephase_min_hidden_s: float = 1.5
+    # Parado, espera como mucho esto a que la cabeza deje de bajar para colocar la primera fila donde de verdad se mira.
+    gaze_settle_max_s: float = 0.5
+    # Fracción de imagen por encima del borde donde cae la primera fila: la cabeza rebota unos grados al asentarse.
+    gaze_rephase_margin_frac: float = 0.05
+    gaze_settle_rate_dps: float = 12.0
     # Alto real del lienzo de las gafas para el borde inferior visible (la app dibuja en 1920x1080, no x1200).
     display_height_px: int = 1200
 
@@ -386,8 +403,20 @@ class AndaCalibrationConfig:
                 "posture_f_m": self.spatial_dev.posture_f_m,
                 "posture_u_m": self.spatial_dev.posture_u_m,
                 "floor_vio_scale": self.spatial_dev.floor_vio_scale,
+                "gaze_small_turn_deg": self.spatial_dev.gaze_small_turn_deg,
+                "gaze_small_hold_s": self.spatial_dev.gaze_small_hold_s,
+                "heading_head_support": self.spatial_dev.heading_head_support,
+                "heading_head_window_s": self.spatial_dev.heading_head_window_s,
+                "heading_head_doubt_s": self.spatial_dev.heading_head_doubt_s,
+                "heading_head_blend": self.spatial_dev.heading_head_blend,
+                "heading_head_blend_max_deg": self.spatial_dev.heading_head_blend_max_deg,
+                "heading_head_max_pull_deg": self.spatial_dev.heading_head_max_pull_deg,
+                "heading_head_joint_dev_deg": self.spatial_dev.heading_head_joint_dev_deg,
                 "gaze_rephase_enabled": self.spatial_dev.gaze_rephase_enabled,
                 "gaze_rephase_min_hidden_s": self.spatial_dev.gaze_rephase_min_hidden_s,
+                "gaze_rephase_margin_frac": self.spatial_dev.gaze_rephase_margin_frac,
+                "gaze_settle_max_s": self.spatial_dev.gaze_settle_max_s,
+                "gaze_settle_rate_dps": self.spatial_dev.gaze_settle_rate_dps,
                 "display_height_px": self.spatial_dev.display_height_px,
             },
             "audio_cueing": {
@@ -560,8 +589,20 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         posture_f_m=float(sdev_raw.get("posture_f_m", 0.08)),
         posture_u_m=float(sdev_raw.get("posture_u_m", 0.19)),
         floor_vio_scale=float(sdev_raw.get("floor_vio_scale", 1.0)),
+        gaze_small_turn_deg=float(sdev_raw.get("gaze_small_turn_deg", 0.0)),
+        gaze_small_hold_s=float(sdev_raw.get("gaze_small_hold_s", 1.2)),
+        heading_head_support=bool(sdev_raw.get("heading_head_support", False)),
+        heading_head_window_s=float(sdev_raw.get("heading_head_window_s", 1.0)),
+        heading_head_doubt_s=float(sdev_raw.get("heading_head_doubt_s", 0.8)),
+        heading_head_blend=float(sdev_raw.get("heading_head_blend", 0.6)),
+        heading_head_blend_max_deg=float(sdev_raw.get("heading_head_blend_max_deg", 60.0)),
+        heading_head_max_pull_deg=float(sdev_raw.get("heading_head_max_pull_deg", 15.0)),
+        heading_head_joint_dev_deg=float(sdev_raw.get("heading_head_joint_dev_deg", 18.0)),
         gaze_rephase_enabled=bool(sdev_raw.get("gaze_rephase_enabled", False)),
         gaze_rephase_min_hidden_s=float(sdev_raw.get("gaze_rephase_min_hidden_s", 1.5)),
+        gaze_rephase_margin_frac=float(sdev_raw.get("gaze_rephase_margin_frac", 0.05)),
+        gaze_settle_max_s=float(sdev_raw.get("gaze_settle_max_s", 0.5)),
+        gaze_settle_rate_dps=float(sdev_raw.get("gaze_settle_rate_dps", 12.0)),
         display_height_px=int(sdev_raw.get("display_height_px", 1200)),
     )
 

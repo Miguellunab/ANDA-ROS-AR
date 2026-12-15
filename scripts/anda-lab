@@ -4,6 +4,7 @@
 #   anda-lab stop                  detiene, muestra el informe y sube a Drive (borra de la placa solo si verifica)
 #   anda-lab subir | subidas       reintenta lo pendiente | lista lo subido y lo pendiente
 #   anda-lab estado | marca | recentrar | grabar | pausar | sesiones | informe
+#   anda-lab separacion 33 | mejora postura off     cambia en marcha; start --original = líneas como en d2ee535
 #   anda-lab bajar [sesión]        copia al Mac una sesión aún en la placa; 'bajar --borrar' además la quita
 #   anda-lab instalar              copia este código a ~/ANDA-LAB de la placa y lo compila (no toca otras carpetas)
 set -euo pipefail
@@ -54,6 +55,6 @@ BOARD
     (cd "$DEST/$s" && shasum -a 256 -c SHA256SUMS --quiet)
     echo "Copiada y verificada: $DEST/$s"
     if [ "$borrar" = 1 ]; then remote "rm -rf ~/ANDA-LAB/sesiones/$s"; echo "Borrada de la placa"; fi ;;
-  ayuda|-h|--help) sed -n '2,6p' "$0" ;;
+  ayuda|-h|--help) sed -n '2,9p' "$0" ;;
   *) remote "~/ANDA-LAB/anda-lab $(printf '%q ' "$@")" ;;
 esac
