@@ -108,8 +108,8 @@ unos 23 mm, y la altura se equivoca unos 4 cm al mirar a 70° (3 cm por metro). 
 ## Prueba física (unos 12 minutos, gafas puestas)
 
 1. Mide los ojos de pie, mirando al frente. Con regla: de la cámara frontal al ojo, hacia atrás y hacia abajo, en mm.
-2. `anda-lab instalar` desde este worktree. Guarda la versión actual.
-3. `anda-lab start --participante P01 --prueba geometria --ojos 1.62`. Quieto hasta oír «anclado».
+2. `worktrees/agent-claude-anda-lab-geometria/scripts/anda-lab instalar`. Guarda la versión que haya en la placa.
+3. `anda-lab start --participante P01 --prueba geometria --ojos 1.62`. Quieto hasta que la terminal diga ANCLADO.
 4. **Suelo:** mira una junta del piso junto a una línea y camina 3 m. ¿La línea se queda en la junta? Repite con
    `mejora postura off` y luego vuelve a `on`.
 5. **Primera fila:** mira al frente 3 s y baja la vista. ¿Sale cerca? Repítelo 4 veces.
@@ -120,5 +120,5 @@ unos 23 mm, y la altura se equivoca unos 4 cm al mirar a 70° (3 cm por metro). 
 ## Reproducir
 
 `research/anda_lab_geom/py.sh SCRIPT`: `banco.py` (fidelidad), `e3`–`e5` (suelo), `e6`–`e7` (rejilla), `e8`–`e10`, `e13` y `e14` (rumbo),
-`e11_candidata.py --ablacion` (tabla final), `e15` (coste), `e16` (identidad). Datos y registros en
+`e11_candidata.py --ablacion` (tabla final), `e15` (coste), `e16` (identidad) y `e17` (marcas sobre la imagen real). Datos y registros en
 `Results/anda-lab-geometria-20261215/`.
