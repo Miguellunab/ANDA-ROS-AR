@@ -122,3 +122,25 @@ unos 23 mm, y la altura se equivoca unos 4 cm al mirar a 70° (3 cm por metro). 
 `research/anda_lab_geom/py.sh SCRIPT`: `banco.py` (fidelidad), `e3`–`e5` (suelo), `e6`–`e7` (rejilla), `e8`–`e10`, `e13` y `e14` (rumbo),
 `e11_candidata.py --ablacion` (tabla final), `e15` (coste), `e16` (identidad) y `e17` (marcas sobre la imagen real). Datos y registros en
 `Results/anda-lab-geometria-20261215/`.
+
+## Primera ronda física (P02, 15-dic, 09:09)
+
+Anclaje a ciegas, cuatro idas y vueltas alternando versiones, líneas a 36 cm. Se descarta todo desde el aviso final, cuando P02 se
+quita las gafas, y la grabación de «cabeza» entera (cancelada, gafas en la mesa). Contra la textura real del piso:
+
+| Tramos | Patinaje visto | p90 |
+|---|---|---|
+| `d2ee535` (2 rondas) | 22,6 cm/m | 25,9 |
+| candidata (2 rondas) | 8,6 cm/m | 11,5 |
+
+Al reproducir la sesión entera con cada versión sale lo mismo (22,0 y 7,9). Los 8 cm que quedan son de la altura: las cinco sesiones de
+P02 piden 1,56–1,60 m y estaba puesta 1,68. Con 1,58, sacada de la primera sesión del 14-dic, queda en 0,5 cm/m al reproducir la del
+15-dic, y baja de 6,5–8,1 a menos de 1 en las otras tres. **Altura efectiva** por persona: Miguel 1,57; P02 1,58; P03 1,57; P04 1,75.
+Se saca de una sesión caminada con `research/anda_lab_geom/altura.py SESION` y se pasa con `--ojos`. No es la altura medida con cinta:
+incluye la escala del motor y la postura al caminar.
+
+Coste en la placa en esa sesión (2,7 min): latencia 17 ms, cálculo p95 27 ms, núcleo 73 % de un hilo, 66 °C como máximo. Igual que el 14-dic.
+
+`mirada` pasa de 75° a 50°: la espera larga ya solo se aplica a vistazos cortos de ángulo. Error andando >30° el 14-dic: 26,4 → 25,1 %
+(`d2ee535`: 24,4). Con vistazos simulados de 45° la pista se desvía el 9,2 % del tiempo (antes 9,8; `d2ee535`: 12,8). Con los de 60° y 3 s
+sigue peor que `d2ee535` (19,4 frente a 16,6).
