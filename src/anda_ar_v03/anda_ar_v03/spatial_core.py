@@ -713,6 +713,7 @@ class SpatialFloorCore:
         self._last_step_s: Optional[float] = None
         self._last_motion: Optional[MotionEstimate] = None
 
+        self._last_shown: Tuple[int, float] = (-1, -1e9)  # (pista, último instante) con las líneas encendidas
         self._gaze_down_active: bool = not bool(self.cfg.down_gaze_enabled)
         self._gaze_opacity: float = 0.0 if self.cfg.down_gaze_enabled else 1.0
 
@@ -752,6 +753,19 @@ class SpatialFloorCore:
         self._pending_log_events.clear()
         return items
 
+    def _z_upright(self, pos_ros: np.ndarray, quat_ros_xyzw: np.ndarray) -> float:
+        """Altura que tendrían los ojos con la persona erguida mirando al frente (sin compensación: la actual)."""
+        z = float(pos_ros[2])
+        if not self.cfg.posture_comp_enabled:
+            return z
+        x, y, zq, w = (float(v) for v in quat_ros_xyzw)
+        p = max(-0.5, math.asin(max(-1.0, min(1.0, 2.0 * (w * y - zq * x)))))
+        return z + float(self.cfg.posture_f_m) * math.sin(p) + float(self.cfg.posture_u_m) * (1.0 - math.cos(p))
+
+    def _floor_height(self) -> float:
+        """Altura de ojos erguido en metros del motor."""
+        return float(self.eye_height_m) * float(self.cfg.floor_vio_scale)
+
     def _recent_stable_pos_and_head(self, expected_gen: int) -> Optional[Tuple[np.ndarray, np.ndarray]]:
         latest = self.pose_buffer.latest
         if latest is None:
@@ -783,11 +797,35 @@ class SpatialFloorCore:
                 float(self.z_floor_m),
                 heading_xy,
                 self.calib.display_optics,
+                height=int(self.cfg.display_height_px),
                 bottom_margin_frac=float(self.cfg.near_display_margin_frac),
             )
             if d_lo is not None and d_lo <= (float(self.cfg.max_range_m) - spacing):
                 d_target = max(d_min, float(d_lo))
         return float(d_target % spacing)
+
+    def _should_rephase(self, now_s: float) -> bool:
+        """Solo con todo oculto y si esta pista no se ha visto o lleva un rato sin verse: la persona no puede notar un
+        cambio de sitio de líneas que no estaba viendo."""
+        if not (self.cfg.gaze_rephase_enabled and self.cfg.near_proximity_enabled) or self._gaze_opacity > 0.01:
+            return False
+        seen_track, seen_s = self._last_shown
+        return (self.track is None or seen_track != self.track.track_id
+                or (now_s - seen_s) >= float(self.cfg.gaze_rephase_min_hidden_s))
+
+    def _rephase_track(self, latest: PoseSample, now_s: float, dt_step: Optional[float]) -> List[SpatialLine]:
+        """Coloca la primera fila justo sobre el borde inferior visible ahora. No cambia rumbo, origen ni separación."""
+        assert self.track is not None
+        spacing = max(0.20, float(self.cfg.step_spacing_m))
+        s_user, _ = self.track.world_to_local(latest.pos_ros[:2])
+        new_phase = float((s_user + self._compute_track_phase(self.track.heading_xy)) % spacing)
+        shift = (new_phase - self.track.phase_offset_m + 0.5 * spacing) % spacing - 0.5 * spacing
+        self.track.phase_offset_m = new_phase
+        self.track.lines_by_row.clear()
+        self._retiring_lines.clear()
+        self._track_transition_s = -10.0
+        self._log_event(now_s, "GRID_REPHASE", f"shift={shift:+.2f}m")
+        return self._update_track_rows(latest.pos_ros[:2], now_s, dt_step=dt_step)
 
     def _reset_track(self, origin_xy: np.ndarray, heading_xy: np.ndarray) -> None:
         phase = self._compute_track_phase(heading_xy)
@@ -855,9 +893,10 @@ class SpatialFloorCore:
         avg = self._recent_stable_pos_and_head(latest.recenter_gen)
         pos_ref, head_xy = avg if avg is not None else (latest.pos_ros, head_forward_xy_from_quat(latest.quat_ros_xyzw))
 
-        self.z_floor_m = float(pos_ref[2]) - self.eye_height_m
-        self._h_target_m = float(self.eye_height_m)
-        self.health.set_z_ref(float(pos_ref[2]))
+        z_up = self._z_upright(pos_ref, latest.quat_ros_xyzw)
+        self._h_target_m = self._floor_height()
+        self.z_floor_m = z_up - self._h_target_m
+        self.health.set_z_ref(z_up)
         self.floor_calib_state = "CALIBRATED_STANDING"
         self.calib_origin_xy = pos_ref[:2].copy()
         self.recenter_gen = int(latest.recenter_gen)
@@ -1134,7 +1173,8 @@ class SpatialFloorCore:
             m = self._last_motion
             quiet = bool(m is not None and m.imu_active and m.gyr_rms < 0.15 and m.az_rms < 0.08)
             was_state = self.health.state
-            rep = self.health.update(t_pose, pos_ros, int(recenter_gen), quiet)
+            z_up = self._z_upright(pos_ros, quat_ros)
+            rep = self.health.update(t_pose, pos_ros, int(recenter_gen), quiet, z_upright=z_up)
             self._health_rep = rep
             if rep.recovered:
                 self._pending_recovery = rep
@@ -1163,8 +1203,8 @@ class SpatialFloorCore:
             elif gen_changed:
                 self.recenter_gen = int(recenter_gen)
                 head_xy = head_forward_xy_from_quat(quat_ros)
-                self.z_floor_m = float(pos_ros[2]) - (self._h_target_m if self._h_target_m is not None else self.eye_height_m)
-                self.health.set_z_ref(float(pos_ros[2]))
+                self.z_floor_m = z_up - (self._h_target_m if self._h_target_m is not None else self._floor_height())
+                self.health.set_z_ref(z_up)
                 self.yaw_bridge.reset()
                 self._good_hist.clear()
                 self.calib_origin_xy = xy.copy()
@@ -1178,9 +1218,9 @@ class SpatialFloorCore:
             elif self.z_floor_m is None and self.auto_calibrate_on_lock:
                 self.recenter_gen = int(recenter_gen)
                 head_xy = head_forward_xy_from_quat(quat_ros)
-                self.z_floor_m = float(pos_ros[2]) - self.eye_height_m
-                self._h_target_m = float(self.eye_height_m)
-                self.health.set_z_ref(float(pos_ros[2]))
+                self._h_target_m = self._floor_height()
+                self.z_floor_m = z_up - self._h_target_m
+                self.health.set_z_ref(z_up)
                 self.floor_calib_state = "PROVISIONAL"
                 self.calib_origin_xy = xy.copy()
                 self._reset_track(xy, head_xy)
@@ -1304,6 +1344,7 @@ class SpatialFloorCore:
                     z_fl,
                     self.track.heading_xy,
                     self.calib.display_optics,
+                    height=int(self.cfg.display_height_px),
                     bottom_margin_frac=0.0,
                 )
 
@@ -1461,8 +1502,8 @@ class SpatialFloorCore:
         """Re-ancla suelo y rumbo tras un episodio degradado/perdido, sin recalibrar al usuario."""
         if self.z_floor_m is None or self.track is None:
             return  # aun no habia calibracion que proteger: sigue el flujo normal de adquisicion
-        h = self._h_target_m if self._h_target_m is not None else self.eye_height_m
-        z_new = float(rep.z_ref) if rep.z_ref is not None else float(latest.pos_ros[2])
+        h = self._h_target_m if self._h_target_m is not None else self._floor_height()
+        z_new = float(rep.z_ref) if rep.z_ref is not None else self._z_upright(latest.pos_ros, latest.quat_ros_xyzw)
         old_floor = float(self.z_floor_m)
         self.z_floor_m = z_new - float(h)
         xy = latest.pos_ros[:2].copy()
@@ -1733,6 +1774,8 @@ class SpatialFloorCore:
             if not self._gaze_down_active and pitch_deg >= float(self.cfg.down_gaze_enter_deg):
                 self._gaze_down_active = True
                 self._log_event(t_now, "GAZE_DOWN_ENTER", f"pitch={pitch_deg:+.1f}deg")
+                if self._should_rephase(t_now):
+                    lines = self._rephase_track(latest, t_now, dt_step)
             elif self._gaze_down_active and pitch_deg <= float(self.cfg.down_gaze_exit_deg):
                 self._gaze_down_active = False
                 self._log_event(t_now, "GAZE_DOWN_EXIT", f"pitch={pitch_deg:+.1f}deg")
@@ -1752,6 +1795,8 @@ class SpatialFloorCore:
             self._gaze_opacity = 1.0
 
         gaze_hidden = bool(self.cfg.down_gaze_enabled) and (self._gaze_opacity <= 0.01)
+        if not gaze_hidden:
+            self._last_shown = (self.track.track_id, t_now)
 
         cam_tf = display_camera_transform_gl(latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics)
         corners: Optional[np.ndarray] = None
@@ -1771,6 +1816,7 @@ class SpatialFloorCore:
                     self.calib,
                     compute_rgb=self.compute_rgb_visibility,
                     cam_transform=cam_tf,
+                    display_height=int(self.cfg.display_height_px),
                 )
                 for ln, display_visible, rgb_visible in zip(lines, in_display, in_rgb):
                     ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
@@ -1790,7 +1836,8 @@ class SpatialFloorCore:
                     ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
                     pts_w = ln.corners_world()
                     in_disp = quad_visible_in_display(
-                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics,
+                        height=int(self.cfg.display_height_px), cam_transform=cam_tf
                     )
                     ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
                     ln.in_rgb_fov = quad_visible_in_rgb(
@@ -1805,7 +1852,8 @@ class SpatialFloorCore:
                     ln.opacity = 0.0 if gaze_hidden else float(self._gaze_opacity * ln.local_opacity)
                     pts_w = ln.corners_world()
                     in_disp = quad_visible_in_display(
-                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics, cam_transform=cam_tf
+                        pts_w, latest.pos_ros, latest.quat_ros_xyzw, self.calib.display_optics,
+                        height=int(self.cfg.display_height_px), cam_transform=cam_tf
                     )
                     ln.in_glasses_fov = bool(in_disp) and (not gaze_hidden) and (ln.opacity > 0.015)
                     ln.in_rgb_fov = False
@@ -1847,6 +1895,7 @@ class SpatialFloorCore:
             float(self.z_floor_m),
             self.track.heading_xy,
             self.calib.display_optics,
+            height=int(self.cfg.display_height_px),
             bottom_margin_frac=0.0,
             cam_transform=cam_tf,
         )
@@ -1872,14 +1921,14 @@ class SpatialFloorCore:
                 latest.quat_ros_xyzw,
                 self.calib.display_optics,
                 width=1920,
-                height=1200,
+                height=int(self.cfg.display_height_px),
                 cam_transform=cam_tf,
             )
             valid_idx = [i for i in range(len(active_vis)) if front_disp[i] and np.isfinite(uv_disp[i, 1])]
             if valid_idx:
                 best_i = min(valid_idx, key=lambda i: uv_disp[i, 1])
                 first_ln = active_vis[best_i]
-                v_norm = float(np.clip(uv_disp[best_i, 1] / 1200.0, 0.0, 1.0))
+                v_norm = float(np.clip(uv_disp[best_i, 1] / float(self.cfg.display_height_px), 0.0, 1.0))
                 first_visible_oled_v_norm = v_norm
                 wasted_near_oled_pct = 100.0 * v_norm
             else:

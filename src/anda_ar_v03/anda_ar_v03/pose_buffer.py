@@ -329,6 +329,7 @@ def batch_floor_visibility(
     calibration: AndaCalibrationConfig,
     compute_rgb: bool = True,
     cam_transform: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+    display_height: int = 1200,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Evalúa los frustums con una transformación por cámara y lote de cuadriláteros."""
     glasses = batch_quads_visible_in_display(
@@ -337,7 +338,7 @@ def batch_floor_visibility(
         quat,
         calibration.display_optics,
         width=1920,
-        height=1200,
+        height=display_height,
         cam_transform=cam_transform,
     )
     if not compute_rgb or len(glasses) == 0:

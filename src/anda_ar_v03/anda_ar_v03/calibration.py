@@ -211,6 +211,18 @@ class SpatialDevConfig:
     health_keep_heading_agree_deg: float = 30.0
     health_post_recover_hold_s: float = 1.5
     floor_follow_enabled: bool = True
+    # --- Mejoras geométricas del 15-dic-2026 (docs/ANDA_LAB_GEOMETRIA.md). Todas apagadas: se conserva d2ee535. ---
+    # Suelo según postura: al mirar abajo los ojos bajan f·sen(p) + u·(1-cos p); sin descontarlo, el suelo se hunde.
+    posture_comp_enabled: bool = False
+    posture_f_m: float = 0.08
+    posture_u_m: float = 0.19
+    # Escala del posicionamiento (metros del motor por metro real) aplicada solo a la altura del suelo.
+    floor_vio_scale: float = 1.0
+    # Fase de la rejilla: se recalcula al encenderse las líneas (nunca con líneas a la vista), no solo al anclar.
+    gaze_rephase_enabled: bool = False
+    gaze_rephase_min_hidden_s: float = 1.5
+    # Alto real del lienzo de las gafas para el borde inferior visible (la app dibuja en 1920x1080, no x1200).
+    display_height_px: int = 1200
 
 
 @dataclass
@@ -370,6 +382,13 @@ class AndaCalibrationConfig:
                 "health_keep_heading_agree_deg": self.spatial_dev.health_keep_heading_agree_deg,
                 "health_post_recover_hold_s": self.spatial_dev.health_post_recover_hold_s,
                 "floor_follow_enabled": self.spatial_dev.floor_follow_enabled,
+                "posture_comp_enabled": self.spatial_dev.posture_comp_enabled,
+                "posture_f_m": self.spatial_dev.posture_f_m,
+                "posture_u_m": self.spatial_dev.posture_u_m,
+                "floor_vio_scale": self.spatial_dev.floor_vio_scale,
+                "gaze_rephase_enabled": self.spatial_dev.gaze_rephase_enabled,
+                "gaze_rephase_min_hidden_s": self.spatial_dev.gaze_rephase_min_hidden_s,
+                "display_height_px": self.spatial_dev.display_height_px,
             },
             "audio_cueing": {
                 "enabled_on_start": bool(self.audio_cueing.enabled_on_start),
@@ -537,6 +556,13 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         health_keep_heading_agree_deg=float(sdev_raw.get("health_keep_heading_agree_deg", 30.0)),
         health_post_recover_hold_s=float(sdev_raw.get("health_post_recover_hold_s", 1.5)),
         floor_follow_enabled=bool(sdev_raw.get("floor_follow_enabled", True)),
+        posture_comp_enabled=bool(sdev_raw.get("posture_comp_enabled", False)),
+        posture_f_m=float(sdev_raw.get("posture_f_m", 0.08)),
+        posture_u_m=float(sdev_raw.get("posture_u_m", 0.19)),
+        floor_vio_scale=float(sdev_raw.get("floor_vio_scale", 1.0)),
+        gaze_rephase_enabled=bool(sdev_raw.get("gaze_rephase_enabled", False)),
+        gaze_rephase_min_hidden_s=float(sdev_raw.get("gaze_rephase_min_hidden_s", 1.5)),
+        display_height_px=int(sdev_raw.get("display_height_px", 1200)),
     )
 
     ac_raw = raw.get("audio_cueing") or {}
