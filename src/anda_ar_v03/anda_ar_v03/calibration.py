@@ -230,6 +230,11 @@ class SpatialDevConfig:
     heading_head_doubt_s: float = 0.8
     heading_head_doubt_max_deg: float = 180.0  # desvíos mayores son giros de verdad: no se retrasan
     heading_head_joint_dev_deg: float = 18.0
+    # Quieto: parado, un giro de cabeza menor que esto no reorienta las líneas. Queda pendiente y solo se aplica si la
+    # persona avanza gaze_pending_step_m hacia ese lado. 0 = como antes (reorienta tras sostener la mirada).
+    gaze_body_turn_deg: float = 0.0
+    gaze_pending_step_m: float = 0.15
+    gaze_pending_cone_deg: float = 35.0
     gaze_rephase_min_hidden_s: float = 1.5
     # Parado, espera como mucho esto a que la cabeza deje de bajar para colocar la primera fila donde de verdad se mira.
     gaze_settle_max_s: float = 0.5
@@ -408,6 +413,9 @@ class AndaCalibrationConfig:
                 "heading_head_doubt_s": self.spatial_dev.heading_head_doubt_s,
                 "heading_head_doubt_max_deg": self.spatial_dev.heading_head_doubt_max_deg,
                 "heading_head_joint_dev_deg": self.spatial_dev.heading_head_joint_dev_deg,
+                "gaze_body_turn_deg": self.spatial_dev.gaze_body_turn_deg,
+                "gaze_pending_step_m": self.spatial_dev.gaze_pending_step_m,
+                "gaze_pending_cone_deg": self.spatial_dev.gaze_pending_cone_deg,
                 "gaze_rephase_enabled": self.spatial_dev.gaze_rephase_enabled,
                 "gaze_rephase_min_hidden_s": self.spatial_dev.gaze_rephase_min_hidden_s,
                 "gaze_rephase_margin_frac": self.spatial_dev.gaze_rephase_margin_frac,
@@ -592,6 +600,9 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         heading_head_doubt_s=float(sdev_raw.get("heading_head_doubt_s", 0.8)),
         heading_head_doubt_max_deg=float(sdev_raw.get("heading_head_doubt_max_deg", 180.0)),
         heading_head_joint_dev_deg=float(sdev_raw.get("heading_head_joint_dev_deg", 18.0)),
+        gaze_body_turn_deg=float(sdev_raw.get("gaze_body_turn_deg", 0.0)),
+        gaze_pending_step_m=float(sdev_raw.get("gaze_pending_step_m", 0.15)),
+        gaze_pending_cone_deg=float(sdev_raw.get("gaze_pending_cone_deg", 35.0)),
         gaze_rephase_enabled=bool(sdev_raw.get("gaze_rephase_enabled", False)),
         gaze_rephase_min_hidden_s=float(sdev_raw.get("gaze_rephase_min_hidden_s", 1.5)),
         gaze_rephase_margin_frac=float(sdev_raw.get("gaze_rephase_margin_frac", 0.05)),

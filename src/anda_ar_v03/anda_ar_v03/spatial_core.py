@@ -217,6 +217,7 @@ class SpatialHeadingTracker:
         self._turn_sign: int = 0
         self._head_hist: Deque[Tuple[float, float, float]] = deque()
         self._head_avg_xy: np.ndarray = self.head_fwd_xy
+        self._pending: Optional[Tuple[np.ndarray, np.ndarray, float]] = None  # (rumbo, posición, instante)
         self._dev: Dict[str, list] = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
         self.last_realign_info: str = ""
         self._anticipate_anchor_xy: Optional[np.ndarray] = None
@@ -243,6 +244,7 @@ class SpatialHeadingTracker:
         self._reset_cycle_dev()
         self._head_hist.clear()
         self._head_avg_xy = self.head_fwd_xy
+        self._pending = None
         self._anticipate_anchor_xy = None
         self._anticipate_last_t_s = None
         self._anticipate_hold_s = 0.0
@@ -256,6 +258,28 @@ class SpatialHeadingTracker:
         hold = max(0.15, float(self.cfg.gaze_anticipate_hold_s))
         small = abs(self.head_vs_track_deg) < float(self.cfg.gaze_small_turn_deg)
         return max(hold, float(self.cfg.gaze_small_hold_s)) if small else hold
+
+    def _check_pending(self, xy: np.ndarray, track_heading_xy: np.ndarray, now_s: float) -> Optional[np.ndarray]:
+        """Giro de cabeza sostenido en parado: se confirma con el primer avance hacia ese lado o se olvida."""
+        if self._pending is None:
+            return None
+        new_dir, p0, t0 = self._pending
+        step = xy - p0
+        dist = float(np.linalg.norm(step))
+        if not 0.0 <= now_s - t0 <= 6.0 or abs(_signed_angle_deg(track_heading_xy, new_dir)) < 15.0:
+            self._pending = None
+        elif dist >= float(self.cfg.gaze_pending_step_m):
+            off = abs(_signed_angle_deg(new_dir, step))
+            if off <= float(self.cfg.gaze_pending_cone_deg) and off < abs(_signed_angle_deg(track_heading_xy, step)):
+                self._pending = None
+                self._reset_cycle_dev()
+                self._reset_anticipation()
+                self.last_realign_reason = "MOVE"
+                self.last_realign_info = f"pendiente e={_signed_angle_deg(track_heading_xy, new_dir):+.0f}deg d={dist:.2f}m"
+                return new_dir.copy()
+            if dist >= 2.5 * float(self.cfg.gaze_pending_step_m):
+                self._pending = (new_dir, xy, t0)  # aún recto: puede girar unos pasos más adelante
+        return None
 
     def _reset_anticipation(self) -> None:
         self._anticipate_anchor_xy = None
@@ -483,6 +507,10 @@ class SpatialHeadingTracker:
                 self._reset_anticipation()
                 return None
 
+            confirmed = self._check_pending(xy, track_heading_xy, t_now)
+            if confirmed is not None:
+                return confirmed
+
             if (
                 motion.is_walking
                 and self.cfg.heading_estimator == "gait_cycle"
@@ -540,7 +568,9 @@ class SpatialHeadingTracker:
 
                 req_hold = self._gaze_hold_s()
                 self.anticipate_progress = min(1.0, self._anticipate_hold_s / req_hold)
-                if self._anticipate_hold_s >= req_hold:
+                if self._anticipate_hold_s >= req_hold and abs(self.head_vs_track_deg) < float(self.cfg.gaze_body_turn_deg):
+                    self._pending = (self.head_fwd_xy.copy(), xy, t_now)
+                elif self._anticipate_hold_s >= req_hold:
                     new_dir = self.head_fwd_xy.copy()
                     self._reset_anticipation()
                     self._last_anticipate_s = t_now

@@ -141,6 +141,49 @@ def test_parado_un_vistazo_corto_no_mueve_la_pista_pero_un_giro_de_cuerpo_si():
     assert len(realigns(core)) == 1
 
 
+def quieto_core():
+    core = make_core(gaze_small_turn_deg=50.0, gaze_body_turn_deg=75.0)
+    p = Person(core)
+    p.run(0.5, pitch=60.0)
+    p.run(2.0)
+    realigns(core)
+    return core, p
+
+
+def test_quieto_girar_solo_la_cabeza_no_reorienta_y_el_cuerpo_si():
+    core, p = quieto_core()
+    p.run(0.4, yaw=60.0)
+    p.run(4.0)
+    p.run(0.4, yaw=-60.0)
+    p.run(4.0)
+    p.run(0.4, yaw=0.0)
+    assert realigns(core) == []
+    p.run(0.6, yaw=110.0)
+    p.run(1.2)
+    assert len(realigns(core)) == 1
+
+
+def test_quieto_el_giro_pendiente_se_aplica_al_primer_paso_hacia_ese_lado():
+    core, p = quieto_core()
+    p.run(0.4, yaw=60.0)
+    p.run(2.0)
+    assert realigns(core) == []
+    p.run(0.6, v=0.5)
+    ev = realigns(core)
+    assert len(ev) == 1 and "pendiente" in ev[0].detail
+    h = core.track.heading_xy
+    assert abs(math.degrees(math.atan2(h[1], h[0])) - 60.0) < 5.0
+
+
+def test_quieto_mirar_a_un_lado_y_seguir_recto_no_reorienta():
+    core, p = quieto_core()
+    p.run(0.4, yaw=60.0)
+    p.run(2.0)
+    p.run(0.3, yaw=0.0)
+    p.run(3.0, v=0.6, course=0.0)
+    assert realigns(core) == []
+
+
 def heading_case(head_deg, support, seconds=0.5):
     """Evidencia de marcha a +35° de la pista con la cabeza a head_deg; devuelve el rumbo nuevo o None."""
     cfg = AndaCalibrationConfig().spatial_dev
