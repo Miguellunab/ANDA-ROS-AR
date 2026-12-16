@@ -74,6 +74,11 @@ empeora): 14:22 → 42, 14:31 → 51, 14:41 → 53. (2) En los dos giros de 180�
 pasos**, no sobran, al menos en esta toma; corrige la lectura de la segunda prueba. Pendiente. (3) La detección automática de pies solo vio 18
 apoyos aquí; los de marcha recta coinciden todos. (4) Cadencia 67–71 hasta el segundo 47 y 51 desde el 52, con el metrónomo a 50.
 
+**P04, zancada lenta (16-dic 14:53, `anda-probar`):** 39 pasos contados; leídos a ojo en las cámaras, unos 32 (30 acertados, 2 perdidos, 9 de más).
+Los de más caen con el pie quieto en el suelo, en apoyos largos (~1,2 s): el cuerpo hace un segundo vaivén débil. La distancia (13,3 m) no sale
+de los pasos, pero la longitud media sí se queda corta (35 cm frente a ~41). Exigir una señal más fuerte no lo arregla: lo que limpia a P04
+(33 de 32) baja los pasos cortos detectados de 97 a 78 % (`debiles.py`). **Sin corregir.** Pista: usar el lado del pie (IMU) o la fase del apoyo.
+
 **Los tres contadores** (`contadores.py`, 555 pasos; CPU de un núcleo del Mac, falta medirla en la placa):
 
 | Contador | Bien | Perdidos / dobles | Cadencia local, error mediano | CPU |
