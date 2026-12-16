@@ -58,7 +58,7 @@ Nueve tomas de P01 en la misma ruta: 0,36–0,38 m de paso medio y 62–72 pasos
 los pasos al girar en el sitio. Parámetros elegidos sobre todo con P01, pero mirando también P02–P04. Todos son personas sanas a unos 0,3–0,5 m/s: **nada está probado con
 párkinson, pasos arrastrados ni festinación**. Dos pasos a menos de 0,35 s cuentan como uno.
 
-**Primera prueba en la placa (16-dic, P01, 50 BPM):** 40 pasos contados a mano, 45 de `anda-go`. Dos de los de más venían de la cabeza
+**Primera prueba en la placa (16-dic 14:22, P02, 50 BPM; se grabó por error como P01, con su altura de ojos):** 40 pasos contados a mano, 45 de `anda-go`. Dos de los de más venían de la cabeza
 (un giro de 180° y un cabeceo a los 57 s). Desde entonces se cuenta con el cuello y no con las gafas (`al_cuello`: 10 cm atrás, 15 abajo):
 la misma sesión da 43 y la referencia de cámaras se mantiene (98 % una vez, 1,4 % perdidos, 0,7 % dobles; un paso suelto ±5,2 cm; cortos y
 largos 87 %). De los 43, uno a los 8,7 s coincide con agacharse antes de andar y es dudoso; los otros 42 van a ~1,2 s, el ritmo del metrónomo.
