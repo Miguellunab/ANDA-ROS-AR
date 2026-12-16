@@ -50,6 +50,22 @@ def test_quieto_no_da_pasos():
     assert r["pasos"] == [] and r["distancia_m"] == 0 and r["andando_s"] == 0
 
 
+def test_agachar_la_cabeza_parado_no_es_un_paso(tmp_path):
+    """Prueba del 16-dic: bajar la mirada antes de andar movía las gafas 13 cm."""
+    t = np.arange(100, 120, 0.005)
+    u = np.clip((t - 108) / 0.9, 0, 1)
+    incl = np.radians(45) * u * u * (3 - 2 * u)                     # 45° en 0,9 s girando alrededor del cuello
+    q = np.stack([np.cos(incl / 2), np.sin(incl / 2), 0 * t, 0 * t], 1)
+    gafas = G.al_cuello(np.zeros((len(t), 3)), q) * -1               # cuello quieto en el origen
+    assert np.ptp(gafas[:, 2]) > 0.08
+    with open(tmp_path / "motor.jsonl", "w") as f:
+        for a, b, c in zip(t, gafas, q):
+            f.write(json.dumps({"k": "p", "t": int(a * 1e9), "p": list(b), "q": list(c), "valid": 1, "e": 0}, separators=(",", ":")) + "\n")
+    r = G.leer_motor(tmp_path / "motor.jsonl")
+    assert np.ptp(r[1], axis=0).max() < 1e-3 and analizar(*r)["pasos"] == []    # el cuello no se ha movido
+    assert G.al_cuello(np.zeros((1, 3)), np.array([[1.0, 0, 0, 0]]))[0] == pytest.approx([0, 0.10, -0.15])   # atrás y abajo
+
+
 def test_pausa_entre_dos_tramos():
     r = analizar(*caminata(pausa=5.0))
     assert len(r["pausas"]) == 1 and 3.5 < r["pausas"][0][1] < 6.0

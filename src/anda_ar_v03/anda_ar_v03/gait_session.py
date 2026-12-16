@@ -3,7 +3,7 @@
 Se ejecuta una vez, al terminar la sesión, sobre lo que ANDA LAB ya escribe sin grabar sensores (``motor.jsonl`` y
 ``lines.jsonl``). Un solo archivo y solo numpy: en la placa se copia suelto a ``~/anda-go``.
 
-Detector de pasos: oscilación de la velocidad de avance de la cabeza y, con menos peso, de su altura. Validado contra
+Detector de pasos: oscilación de la velocidad de avance del cuello y, con menos peso, de su altura. Validado contra
 los apoyos vistos por las cámaras (``research/marcha``, docs/ANDA_GO.md). No usa la IMU ni distingue el pie.
 
     python3 gait_session.py CARPETA_DE_SESION [-o resumen.json]
@@ -29,6 +29,7 @@ PASO_MIN_S = 0.35           # dos pasos no pueden estar más cerca (~170 pasos/m
 PASO_SEGUIDO_S = 2.0        # dos pasos más separados no son marcha continua: no dan cadencia ni longitud
 PROMINENCIA = 0.4
 PESO_VERTICAL = 0.3
+CUELLO_ATRAS_M, CUELLO_ABAJO_M = 0.10, 0.15   # de las gafas al giro del cuello (anatómico, sin medir en cada persona)
 DESFASE_APOYO_S = 0.15      # la señal llega a su máximo ~0,15 s después del primer apoyo visto por la cámara
 
 
@@ -95,9 +96,19 @@ class Tramo:
         return float(np.interp(b, self.t, self.recorrido) - np.interp(a, self.t, self.recorrido))
 
 
-def leer_motor(path: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """t (s), posición (m), época y validez. Las líneas cortadas (apagón) se saltan."""
-    t, p, e, ok = [], [], [], []
+def al_cuello(p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Lleva la posición de las gafas al cuello: agachar o girar la cabeza mueve las gafas, pero no es un paso.
+
+    q = (w, x, y, z); en el motor el eje 1 de las gafas apunta atrás y el 2 arriba."""
+    w, x, y, z = (q / np.linalg.norm(q, axis=1, keepdims=True)).T
+    atras = np.stack([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], 1)
+    arriba = np.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], 1)
+    return p + CUELLO_ATRAS_M * atras - CUELLO_ABAJO_M * arriba
+
+
+def leer_motor(path: Path, cuello: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """t (s), posición del cuello (o de las gafas) en m, época y validez. Las líneas cortadas (apagón) se saltan."""
+    t, p, g, e, ok = [], [], [], [], []
     with open(path, encoding="utf-8", errors="replace") as fp:
         for linea in fp:
             if '"k":"p"' not in linea:
@@ -105,13 +116,17 @@ def leer_motor(path: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarr
             try:
                 r = json.loads(linea)
                 q = [float(x) for x in r["p"]]
+                o = [float(x) for x in r["q"]]
                 fila = (r["t"] * 1e-9, int(r.get("e", 0)), bool(r["valid"]))
             except (ValueError, KeyError, TypeError):
                 continue
-            if len(q) != 3 or not np.all(np.isfinite(q)) or (t and fila[0] <= t[-1]):
+            if len(q) != 3 or len(o) != 4 or not np.all(np.isfinite(q + o)) or not any(o) or (t and fila[0] <= t[-1]):
                 continue
-            t.append(fila[0]); p.append(q); e.append(fila[1]); ok.append(fila[2])
-    return np.array(t), np.array(p).reshape(-1, 3), np.array(e, int), np.array(ok, bool)
+            t.append(fila[0]); p.append(q); g.append(o); e.append(fila[1]); ok.append(fila[2])
+    pos = np.array(p).reshape(-1, 3)
+    if cuello and len(t):
+        pos = al_cuello(pos, np.array(g))
+    return np.array(t), pos, np.array(e, int), np.array(ok, bool)
 
 
 def cortar(t: np.ndarray, p: np.ndarray, e: np.ndarray) -> List[Tramo]:
