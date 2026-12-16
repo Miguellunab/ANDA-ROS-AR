@@ -1,0 +1,77 @@
+# anda-go: sesión con resumen de marcha (16-dic-2026)
+
+Cuarto comando de la oficina. Usa ANDA igual que `anda-demo` (sin grabar sensores) y al terminar guarda solo el resumen de la
+marcha. **Sin probar todavía en la placa ni con las gafas**: validado con tomas grabadas y con una placa simulada.
+
+    ./anda-go P01                 Enter o q = terminar y ver el resumen;  r = recentrar
+    ./anda-go P01 --minutos 5     máximo (por defecto 15)
+    ./anda-go pendientes          recoge el resumen si se cortó el Wi-Fi
+
+No cambia nada de `~/ANDA-LAB` (`cb26949`). En la placa crea `~/anda-go/`: `gait_session.py` (un archivo, solo numpy) y `salida/`.
+El resumen se calcula en la placa, se copia al Mac (`pruebas-oficina/<perfil>/resumenes-go/`), se comprueba y entonces se borra la
+carpeta de la sesión. Si algo falla, la sesión se conserva.
+
+## Para la app (BLE)
+
+El servicio BLE debe leer `~/anda-go/salida/ultima.json` (se reemplaza de forma atómica; unos 2 KB para 130 pasos). **Falta conectarlo**: su código no
+está en este repositorio. Lleva el código del perfil, nunca el nombre. `null` = sin dato; no mostrarlo como 0.
+
+| Campo | Qué es |
+|---|---|
+| `formato` | versión del formato (1) |
+| `sesion`, `perfil`, `inicio`, `version` | identificación |
+| `duracion_s`, `andando_s`, `parado_s` | desde el anclaje |
+| `pasos`, `distancia_m` | solo con seguimiento: lo perdido no se inventa |
+| `cadencia_ppm` | pasos/min, mediana al caminar |
+| `paso_medio_m`, `velocidad_ms` | longitud media de paso; velocidad al caminar |
+| `pausas`, `pausa_max_s`, `pausas_s` | paradas de 1 s o más entre dos ratos andando. **No son congelamientos** |
+| `lineas_pct`, `metronomo_bpm` | ayuda visual y sonora |
+| `seguimiento_pct`, `calidad` | `buena` ≥95 %, `regular` ≥80 %, `mala`, `sin datos` |
+| `detalle_pasos` | por paso: `[segundos desde el anclaje, longitud en cm o null]` |
+| `detalle_pausas` | `[segundo, duración]` |
+
+## Cómo se detectan y miden los pasos
+
+Solo con la posición de la cabeza que calcula el motor. En cada paso la cabeza acelera y frena hacia delante y sube y baja; el máximo de
+esa oscilación (0,6–3 Hz, 70 % avance y 30 % altura) marca el paso. La longitud es lo que avanza el cuerpo entre dos pasos, sin el vaivén.
+
+**Referencia:** las cámaras de las gafas ven los zapatos. Cada imagen se proyecta sobre el suelo con la pose; un pie apoyado queda quieto en el mundo.
+De ahí salen instante, lado y longitud (`research/marcha/pies.py`). En 20 s revisados a ojo coinciden los 19 apoyos, con un lado confundido.
+
+| 555 pasos, 4 personas sanas | Contador de la v0.3.4 | anda-go |
+|---|---|---|
+| Detectados una sola vez | 90 % | **98 %** (P01 98 %, P02–P04 97 %) |
+| Perdidos / dobles | 9,0 / 1,3 % | 1,1 / 1,1 % |
+
+| Longitud (455 pasos) | |
+|---|---|
+| Media | 40,9 cm cámara, 40,5 anda-go |
+| Media por toma | error 0,9 cm, r 0,98 (14 tomas) |
+| Un paso suelto | error 4,9 cm, r 0,77 |
+| Corto (<36 cm) frente a largo (>46 cm) | 88 % bien separados |
+| Detección de pasos de menos de 25 cm | 94 % (31 pasos) |
+
+Nueve tomas de P01 en la misma ruta: 0,36–0,38 m de paso medio y 62–72 pasos/min.
+
+**Límites.** Cámara y detector comparten la pose del motor: la comparación no ve su error de escala (−3 % medido sobre 3 m, solo P01). La referencia no cubre
+los pasos al girar en el sitio. Parámetros elegidos sobre todo con P01, pero mirando también P02–P04. Todos son personas sanas a unos 0,3–0,5 m/s: **nada está probado con
+párkinson, pasos arrastrados ni festinación**. Dos pasos a menos de 0,35 s cuentan como uno.
+
+## Investigación: qué más se puede sacar
+
+`research/marcha/`: `pies.py` (referencia), `validar.py`, `filtro.py`, `clinica.py`, `tabla.py`. Salidas en `Results/marcha-20261216/`.
+
+| Dato | Resultado con las tomas de hoy | Decisión |
+|---|---|---|
+| Pie izquierdo/derecho | 99 % con la IMU, en tomas o personas no vistas al ajustar; 92 % solo con la pose | Viable; hay que pasar la IMU al resumen |
+| Asimetría izquierda/derecha | No coincide con la cámara (r 0,15) | Aún no: pocos pasos por lado |
+| Variabilidad entre pasos (CV) | Misma persona y ruta: tiempo 15 ± 5 %, longitud 19 ± 5 % | Aún no: error de 100 ms por intervalo y rutas de 1–3 m con giros |
+| Duda al arrancar | Del cuerpo en marcha al primer apoyo: 0,3–0,5 s en la mayoría de tomas; algunas medianas salen negativas | Prometedor; la definición falla en parte de los arranques. Falta una señal de «empieza» |
+| Giros | Repetibles: medias vueltas de 160–180° en ~2 s, 5–8 por toma en la misma ruta | Número y duración, viable pronto. Pasos por giro, sin referencia |
+| Fatiga (primer tercio frente a último) | En 60 s el margen es ±10–25 % | Hacen falta sesiones de varios minutos en la misma ruta |
+| Seguir el metrónomo | Con 50 BPM no hay sincronía (0,02–0,09; azar hasta 0,24), igual que sin sonido | La medida sirve; el ritmo está lejos de la cadencia natural (62–72) |
+| Índice de congelamiento (3–8 Hz / 0,5–3 Hz) | Sanos parados ya dan hasta 5,5 | Solo no sirve desde la cabeza. Hacen falta pacientes etiquetados |
+
+## Pruebas
+
+`src/anda_ar_v03/test/test_gait_session.py` (13): marcha sintética, quietud, pausas, pérdidas, archivos cortados y el comando completo contra una placa simulada.
