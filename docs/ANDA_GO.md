@@ -68,6 +68,12 @@ rápidos de un paciente) y quitar pasos con cabeceo (borraba el último, real). 
 **Segunda prueba (16-dic 14:31, perfil P02, ya con el cuello):** 48 contados a mano, 52 de `anda-go` (+8 %). Hay 4 pasos detectados con la
 cabeza girando a más de 60°/s; encaja con que sobren en los giros, pero sin cámaras no está demostrado. Miguel lo da por aceptable de momento.
 
+**Toma con cámaras (16-dic 14:41, P02, `anda-probar`):** revisión a ojo de los pies. (1) A los 33,2 s contaba un paso con los pies juntos: es el
+balanceo previo al arranque, que también salía en las dos pruebas contadas a mano. Corregido (`V_ARRANQUE`, uno por arranque; la referencia no
+empeora): 14:22 → 42, 14:31 → 51, 14:41 → 53. (2) En los dos giros de 180° se ven unos 4 apoyos y el contador da 2: **en los giros faltan
+pasos**, no sobran, al menos en esta toma; corrige la lectura de la segunda prueba. Pendiente. (3) La detección automática de pies solo vio 18
+apoyos aquí; los de marcha recta coinciden todos. (4) Cadencia 67–71 hasta el segundo 47 y 51 desde el 52, con el metrónomo a 50.
+
 **Los tres contadores** (`contadores.py`, 555 pasos; CPU de un núcleo del Mac, falta medirla en la placa):
 
 | Contador | Bien | Perdidos / dobles | Cadencia local, error mediano | CPU |

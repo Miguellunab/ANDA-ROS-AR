@@ -25,6 +25,7 @@ CORTE_SALTO_M = 0.30        # salto de posición entre dos muestras: tramo nuevo
 TRAMO_MIN_S = 2.0
 V_ANDAR, V_PARAR = 0.15, 0.10   # m/s, con histéresis
 PAUSA_MIN_S = 1.0
+V_ARRANQUE = 0.15           # m/s: por debajo, el primer vaivén tras estar quieto es cambio de peso, no un paso
 PASO_MIN_S = 0.35           # dos pasos no pueden estar más cerca (~170 pasos/min)
 PASO_SEGUIDO_S = 2.0        # dos pasos más separados no son marcha continua: no dan cadencia ni longitud
 PROMINENCIA = 0.4
@@ -193,9 +194,14 @@ def analizar(t: np.ndarray, p: np.ndarray, e: np.ndarray, ok: np.ndarray, ancla:
         seguido += float(tr.t[-1] - tr.t[0])
         andando += float(tr.andando.sum() / FS)
         metros += float(np.diff(tr.recorrido)[tr.andando[1:]].sum())
-        previo = None
+        previo, descartado = None, False
         for x in tr.pasos:
             seg = previo is not None and x - previo <= PASO_SEGUIDO_S
+            # Solo uno por arranque: quien camina muy despacio no pierde el resto de sus pasos.
+            if not seg and not descartado and np.interp(x + DESFASE_APOYO_S, tr.t, tr.v) < V_ARRANQUE:
+                descartado = True
+                continue
+            descartado = False
             pasos.append(dict(t=float(x), dt=float(x - previo) if seg else None, largo=tr.metros(previo, x) if seg else None))
             previo = x
         # Pausa: quieto entre dos ratos andando del mismo tramo.

@@ -66,6 +66,22 @@ def test_agachar_la_cabeza_parado_no_es_un_paso(tmp_path):
     assert G.al_cuello(np.zeros((1, 3)), np.array([[1.0, 0, 0, 0]]))[0] == pytest.approx([0, 0.10, -0.15])   # atrás y abajo
 
 
+def test_cambio_de_peso_antes_de_arrancar_no_es_un_paso(monkeypatch):
+    """Visto en las cámaras (P02, 16-dic 14:41, 33,2 s): pies juntos y el cuerpo se balancea antes del primer paso."""
+    t = np.arange(0, 20, 1 / G.FS)
+    def tramo(pasos, vel):
+        tr = G.Tramo.__new__(G.Tramo)
+        tr.t, tr.v, tr.pasos = t, np.interp(t, np.array(pasos) + G.DESFASE_APOYO_S, vel), np.array(pasos, float)
+        tr.andando, tr.recorrido = np.ones(len(t), bool), t * 0.3
+        return tr
+    def contar(*a):
+        monkeypatch.setattr(G, "cortar", lambda *_: [tramo(*a)])
+        return [x["t"] for x in analizar(t, np.zeros((len(t), 3)))["pasos"]]
+    assert contar([5, 6, 7, 8], [0.13, 0.3, 0.4, 0.4]) == [6, 7, 8]
+    assert contar([5, 6, 7, 8], [0.13] * 4) == [6, 7, 8]              # marcha muy lenta: pierde uno, no todos
+    assert contar([5, 6, 7, 8], [0.2, 0.13, 0.13, 0.2]) == [5, 6, 7, 8]
+
+
 def test_pausa_entre_dos_tramos():
     r = analizar(*caminata(pausa=5.0))
     assert len(r["pausas"]) == 1 and 3.5 < r["pausas"][0][1] < 6.0
