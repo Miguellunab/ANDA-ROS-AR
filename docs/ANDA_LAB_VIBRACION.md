@@ -37,10 +37,26 @@ Las tomas de `pruebas-oficina/P01` reproducidas en el núcleo; la sacudida filtr
 | 3 sin audio | filtrada | 64–77 % | 0 % | 14–23 | 0 | 327–429 |
 
 Con 200, 250, 300 o 400 de umbral el resultado es casi el mismo. Las 7 sesiones ancladas del 14-dic no empeoran. El giróscopo no necesita
-filtro: su media por paquete es igual con y sin audio. **Falta la prueba con las gafas**: la reproducción usa el recorrido ya grabado.
+filtro: su media por paquete es igual con y sin audio. La reproducción usa el recorrido ya grabado; la prueba caminando está abajo.
 
 **En la placa (16-dic, `cb26949` instalada):** 98 s con las gafas quietas en la mesa y ~28 s de metrónomo. La medida que decide «manipulando»
 superó 850 en 407 paquetes con la señal cruda; con la filtrada su máximo fue 154 (umbral 300). Sin pose del motor (quietas no inicializa).
 
     research/anda_lab_geom/py.sh research/anda_lab_vibracion/validar.py --umbrales 200,300,400 CARPETA_DE_TOMA...
     c++ -std=c++17 native/anda_linux_ar/test/vibration_filter_test.cpp -o /tmp/v && /tmp/v
+
+## Prueba caminando con las gafas (16-dic, P01, `cb26949`)
+
+Cuatro tomas de 60 s alternadas, metrónomo Madera a 50 BPM. Miguel la da por buena.
+
+| Toma | Caminando | Manipulando | Realineaciones | Líneas a un lado | Visibles en gafas |
+|---|---|---|---|---|---|
+| 10:07 sin audio | 69 % | 0 % | 21 | 0 | 98 % |
+| 10:08 completo | 69 % | 0 % | 17 | 0 | 95 % |
+| 10:10 sin audio | 71 % | 0 % | 12 | 0 | 92 % |
+| 10:12 completo | 72 % | 0 % | 17 | 0 | 97 % |
+
+La medida filtrada llegó a 165 (umbral 300). Motor: una pérdida de 0,1 s al final de cada toma con audio, ninguna en las otras.
+Una sola persona: falta repetirlo con los demás perfiles.
+
+**Base para tomar datos:** `cb26949` (`pruebas-oficina/VERSION-FINAL`). Respaldo en la placa: `~/ANDA-LAB/respaldo-cb26949/RESTAURAR.sh`.
