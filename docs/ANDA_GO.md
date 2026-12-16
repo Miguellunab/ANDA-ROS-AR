@@ -65,6 +65,9 @@ largos 87 %). De los 43, uno a los 8,7 s coincide con agacharse antes de andar y
 Los 2–3 restantes no están explicados: esta sesión no tiene cámaras. Descartados: quitar pasos que rompan el ritmo (borraría los cortos y
 rápidos de un paciente) y quitar pasos con cabeceo (borraba el último, real). Pruebas en `cuello.py` y `cabeceo.py`.
 
+**Segunda prueba (16-dic 14:31, perfil P02, ya con el cuello):** 48 contados a mano, 52 de `anda-go` (+8 %). Hay 4 pasos detectados con la
+cabeza girando a más de 60°/s; encaja con que sobren en los giros, pero sin cámaras no está demostrado. Miguel lo da por aceptable de momento.
+
 **Los tres contadores** (`contadores.py`, 555 pasos; CPU de un núcleo del Mac, falta medirla en la placa):
 
 | Contador | Bien | Perdidos / dobles | Cadencia local, error mediano | CPU |
