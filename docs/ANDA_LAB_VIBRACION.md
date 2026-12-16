@@ -39,5 +39,8 @@ Las tomas de `pruebas-oficina/P01` reproducidas en el núcleo; la sacudida filtr
 Con 200, 250, 300 o 400 de umbral el resultado es casi el mismo. Las 7 sesiones ancladas del 14-dic no empeoran. El giróscopo no necesita
 filtro: su media por paquete es igual con y sin audio. **Falta la prueba con las gafas**: la reproducción usa el recorrido ya grabado.
 
+**En la placa (16-dic, `cb26949` instalada):** 98 s con las gafas quietas en la mesa y ~28 s de metrónomo. La medida que decide «manipulando»
+superó 850 en 407 paquetes con la señal cruda; con la filtrada su máximo fue 154 (umbral 300). Sin pose del motor (quietas no inicializa).
+
     research/anda_lab_geom/py.sh research/anda_lab_vibracion/validar.py --umbrales 200,300,400 CARPETA_DE_TOMA...
     c++ -std=c++17 native/anda_linux_ar/test/vibration_filter_test.cpp -o /tmp/v && /tmp/v
