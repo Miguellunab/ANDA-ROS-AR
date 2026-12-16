@@ -84,6 +84,12 @@ recto (uno cada ~1,2 s; solo el de 101,5 s es dudoso); huecos de 2–3 s en los 
 El motor perdió el seguimiento en los tres giros hechos en el mismo extremo del cuarto (x≈-1,8, y≈-0,6; pared lisa y puerta oscura muy cerca), el
 mismo sitio que en la toma de las 14:53, y en ninguno de los dos del otro extremo.
 
+**P06 (16-dic 15:09, `anda-probar`, 60 s):** 41 pasos, 14,5 m, 39 cm, 62 pasos/min (no sigue los 50 del metrónomo), 8 pausas que suman 20,5 s. Los pies
+casi no se ven (ningún apoyo automático): conteo sin confirmar; dudosos 23,6, 37,2 y 62,7 s. En varias pausas levanta o extiende la mano izquierda
+delante de las gafas: no llamarlas bloqueos. La pausa larga (43,9–49,2 s) coincide con una pérdida de seguimiento en el giro: 4,4 s sin líneas
+(43,3–47,7), y vuelve a andar 1,5 s después de que reaparecen. Esta pérdida es en el extremo de salida (como la de P02 14:22), al pasar rápido de zona
+clara a oscura: el problema de los giros no es solo del extremo de la puerta.
+
 **Los tres contadores** (`contadores.py`, 555 pasos; CPU de un núcleo del Mac, falta medirla en la placa):
 
 | Contador | Bien | Perdidos / dobles | Cadencia local, error mediano | CPU |
