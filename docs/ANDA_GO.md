@@ -57,6 +57,17 @@ Nueve tomas de P01 en la misma ruta: 0,36–0,38 m de paso medio y 62–72 pasos
 los pasos al girar en el sitio. Parámetros elegidos sobre todo con P01, pero mirando también P02–P04. Todos son personas sanas a unos 0,3–0,5 m/s: **nada está probado con
 párkinson, pasos arrastrados ni festinación**. Dos pasos a menos de 0,35 s cuentan como uno.
 
+**Los tres contadores** (`contadores.py`, 555 pasos; CPU de un núcleo del Mac, falta medirla en la placa):
+
+| Contador | Bien | Perdidos / dobles | Cadencia local, error mediano | CPU |
+|---|---|---|---|---|
+| v0.3.4, pose, en vivo | 90 % | 9,0 / 1,3 % | 2,7 pasos/min | 0,51 % durante toda la sesión |
+| `ImuStepTracker` del metrónomo adaptativo, en vivo | 58 % | 7,7 / 34,6 % | 37 pasos/min | 0,17 % durante toda la sesión |
+| anda-go, pose, al terminar | 98 % | 1,3 / 1,1 % | 2,9 pasos/min | 0 durante la sesión; ~0,2 s al final por 3 min |
+
+`ImuStepTracker` acierta en las dos tomas con las que se ajustó (72–79) y cuenta de más en otras: en 8 de las 9 de P01 del 16-dic da 118–148 «estable» con 58–75 reales.
+El de anda-go usa muestras futuras: no sirve en vivo tal cual.
+
 ## Investigación: qué más se puede sacar
 
 `research/marcha/`: `pies.py` (referencia), `validar.py`, `filtro.py`, `clinica.py`, `tabla.py`. Salidas en `Results/marcha-20261216/`.
