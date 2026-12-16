@@ -1,0 +1,39 @@
+#!/bin/bash
+# Música de ANDA mandada desde el teléfono. Va junto a ANDA LAB y se para con él. Ocupa la salida del metrónomo.
+#   musica iniciar [NIVEL_DB] | parar | estado | ver
+set -euo pipefail
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export TZ=America/Bogota
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+UNIT=anda-lab-musica
+MODO_C='1920 2008 2052 2200 1080 1084 1089 1125 148500'
+sonando() { systemctl --user is-active --quiet "$UNIT"; }
+case "${1:-}" in
+  iniciar)
+    grep -q ArduinoImolaHPH /proc/asound/cards || { echo "Sin salida de audio del DSP (ArduinoImolaHPH)" >&2; exit 1; }
+    systemctl --user is-active --quiet anda-lab || { echo "ANDA LAB no está en marcha" >&2; exit 1; }
+    systemctl --user is-active --quiet anda-ble-gatt || { echo "El servicio Bluetooth del teléfono (anda-ble-gatt) no está en marcha" >&2; exit 1; }
+    ! systemctl --user is-active --quiet anda-lab-metro || { echo "El metrónomo está usando la salida de audio" >&2; exit 1; }
+    sonando && { echo "La música ya está en marcha"; exit 0; }
+    for _ in $(seq 25); do modetest -M msm -p 2>/dev/null | grep -qF "$MODO_C" && break; sleep 1; done
+    modetest -M msm -p 2>/dev/null | grep -qF "$MODO_C" || { echo "Las gafas no están en el modo de vídeo con audio" >&2; exit 1; }
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    : > "$HERE/musica.log"
+    # BindsTo: si ANDA LAB se detiene por cualquier vía, la música se detiene con él.
+    systemd-run --user --quiet --collect --unit="$UNIT" -p BindsTo=anda-lab.service -p After=anda-lab.service \
+      -p RuntimeMaxSec=3700 -p KillSignal=SIGTERM -p TimeoutStopSec=5 \
+      -p StandardOutput="append:$HERE/musica.log" -p StandardError="append:$HERE/musica.log" \
+      --setenv=TZ="$TZ" --setenv=OPENBLAS_NUM_THREADS=1 \
+      /usr/bin/python3 -u "$HERE/musica_ble.py" --nivel-db="${2:--21}"
+    sleep 3
+    sonando || { echo "La música no arrancó:" >&2; tail -5 "$HERE/musica.log" >&2; exit 1; } ;;
+  parar)
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true ;;
+  estado) sonando && echo "en marcha" || echo parada; tail -3 "$HERE/musica.log" 2>/dev/null || true ;;
+  ver)   # lo que pasa, en directo, hasta que se pare la música
+    pid="$(systemctl --user show -p MainPID --value "$UNIT")"
+    [ "${pid:-0}" -gt 0 ] || exit 1
+    exec tail -n +1 -s 0.2 -f --pid="$pid" "$HERE/musica.log" ;;
+  *) echo "Uso: musica iniciar [NIVEL_DB] | parar | estado | ver" >&2; exit 2 ;;
+esac

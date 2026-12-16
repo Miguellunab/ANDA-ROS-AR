@@ -1,0 +1,410 @@
+#!/bin/bash
+# anda-musica: copia de anda-go en la que el teléfono manda la música (desde el Mac).
+#
+#   ./anda-musica P01                 líneas + canciones de ~/ANDA/Canciones según la app; al terminar, resumen de la marcha
+#   ./anda-musica P01 --minutos 5     máximo (por defecto 15)
+#   ./anda-musica P01 --nivel -24     música más baja (dB; por defecto -21, entre -40 y -12)
+#   ./anda-musica pendientes          recoge el resumen si se cortó el Wi-Fi
+# Opciones:  --estatura CM   --nombre NOMBRE   --revisar (guarda también el recorrido)
+#
+# En la app: conectar a «ANDA», elegir género y velocidad, play/pausa, siguiente/anterior. Sustituye al metrónomo.
+# Copia de scripts/anda-oficina (modo go): no cambia anda-go ni nada de ~/ANDA-LAB, ~/ANDA ni el servicio BLE de la placa.
+set -euo pipefail
+
+HOST="${ANDA_LAB_HOST:-anda-unoq}"
+RAIZ="${ANDA_PRUEBAS_DIR:-/Volumes/HumanDev/ANDA/pruebas-oficina}"
+FIN=anda-prueba-fin            # temporizador en la placa: detiene la toma aunque se corte el Wi-Fi
+MARGEN=240                     # s que cubre el arranque antes de anclar
+MUSICA_DIR='~/anda-musica'     # en la placa: solo código y el registro de la última sesión
+AUDIO_DIR='~/anda-oficina-audio'   # en la placa; no toca ~/ANDA-LAB ni ~/anda-audio-dp24
+RESTA_OJOS_CM=7                # altura de ojos = estatura - 7 cm (de la coronilla al ojo)
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+voz() { command -v say >/dev/null || return 0; ( say -v Paulina "$1" 2>/dev/null || say "$1" 2>/dev/null ) & }
+
+# ssh -n: no debe comerse las teclas de la toma.
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$HOST" "$@"; }
+board() { remote "~/ANDA-LAB/anda-lab $(printf '%q ' "$@")"; }
+connect() { remote true 2>/dev/null || die "la placa no responde ($HOST). Enciéndela, mismo Wi-Fi, y reintenta."; }
+is_running() { remote 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active --quiet anda-lab'; }
+free_mb() { remote "df -Pk ~/ANDA-LAB | awk 'END {print int(\$4/1024)}'"; }
+strays() { remote "pgrep -a -f 'anda_ar_linux|anda_engine|anda_tap|anda_ar_v03[.]lab_run' | grep -v pgrep || true"; }
+cancel_timer() { remote "XDG_RUNTIME_DIR=/run/user/\$(id -u) systemctl --user stop $FIN.timer 2>/dev/null || true"; }
+set_timer() {
+  cancel_timer
+  remote "XDG_RUNTIME_DIR=/run/user/\$(id -u) systemd-run --user --quiet --collect --unit=$FIN --on-active=$1s --timer-property=AccuracySec=1s \$HOME/ANDA-LAB/anda-lab stop"
+}
+
+# ---------------------------------------------------------------- perfiles
+
+# P3 / p03 -> P03.   miguel -> Miguel.   Cualquier otra cosa se rechaza.
+normalizar_codigo() {
+  local c="$1" l
+  if [[ "$c" =~ ^[Pp]([0-9]{1,3})$ ]]; then printf 'P%02d' "$((10#${BASH_REMATCH[1]}))"
+  elif [[ "$c" =~ ^[A-Za-z][A-Za-z0-9]{1,11}$ ]]; then
+    l="$(printf '%s' "$c" | tr 'A-Z' 'a-z')"
+    printf '%s%s' "$(printf '%s' "${l:0:1}" | tr 'a-z' 'A-Z')" "${l:1}"
+  else return 1; fi
+}
+
+perfil_get() { sed -n "s/^$2=//p" "$1" | head -1; }
+
+# 170, 1.70 o 1,70 -> 170 (cm). Rechaza lo que no sea una estatura de persona.
+estatura_a_cm() {
+  local v="${1//,/.}"
+  [[ "$v" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+  awk -v v="$v" 'BEGIN { if (v < 3) v *= 100; if (v < 120 || v > 220) exit 1; printf "%d\n", v + 0.5 }'
+}
+
+ojos_de_estatura() { awk -v c="$1" -v r="$RESTA_OJOS_CM" 'BEGIN { printf "%.2f\n", (c - r) / 100 }'; }
+
+guardar_perfil() {   # CODIGO NOMBRE ESTATURA_CM OJOS_M [origen]
+  local d="$RAIZ/$1" f="$RAIZ/$1/perfil.txt" reg org
+  mkdir -p "$d"
+  reg="$(perfil_get "$f" registrado 2>/dev/null || true)"
+  org="${5:-$(perfil_get "$f" origen 2>/dev/null || true)}"
+  {
+    echo "codigo=$1"
+    echo "nombre=$2"
+    echo "estatura_cm=$3"
+    echo "ojos_m=$4"
+    echo "registrado=${reg:-$(date '+%Y-%m-%d %H:%M')}"
+    echo "modificado=$(date '+%Y-%m-%d %H:%M')"
+    [ -z "$org" ] || echo "origen=$org"
+    echo "# El nombre es solo para ti: ANDA y Drive usan el código. ojos_m es lo que usa ANDA (si se conoce la estatura: estatura - ${RESTA_OJOS_CM} cm)."
+  } > "$f.nuevo"
+  mv "$f.nuevo" "$f"
+}
+
+preguntar_estatura() {   # imprime los cm
+  local v cm
+  while :; do
+    read -r -p "Estatura de $CODIGO en cm (ej. 170): " v || die "sin respuesta"
+    if cm="$(estatura_a_cm "$v")"; then echo "$cm"; return; fi
+    echo "  No entiendo «${v}». Escribe la estatura en cm (entre 120 y 220)." >&2
+  done
+}
+
+preguntar_nombre() {   # imprime el nombre
+  local v
+  while :; do
+    read -r -p "Nombre de $CODIGO (solo para el archivo): " v || die "sin respuesta"
+    v="$(printf '%s' "$v" | tr -d '\t\r' | sed 's/^ *//; s/ *$//' | cut -c1-40)"
+    [ -n "$v" ] && { echo "$v"; return; }
+    echo "  Escribe un nombre." >&2
+  done
+}
+
+cargar_perfil() {   # define NOMBRE, ESTATURA y OJOS; pregunta siempre lo que falte
+  local f="$RAIZ/$CODIGO/perfil.txt" r cm nom nuevo=0 cambio=0 org=""
+  NOMBRE=""; ESTATURA=""; OJOS=""
+  if [ -f "$f" ]; then
+    NOMBRE="$(perfil_get "$f" nombre)"; ESTATURA="$(perfil_get "$f" estatura_cm)"; OJOS="$(perfil_get "$f" ojos_m)"
+    [[ "$OJOS" =~ ^[0-9]\.[0-9]{1,3}$ ]] || die "el perfil $f está dañado (ojos_m)"
+  else
+    nuevo=1; echo "$CODIGO no está registrado todavía."
+  fi
+  # Datos dados en la línea de comandos: mandan sobre lo guardado.
+  if [ -n "$NOMBRE_ARG" ] && [ "$NOMBRE_ARG" != "$NOMBRE" ]; then NOMBRE="$NOMBRE_ARG"; cambio=1; fi
+  if [ -n "$ESTATURA_ARG" ] && [ "$ESTATURA_ARG" != "$ESTATURA" ]; then ESTATURA="$ESTATURA_ARG"; OJOS="$(ojos_de_estatura "$ESTATURA")"; cambio=1; fi
+  # Lo que falte se pregunta; los ojos siempre salen de la estatura.
+  if [ -z "$NOMBRE" ]; then
+    [ -t 0 ] || { [ "$nuevo" = 0 ] || die "perfil nuevo sin terminal: usa --nombre y --estatura"; }
+    if [ -t 0 ]; then NOMBRE="$(preguntar_nombre)"; cambio=1; fi
+  fi
+  if [ -z "$ESTATURA" ]; then
+    if [ -t 0 ]; then
+      ESTATURA="$(preguntar_estatura)"; cambio=1
+      OJOS="$(ojos_de_estatura "$ESTATURA")"
+    elif [ "$nuevo" = 1 ]; then die "perfil nuevo sin terminal: usa --nombre y --estatura"; fi
+  fi
+  [ "$nuevo" = 0 ] || org="registrado en la prueba"
+  [ "$cambio" = 0 ] || guardar_perfil "$CODIGO" "$NOMBRE" "$ESTATURA" "$OJOS" "$org"
+  echo "Perfil de $CODIGO: ${NOMBRE:-sin nombre}, ${ESTATURA:+estatura $ESTATURA cm, }ojos a $OJOS m.$([ "$nuevo" = 1 ] && echo ' Guardado: no hará falta repetirlo.')"
+  if [ "$nuevo" = 0 ] && [ -t 0 ] && [ -z "$NOMBRE_ARG$ESTATURA_ARG" ] && [ -z "${ANDA_SIN_CONFIRMAR:-}" ]; then
+    read -r -p "Enter = continuar,  c = corregir nombre o estatura: " r || r=""
+    if [ "$r" = c ] || [ "$r" = C ]; then
+      read -r -p "Nombre [$NOMBRE] (Enter = igual): " nom || nom=""
+      nom="$(printf '%s' "$nom" | tr -d '\t\r' | sed 's/^ *//; s/ *$//' | cut -c1-40)"
+      [ -z "$nom" ] || NOMBRE="$nom"
+      read -r -p "Estatura en cm [${ESTATURA:-sin dato}] (Enter = igual): " cm || cm=""
+      if [ -n "$cm" ]; then
+        cm="$(estatura_a_cm "$cm")" || die "estatura no válida"
+        ESTATURA="$cm"; OJOS="$(ojos_de_estatura "$cm")"
+      fi
+      guardar_perfil "$CODIGO" "$NOMBRE" "$ESTATURA" "$OJOS" "corregido a mano"
+      echo "Guardado: $NOMBRE, ${ESTATURA} cm, ojos a $OJOS m."
+    fi
+  fi
+}
+
+pedir_codigo() {
+  if [ -z "$CODIGO_ARG" ]; then
+    [ -t 0 ] || die "indica quién eres: $(basename "$0") P03"
+    echo "Perfiles guardados: $(for d in "$RAIZ"/*/; do [ -f "$d/perfil.txt" ] && printf '%s ' "$(basename "$d")"; done)"
+    read -r -p "¿Quién eres? (código, ej. P03): " CODIGO_ARG || die "sin respuesta"
+  fi
+  CODIGO="$(normalizar_codigo "$CODIGO_ARG")" || die "«${CODIGO_ARG}» no vale como código. Usa P03, P12… (letras y números, sin espacios)"
+}
+
+# ---------------------------------------------------------------- placa
+
+version_label() {   # "macos-v0.3.6-rc.1-104-g33e2265[-dirty]" -> 33e2265[-dirty]
+  local s
+  s="$(printf '%s' "$1" | sed -n 's/.*-g\([0-9a-f]\{7,\}\).*/\1/p')"
+  [ -n "$s" ] || s="$(printf '%s' "$1" | tr -c 'A-Za-z0-9.\n' '-')"
+  case "$1" in *-dirty) s="$s-dirty" ;; esac
+  printf '%s' "$s"
+}
+
+preparar() {   # comprobaciones comunes antes de arrancar
+  connect
+  is_running && die "ya hay una toma en marcha. Termínala con: ./anda-musica stop"
+  remote 'grep -qs 35ca /sys/bus/usb/devices/*/idVendor' || die "no se ven las gafas VITURE por USB. Conéctalas y reintenta."
+  local s; s="$(strays)"
+  [ -z "$s" ] || { echo "$s"; die "quedaron procesos de ANDA LAB de antes (arriba). Avisa a Miguel."; }
+  VERSION_PLACA="$(remote 'cat ~/ANDA-LAB/VERSION')"
+  VER="$(version_label "$VERSION_PLACA")"
+  preparar_audio
+}
+
+comprobar_version() {   # avisa si la placa no tiene la versión base (pruebas-oficina/VERSION-FINAL)
+  local final="" r
+  [ -f "$RAIZ/VERSION-FINAL" ] && final="$(tr -d ' \n' < "$RAIZ/VERSION-FINAL")"
+  echo "Versión en la placa: $VER$([ "$VER" = "$final" ] && echo ' (la base)')"
+  echo "Música: la manda el teléfono (sin metrónomo)"
+  if [ -n "$final" ] && [ "$VER" != "$final" ]; then
+    echo "AVISO: la versión final es $final y la placa tiene $VER."
+    [ -z "${1:-}" ] || echo "       $1"
+    if [ -t 0 ]; then read -r -p "Enter = continuar, otra tecla = cancelar: " r || r=x; [ -z "$r" ] || die "cancelado"; fi
+  fi
+}
+
+esperar_anclaje() {   # devuelve 0 si ancló, 1 si el usuario canceló
+  local armed st key
+  armed=0
+  while [ "$armed" != 1 ]; do
+    st="$(board estado 2>/dev/null | head -1 || true)"
+    armed="$(printf '%s' "$st" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["armed"]))' 2>/dev/null || echo 0)"
+    [ "$armed" = 1 ] && break
+    is_running || { cancel_timer; die "ANDA LAB se cerró antes de anclar"; }
+    echo "Sin anclar todavía. Quieto, mirando al suelo.   r = recentrar   q = cancelar"
+    key=""; read -r -s -t 3 -n 1 key || true
+    case "$key" in r) board recentrar || true ;; q) return 1 ;; esac
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------- audio (el validado para anda-go)
+
+# Huellas de lo que se copia de ~/anda-audio-dp24 (versión S24_LE elegida el 15-dic).
+AUDIO_SHA_PY=77948bd678ea96e0784697cb3733eef42ae836c6f76ea345cc8f928df7b87d67
+AUDIO_SHA_SO=787cd8aa61dc94884d786d129547d7fa1bca4801ba79954422ec643040474b66
+
+audio_instalar() {   # copia los scripts a la placa (carpeta propia) si faltan o cambiaron
+  local src; src="$(cd "$(dirname "$(readlink -f "$0")")/../tools/oficina_audio" && pwd)"
+  local want have
+  want="$(cat "$src"/native.sh "$src"/metronomo "$src"/preparar | shasum -a 256 | cut -d' ' -f1)"
+  have="$(remote "cat $AUDIO_DIR/TOOLS.sha 2>/dev/null || true")"
+  if [ "$want" != "$have" ] || ! remote "test -f $AUDIO_DIR/cta.so"; then
+    echo "Instalando el metrónomo en la placa (~/anda-oficina-audio)..."
+    remote "set -e; D=\$HOME/anda-oficina-audio; S=\$HOME/anda-audio-dp24; mkdir -p \$D
+      [ \"\$(sha256sum \$S/anda_audio.py | cut -d' ' -f1)\" = $AUDIO_SHA_PY ] || { echo 'anda_audio.py de anda-audio-dp24 no es el validado' >&2; exit 1; }
+      [ \"\$(sha256sum \$S/cta.so | cut -d' ' -f1)\" = $AUDIO_SHA_SO ] || { echo 'cta.so de anda-audio-dp24 no es el validado' >&2; exit 1; }
+      cp \$S/anda_audio.py \$S/cta.so \$D/" || die "no pude copiar el audio validado desde ~/anda-audio-dp24"
+    COPYFILE_DISABLE=1 tar --no-xattrs -C "$src" -cf - native.sh metronomo preparar | ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" \
+      "tar -C $AUDIO_DIR -xf - && chmod +x $AUDIO_DIR/native.sh $AUDIO_DIR/metronomo $AUDIO_DIR/preparar" || die "no pude instalar el metrónomo"
+    remote "echo $want > $AUDIO_DIR/TOOLS.sha"
+  fi
+  remote "$AUDIO_DIR/preparar" >/dev/null || die "no pude preparar anda-lab-audio (¿cambió ~/ANDA-LAB/anda-lab?)"
+}
+
+preparar_audio() {
+  remote 'grep -q ArduinoImolaHPH /proc/asound/cards' \
+    || die "la placa no tiene salida de audio (ArduinoImolaHPH). Reinicia el servicio de audio, o usa: ./anda-go $CODIGO --sin-audio"
+  audio_instalar
+  remote "$AUDIO_DIR/metronomo parar" >/dev/null || true
+  preparar_musica
+  volumen_maximo
+  STARTCMD="$AUDIO_DIR/anda-lab-audio"
+}
+
+# El volumen físico de las gafas es independiente del programa: se deja siempre al máximo (8/8) antes de arrancar.
+volumen_maximo() {
+  # El SDK a veces no termina de cerrar aunque ya haya cambiado el volumen: se manda con límite de tiempo y se juzga por lo que imprime.
+  local out try
+  for try in 1 2 3; do
+    out="$(remote 'timeout -k 3 20 python3 ~/anda-audio-dp24/volumen.py 8 2>&1 | grep -a "olumen" || true')"
+    case "$out" in *"leído 8/8"*) echo "Volumen de las gafas: 8/8 (máximo)"; return 0 ;; esac
+    sleep 2
+  done
+  printf '%s\n' "$out"; die "no pude dejar el volumen de las gafas en 8/8. Reintenta."
+}
+
+board_start() { remote "${STARTCMD:-~/ANDA-LAB/anda-lab} $(printf '%q ' "$@")"; }
+
+# ---------------------------------------------------------------- música desde el teléfono
+
+musica_instalar() {   # dos archivos, solo si cambiaron
+  local src want; src="$(cd "$(dirname "$(readlink -f "$0")")/../tools/musica_ble" && pwd)"
+  want="$(cat "$src/musica" "$src/musica_ble.py" | shasum -a 256 | cut -d' ' -f1)"
+  [ "$(remote "cat $MUSICA_DIR/musica $MUSICA_DIR/musica_ble.py 2>/dev/null | sha256sum | cut -d' ' -f1" || true)" = "$want" ] && return 0
+  echo "Instalando la música en la placa (~/anda-musica)..."
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$src" -cf - musica musica_ble.py | ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" \
+    "mkdir -p $MUSICA_DIR && tar -C $MUSICA_DIR -xf - && chmod +x $MUSICA_DIR/musica" || die "no pude instalar la música"
+  [ "$(remote "cat $MUSICA_DIR/musica $MUSICA_DIR/musica_ble.py | sha256sum | cut -d' ' -f1")" = "$want" ] || die "la música no se copió bien a la placa"
+}
+
+preparar_musica() {   # todo lo que puede fallar, antes de ponerse las gafas
+  musica_instalar
+  remote 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active --quiet anda-ble-gatt' \
+    || die "el servicio Bluetooth del teléfono (anda-ble-gatt) no está en marcha en la placa"
+  remote "python3 $MUSICA_DIR/musica_ble.py --lista >/dev/null" || die "no pude leer ~/ANDA/Canciones en la placa"
+}
+
+iniciar_musica() {   # tras anclar; lo que pide el teléfono y lo que suena se ve aquí en directo
+  local name; name="$(remote 'cat ~/ANDA-LAB/ultima')"
+  if remote "$MUSICA_DIR/musica iniciar $NIVEL"; then
+    remote "printf 'condicion=musica-ble\nmetronomo=ninguno\nmusica=telefono\nnivel_db=$NIVEL\nmodo_video=C 1080p60 (cta.so)\ninicio_epoch=%s\n' \$(date +%s.%N) > ~/ANDA-LAB/sesiones/$name/audio.txt" || true
+    # termina solo cuando se para la música (--pid), así no queda nada colgado en la placa
+    ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 "$HOST" "$MUSICA_DIR/musica ver" 2>/dev/null > >(while IFS= read -r l; do echo "  ♪ $l"; done) &
+    VISOR=$!
+  else
+    echo "AVISO: la música NO arrancó; la sesión sigue solo con las líneas." >&2
+    remote "printf 'condicion=musica-ble\nmetronomo=fallo\n' > ~/ANDA-LAB/sesiones/$name/audio.txt" || true
+  fi
+}
+
+parar_musica() {
+  remote "$MUSICA_DIR/musica parar" >/dev/null || true
+  if [ -n "$VISOR" ]; then sleep 1; kill "$VISOR" 2>/dev/null || true; VISOR=""; fi
+}
+
+# ---------------------------------------------------------------- datos en el Mac
+
+campo_sesion() {   # SESION CLAVE -> valor en sesion.json de la placa
+  remote "sed -n 's/^ *\"$2\": \"\{0,1\}\([^\",]*\).*/\1/p' ~/ANDA-LAB/sesiones/$1/sesion.json | head -1"
+}
+
+# ---------------------------------------------------------------- sesión (igual que anda-go)
+
+GO_DIR='~/anda-go'   # en la placa; no toca ~/ANDA-LAB. El servicio BLE lee ~/anda-go/salida/ultima.json
+
+go_instalar() {   # un solo archivo, solo si cambió
+  local src want; src="$(cd "$(dirname "$(readlink -f "$0")")/../src/anda_ar_v03/anda_ar_v03" && pwd)/gait_session.py"
+  want="$(shasum -a 256 "$src" | cut -d' ' -f1)"
+  [ "$(remote "sha256sum $GO_DIR/gait_session.py 2>/dev/null | cut -d' ' -f1" || true)" = "$want" ] && return 0
+  echo "Instalando el resumen de marcha en la placa (~/anda-go)..."
+  ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "mkdir -p $GO_DIR/salida && cat > $GO_DIR/gait_session.py.nuevo && mv $GO_DIR/gait_session.py.nuevo $GO_DIR/gait_session.py" < "$src"
+  [ "$(remote "sha256sum $GO_DIR/gait_session.py | cut -d' ' -f1")" = "$want" ] || die "no pude instalar el resumen de marcha"
+}
+
+# Resume una sesión en la placa, copia el JSON al Mac, lo comprueba y solo entonces borra la sesión de la placa.
+go_resumir() {
+  local s="$1" code dest a b
+  case "$s" in ????-??-??_*_go) ;; *) echo "AVISO: «${s}» no es una sesión de anda-go; no la toco." >&2; return 1 ;; esac
+  remote "set -e; . ~/ANDA-LAB/lab.env; \"\$PYTHON_BIN\" $GO_DIR/gait_session.py ~/ANDA-LAB/sesiones/$s -o $GO_DIR/salida/$s.json; cp $GO_DIR/salida/$s.json $GO_DIR/salida/.u; mv $GO_DIR/salida/.u $GO_DIR/salida/ultima.json" \
+    || { echo "AVISO: no se pudo calcular el resumen; la sesión sigue en la placa. Reintenta: ./anda-musica pendientes" >&2; return 1; }
+  code="$(campo_sesion "$s" participante)"; [ -n "$code" ] || code="sin-perfil"
+  dest="$RAIZ/$code/resumenes-go"; mkdir -p "$dest"
+  remote "cat $GO_DIR/salida/$s.json" > "$dest/$s.json.nuevo" || true
+  a="$(shasum -a 256 < "$dest/$s.json.nuevo" | cut -d' ' -f1)"; b="$(remote "sha256sum < $GO_DIR/salida/$s.json | cut -d' ' -f1" || true)"
+  if [ "$a" != "$b" ] || ! python3 -m json.tool "$dest/$s.json.nuevo" >/dev/null 2>&1; then
+    rm -f "$dest/$s.json.nuevo"; echo "AVISO: la copia al Mac no coincide; la sesión sigue en la placa. Reintenta: ./anda-musica pendientes" >&2; return 1
+  fi
+  mv "$dest/$s.json.nuevo" "$dest/$s.json"
+  if [ "$REVISAR" = 1 ]; then   # guarda también el recorrido (pose y líneas, sin cámaras) para comparar con un conteo a mano
+    mkdir -p "$dest/revisar"
+    if remote "cd ~/ANDA-LAB/sesiones/$s && rm -rf cache && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS && tar -C .. -cf - $s" | tar -C "$dest/revisar" -xf - \
+      && ( cd "$dest/revisar/$s" && shasum -a 256 -c SHA256SUMS --quiet ); then echo "Recorrido guardado para revisar: $dest/revisar/$s"
+    else echo "AVISO: no se pudo copiar el recorrido; la sesión sigue en la placa. Reintenta: ./anda-musica pendientes --revisar" >&2; return 1; fi
+  fi
+  remote "rm -rf ~/ANDA-LAB/sesiones/$s" || true
+  echo; echo "Resumen guardado: $dest/$s.json"
+}
+
+go_pendientes() {
+  local s n=0 fallos=0
+  for s in $(remote 'cd ~/ANDA-LAB/sesiones 2>/dev/null && ls -1d *_go 2>/dev/null || true'); do
+    n=$((n + 1)); echo; echo "--- $s"; go_resumir "$s" || fallos=$((fallos + 1))
+  done
+  [ "$n" -gt 0 ] || [ "${1:-}" = callado ] || echo "No hay sesiones de anda-go pendientes en la placa."
+  return "$fallos"
+}
+
+finish_go() {
+  trap '' INT TERM HUP
+  set +e
+  echo; echo "Terminando la sesión..."
+  parar_musica
+  board stop >/dev/null || { echo "AVISO: no pude confirmar la parada por Wi-Fi; la placa se detiene sola al cumplirse el tiempo. Después: ./anda-musica pendientes" >&2; exit 1; }
+  cancel_timer || true
+  echo; echo "=== Resumen de la sesión ==="
+  go_resumir "$(remote 'cat ~/ANDA-LAB/ultima' 2>/dev/null)" || exit 1
+  voz "Sesión guardada"
+}
+
+go() {
+  pedir_codigo
+  echo; echo "=== ANDA · música desde el teléfono y resumen de marcha ==="
+  cargar_perfil
+  preparar
+  go_instalar
+  comprobar_version
+  go_pendientes callado || true
+  local secs=$(( MINUTOS * 60 )) need=$(( 150 + MINUTOS * 8 )) mb; mb="$(free_mb)"
+  [ "$mb" -ge "$need" ] || die "poco espacio en la placa ($mb MB; hacen falta $need para $MINUTOS min)"
+  echo; echo "Perfil $CODIGO · ojos $OJOS m · hasta $MINUTOS min"
+  echo "Gafas puestas, de pie, mirando al suelo hacia donde vas a caminar, QUIETO hasta que diga ANCLADO."
+  set_timer $(( secs + MARGEN ))
+  trap 'finish_go; exit 130' INT TERM HUP
+  command -v caffeinate >/dev/null && caffeinate -i -w $$ &
+  board_start start --participante "$CODIGO" --prueba go --ojos "$OJOS" --sin-grabar --sin-subir || { cancel_timer; die "no arrancó"; }
+  if ! esperar_anclaje; then finish_go; return 0; fi
+  iniciar_musica
+  set_timer "$(( secs + 3 ))"
+  echo; echo ">>> ANDA EN MARCHA. Elige la música en el teléfono.   r = recentrar   Enter o q = terminar y ver el resumen"
+  voz "Anclado. Camina"
+  local end=$(( $(date +%s) + secs )) now key last=0
+  while now=$(date +%s); [ "$now" -lt "$end" ]; do
+    key="x"
+    if [ -t 0 ]; then
+      if read -r -s -t 1 -n 1 key; then [ -n "$key" ] || key=q; else key=""; fi
+    else sleep 1; key=""; fi
+    case "$key" in
+      r) board recentrar || echo "No se pudo recentrar" ;;
+      q) break ;;
+    esac
+    if [ $(( now - last )) -ge 15 ]; then
+      last=$now
+      is_running || { echo "ANDA ya no está en marcha"; break; }
+    fi
+  done
+  finish_go
+}
+
+# ---------------------------------------------------------------- entrada
+
+REVISAR=0 STARTCMD="" VISOR="" NIVEL=-21 CODIGO_ARG="" NOMBRE_ARG="" ESTATURA_ARG="" MINUTOS=15 sub=""
+case "${1:-}" in pendientes|stop|lista) sub="$1"; shift ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --estatura) [ $# -ge 2 ] || die "falta el valor de --estatura"; ESTATURA_ARG="$(estatura_a_cm "$2")" || die "estatura no válida: $2"; shift 2 ;;
+    --nombre) [ $# -ge 2 ] || die "falta el valor de --nombre"; NOMBRE_ARG="$2"; shift 2 ;;
+    --minutos) [ $# -ge 2 ] || die "falta el valor de --minutos"; MINUTOS="$2"; shift 2 ;;
+    --nivel) [ $# -ge 2 ] || die "falta el valor de --nivel"; NIVEL="$2"; shift 2 ;;
+    --revisar) REVISAR=1; shift ;;
+    -h|--help|ayuda) sed -n '2,12p' "$0"; exit 0 ;;
+    -*) die "opción desconocida: $1" ;;
+    *) [ -z "$CODIGO_ARG" ] || die "sobra «${1}»"; CODIGO_ARG="$1"; shift ;;
+  esac
+done
+[[ "$MINUTOS" =~ ^[0-9]+$ ]] && [ "$MINUTOS" -ge 1 ] && [ "$MINUTOS" -le 60 ] || die "--minutos entre 1 y 60"
+[[ "$NIVEL" =~ ^-[0-9]+$ ]] && [ "$NIVEL" -ge -40 ] && [ "$NIVEL" -le -12 ] || die "--nivel entre -40 y -12"
+
+case "$sub" in
+  stop) connect; remote "$MUSICA_DIR/musica parar" || true; board stop; cancel_timer ;;
+  lista) connect; musica_instalar; remote "python3 $MUSICA_DIR/musica_ble.py --lista" ;;
+  pendientes) connect; is_running && die "hay una sesión en marcha"; go_instalar; go_pendientes ;;
+  *) go ;;
+esac
