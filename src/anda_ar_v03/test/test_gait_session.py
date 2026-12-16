@@ -161,5 +161,6 @@ def test_pendientes_y_fallo_conserva_la_sesion(placa):
     (h / "ANDA-LAB/lab.env").write_text("PYTHON_BIN=/usr/bin/false\n")
     r = correr("pendientes"); assert r.returncode != 0 and s.exists() and not list(salida.glob("*.json"))
     (h / "ANDA-LAB/lab.env").write_text(f"PYTHON_BIN={sys.executable}\n")
-    r = correr("pendientes"); assert r.returncode == 0, r.stdout + r.stderr
+    r = correr("pendientes", "--revisar"); assert r.returncode == 0, r.stdout + r.stderr
+    assert (salida / "revisar" / s.name / "motor.jsonl").stat().st_size > 1000
     assert not s.exists() and otra.exists() and len(list(salida.glob("*.json"))) == 1

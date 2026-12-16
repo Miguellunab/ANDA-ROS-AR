@@ -9,7 +9,7 @@
 # Apoyo (solo anda-probar):  anda-probar perfiles | estado | subir
 # Metrónomo: fijo, timbre Madera, 50 BPM en los cuatro comandos. Cambiar: --bpm N   Sin sonido: --sin-audio
 # Opciones:  --estatura CM  --prueba NOMBRE  --duracion S   (anda-demo y anda-go: --estatura CM  --minutos N)
-# Apoyo (solo anda-go):  anda-go pendientes   recoge los resúmenes de sesiones que se cortaron
+# Apoyo (solo anda-go):  anda-go pendientes   recoge los resúmenes de sesiones que se cortaron;  --revisar   guarda también el recorrido
 #
 # No modifica nada instalado en la placa: usa ~/ANDA-LAB/anda-lab tal como está.
 set -euo pipefail
@@ -475,6 +475,12 @@ go_resumir() {
     rm -f "$dest/$s.json.nuevo"; echo "AVISO: la copia al Mac no coincide; la sesión sigue en la placa. Reintenta: ./anda-go pendientes" >&2; return 1
   fi
   mv "$dest/$s.json.nuevo" "$dest/$s.json"
+  if [ "$REVISAR" = 1 ]; then   # guarda también el recorrido (pose y líneas, sin cámaras) para comparar con un conteo a mano
+    mkdir -p "$dest/revisar"
+    if remote "cd ~/ANDA-LAB/sesiones/$s && rm -rf cache && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS && tar -C .. -cf - $s" | tar -C "$dest/revisar" -xf - \
+      && ( cd "$dest/revisar/$s" && shasum -a 256 -c SHA256SUMS --quiet ); then echo "Recorrido guardado para revisar: $dest/revisar/$s"
+    else echo "AVISO: no se pudo copiar el recorrido; la sesión sigue en la placa. Reintenta: ./anda-go pendientes --revisar" >&2; return 1; fi
+  fi
   remote "rm -rf ~/ANDA-LAB/sesiones/$s" || true
   echo; echo "Resumen guardado: $dest/$s.json"
 }
@@ -601,7 +607,7 @@ auditoria() {
 # ---------------------------------------------------------------- entrada
 
 modo="${1:-}"; shift || true
-AUDITORIA_COMPLETA=0 AUDIO=1 VOL=1 MODOC=1 SONIDO=1 COND=completo BPM=$BPM_FIJO STARTCMD="" CODIGO_ARG="" NOMBRE_ARG="" ESTATURA_ARG="" PRUEBA_ARG="" DURACION_ARG="" MINUTOS=15 DURACION=60 PRUEBA=marcha-pasillo LIBRE=0
+AUDITORIA_COMPLETA=0 AUDIO=1 REVISAR=0 VOL=1 MODOC=1 SONIDO=1 COND=completo BPM=$BPM_FIJO STARTCMD="" CODIGO_ARG="" NOMBRE_ARG="" ESTATURA_ARG="" PRUEBA_ARG="" DURACION_ARG="" MINUTOS=15 DURACION=60 PRUEBA=marcha-pasillo LIBRE=0
 case "$modo" in probar|demo|go) ;; libre) modo=probar; LIBRE=1; MINUTOS=10 ;; *) die "uso interno: anda-oficina probar|demo|libre|go ..." ;; esac
 
 sub=""
@@ -617,6 +623,7 @@ while [ $# -gt 0 ]; do
     --solo-volumen) VOL=1; MODOC=0; SONIDO=0; COND=solo-volumen; shift ;;      # auditoría: solo el ajuste de volumen
     --solo-modo-c) VOL=1; MODOC=1; SONIDO=0; COND=volumen+modoC; shift ;;     # auditoría: volumen + modo de vídeo C, sin sonido
     --completa) AUDITORIA_COMPLETA=1; shift ;;
+    --revisar) [ "$modo" = go ] || die "--revisar es solo de anda-go"; REVISAR=1; shift ;;
     --nombre) [ $# -ge 2 ] || die "falta el valor de --nombre"; NOMBRE_ARG="$2"; shift 2 ;;
     --prueba) [ $# -ge 2 ] || die "falta el valor de --prueba"; PRUEBA_ARG="$2"; shift 2 ;;
     --duracion) [ $# -ge 2 ] || die "falta el valor de --duracion"; DURACION_ARG="$2"; shift 2 ;;

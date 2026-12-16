@@ -5,6 +5,7 @@ marcha. **Sin probar todavía en la placa ni con las gafas**: validado con tomas
 
     ./anda-go P01                 Enter o q = terminar y ver el resumen;  r = recentrar
     ./anda-go P01 --minutos 5     máximo (por defecto 15)
+    ./anda-go P01 --revisar       guarda también el recorrido (pose, sin cámaras) para comparar con un conteo a mano
     ./anda-go pendientes          recoge el resumen si se cortó el Wi-Fi
 
 No cambia nada de `~/ANDA-LAB` (`cb26949`). En la placa crea `~/anda-go/`: `gait_session.py` (un archivo, solo numpy) y `salida/`.
