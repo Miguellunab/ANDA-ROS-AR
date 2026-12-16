@@ -266,3 +266,30 @@ def test_con_la_pose_en_los_ojos_el_suelo_es_el_mismo(tmp_path):
             assert core._z_upright(np.array([0.0, 0.0, eye_z]), quat) == pytest.approx(-down, abs=1e-6)
     finally:
         rt.close()
+
+
+# ---- vibración del altavoz (16-dic)
+@pytest.mark.parametrize("filtro,cruda,lp,manipulando", [
+    (False, 4500.0, 40.0, True),    # el fallo: el metrónomo parecía una mano en las gafas
+    (True, 4500.0, 40.0, False),    # con el filtro, caminar con sonido es caminar
+    (True, 4500.0, 600.0, True),    # una mano de verdad se sigue viendo, también con sonido
+    (True, 4500.0, None, True),     # app nativa antigua, sin jerk_lp: como siempre
+    (False, 100.0, 600.0, False),   # apagado, el dato nuevo no cambia nada
+])
+def test_vibracion_del_metronomo_no_es_manipular_las_gafas(filtro, cruda, lp, manipulando):
+    core = make_core(vibration_filter_enabled=filtro)
+    for i in range(30):
+        core.ingest_imu_agg([0.0, 9.72, 0.0], 0.05, cruda, 33, i / 30, lp)
+    m = core.motion_filter.update(np.zeros(2), np.array([0.0, 0.0, 0.0, 1.0]), np.array([1.0, 0.0]), 29 / 30)
+    assert m.is_handling is manipulando
+
+
+def test_vibracion_va_encendida_y_se_apaga_en_marcha(runtime):
+    assert runtime.spatial_core.cfg.vibration_filter_enabled
+    runtime.handle_control_dict({"cmd": "lab_mejora", "name": "vibracion", "on": False})
+    assert not runtime.spatial_core.cfg.vibration_filter_enabled
+    pkt = {"pose": [0, 0, 0, 1, 0, 0, 0], "mono_ns": 10**9, "gen": 1, "status": 0, "imu_agg": [0, 9.72, 0, 0.05, 4500.0, 33], "jerk_lp": 40.0}
+    runtime.handle_control_dict({"cmd": "lab_mejora", "name": "vibracion", "on": True})
+    runtime._optimized = False
+    runtime.ingest_pose_packet(pkt, 1.0)   # el dato llega del paquete UDP al filtro de movimiento
+    assert runtime.spatial_core.motion_filter._jerk_hist[-1][1] == pytest.approx(40.0 * 850.0 / 300.0)

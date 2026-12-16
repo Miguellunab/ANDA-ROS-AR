@@ -181,6 +181,9 @@ class SpatialDevConfig:
     down_gaze_fade_s: float = 0.16
     neck_lever_arm_m: float = 0.13
     handling_jerk_thresh: float = 850.0
+    # Con metrónomo en las gafas: usar la sacudida filtrada a 40 Hz que manda la app nativa, con su propio umbral.
+    vibration_filter_enabled: bool = False
+    handling_jerk_lp_thresh: float = 300.0
     gaze_anticipate_deg: float = 28.0
     gaze_anticipate_hold_s: float = 0.65
     gaze_anticipate_max_omega_rads: float = 0.35
@@ -373,6 +376,8 @@ class AndaCalibrationConfig:
                 "down_gaze_fade_s": self.spatial_dev.down_gaze_fade_s,
                 "neck_lever_arm_m": self.spatial_dev.neck_lever_arm_m,
                 "handling_jerk_thresh": self.spatial_dev.handling_jerk_thresh,
+                "vibration_filter_enabled": self.spatial_dev.vibration_filter_enabled,
+                "handling_jerk_lp_thresh": self.spatial_dev.handling_jerk_lp_thresh,
                 "gaze_anticipate_deg": self.spatial_dev.gaze_anticipate_deg,
                 "gaze_anticipate_hold_s": self.spatial_dev.gaze_anticipate_hold_s,
                 "gaze_anticipate_max_omega_rads": self.spatial_dev.gaze_anticipate_max_omega_rads,
@@ -560,6 +565,8 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         down_gaze_fade_s=float(sdev_raw.get("down_gaze_fade_s", 0.16)),
         neck_lever_arm_m=float(sdev_raw.get("neck_lever_arm_m", 0.13)),
         handling_jerk_thresh=float(sdev_raw.get("handling_jerk_thresh", 850.0)),
+        vibration_filter_enabled=bool(sdev_raw.get("vibration_filter_enabled", False)),
+        handling_jerk_lp_thresh=float(sdev_raw.get("handling_jerk_lp_thresh", 300.0)),
         gaze_anticipate_deg=float(sdev_raw.get("gaze_anticipate_deg", 28.0)),
         gaze_anticipate_hold_s=float(sdev_raw.get("gaze_anticipate_hold_s", 0.65)),
         gaze_anticipate_max_omega_rads=float(sdev_raw.get("gaze_anticipate_max_omega_rads", 0.35)),

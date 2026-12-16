@@ -66,8 +66,9 @@ MEJORAS: Dict[str, Dict[str, Tuple[Any, Any]]] = {  # campo de spatial_dev: (apa
     "quieto": {"gaze_body_turn_deg": (0.0, 75.0)},
     "firme": {"heading_confirm_s": (0.25, 0.6)},
     "escala": {"floor_vio_scale": (1.0, 0.967)},
+    "vibracion": {"vibration_filter_enabled": (False, True)},   # 16-dic: el metrónomo no cuenta como tocar las gafas
 }
-MEJORAS_POR_DEFECTO = ("postura", "rejilla", "rumbo", "mirada")
+MEJORAS_POR_DEFECTO = ("postura", "rejilla", "rumbo", "mirada", "vibracion")
 
 
 def parse_mejoras(text: str) -> List[str]:

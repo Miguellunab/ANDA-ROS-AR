@@ -58,6 +58,7 @@ using XRCameraProviderHandle = void*;
 #include "../../viture_bridge/include/anda_spatial_fusion.hpp"
 #include "carina_tracking.hpp"
 #include "lite_pose.hpp"
+#include "vibration_filter.hpp"
 #include "../../viture_bridge/include/anda_remote_diag.hpp"
 
 #ifndef M_PI
@@ -258,6 +259,8 @@ struct ImuState {
     double imu_acc_sum[3] = {0.0, 0.0, 0.0};
     double imu_gyr_sq_sum = 0.0;
     double imu_jerk_max = 0.0;
+    double imu_jerk_lp_max = 0.0;              // igual, sin la vibracion del altavoz (vibration_filter.hpp)
+    anda_vibration::JerkLowpass jerk_lp;
     uint32_t imu_agg_count = 0;
     float imu_prev_acc[3] = {0.0f, 0.0f, 0.0f};
     uint64_t imu_prev_ns = 0;
@@ -528,6 +531,7 @@ static void imu_cb(float* imu, double ts) {
                   + static_cast<double>(imu[4]) * imu[4]
                   + static_cast<double>(imu[5]) * imu[5];
         g_imu.imu_gyr_sq_sum += g2;
+        if (std::isfinite(ts)) g_imu.imu_jerk_lp_max = std::max(g_imu.imu_jerk_lp_max, g_imu.jerk_lp.push(ts, imu));
         if (g_imu.imu_prev_ns != 0) {
             double dt = static_cast<double>(now_ns - g_imu.imu_prev_ns) * 1e-9;
             if (dt >= 0.0002 && dt <= 0.05) {
@@ -1303,6 +1307,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
     double tx_acc_sum[3] = {0.0, 0.0, 0.0};
     double tx_gyr_sq = 0.0;
     double tx_jerk_max = 0.0;
+    double tx_jerk_lp = 0.0;
     uint32_t tx_agg_n = 0;
 
     auto hide_lines_now = [&]() {
@@ -1665,7 +1670,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
         float imu_copy[6] = {};
         double imu_ts_copy = 0.0;
         double agg_ax = 0.0, agg_ay = 0.0, agg_az = 0.0;
-        double agg_gyr_rms = 0.0, agg_jerk_max = 0.0;
+        double agg_gyr_rms = 0.0, agg_jerk_max = 0.0, agg_jerk_lp = 0.0;
         uint32_t agg_n = 0;
         {
             std::lock_guard<std::mutex> lk(g_imu.mtx);
@@ -1679,11 +1684,13 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                 agg_az = g_imu.imu_acc_sum[2] * inv_n;
                 agg_gyr_rms = std::sqrt(g_imu.imu_gyr_sq_sum * inv_n);
                 agg_jerk_max = g_imu.imu_jerk_max;
+                agg_jerk_lp = g_imu.imu_jerk_lp_max;
                 g_imu.imu_acc_sum[0] = 0.0;
                 g_imu.imu_acc_sum[1] = 0.0;
                 g_imu.imu_acc_sum[2] = 0.0;
                 g_imu.imu_gyr_sq_sum = 0.0;
                 g_imu.imu_jerk_max = 0.0;
+                g_imu.imu_jerk_lp_max = 0.0;
                 g_imu.imu_agg_count = 0;
             }
         }
@@ -1693,6 +1700,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             tx_acc_sum[2] += agg_az * agg_n;
             tx_gyr_sq += agg_gyr_rms * agg_gyr_rms * agg_n;
             tx_jerk_max = std::max(tx_jerk_max, agg_jerk_max);
+            tx_jerk_lp = std::max(tx_jerk_lp, agg_jerk_lp);
             tx_agg_n += agg_n;
         }
         double acc_mag_cur = (agg_n > 0)
@@ -2082,6 +2090,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
             if (send_udp_now) {
                 // IMU agregado desde el ultimo envio (acumulado vuelta a vuelta; ver tx_*)
                 double agg_ax_t = 0.0, agg_ay_t = 0.0, agg_az_t = 0.0, agg_gyr_rms_t = 0.0, agg_jerk_t = 0.0;
+                const double agg_jerk_lp_t = tx_jerk_lp;
                 uint32_t agg_n_t = tx_agg_n;
                 if (agg_n_t > 0) {
                     double inv_n = 1.0 / static_cast<double>(agg_n_t);
@@ -2094,6 +2103,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                 tx_acc_sum[0] = tx_acc_sum[1] = tx_acc_sum[2] = 0.0;
                 tx_gyr_sq = 0.0;
                 tx_jerk_max = 0.0;
+                tx_jerk_lp = 0.0;
                 tx_agg_n = 0;
 
                 double dt_tx = std::chrono::duration<double>(now - last_drift_check_tp).count();
@@ -2129,7 +2139,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         "\"pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                         "\"raw_pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                         "\"imu\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],\"imu_ts\":%.4f,"
-                        "\"imu_agg\":[%.5f,%.5f,%.5f,%.5f,%.2f,%u],"
+                        "\"imu_agg\":[%.5f,%.5f,%.5f,%.5f,%.2f,%u],\"jerk_lp\":%.2f,"
                         "\"status\":%d,\"fusion\":[%d,%d,%d,%.2f,%.3f,%.2f,%.3f],"
                         "\"imu_count\":%llu,\"stereo_count\":%llu,\"rgb_count\":%llu}",
                         static_cast<unsigned long long>(sample_mono_ns),
@@ -2140,7 +2150,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                         rel_out[0], rel_out[1], rel_out[2], rel_out[3], rel_out[4], rel_out[5], rel_out[6],
                         pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6],
                         imu_copy[0], imu_copy[1], imu_copy[2], imu_copy[3], imu_copy[4], imu_copy[5], imu_ts_copy,
-                        agg_ax_t, agg_ay_t, agg_az_t, agg_gyr_rms_t, agg_jerk_t, agg_n_t,
+                        agg_ax_t, agg_ay_t, agg_az_t, agg_gyr_rms_t, agg_jerk_t, agg_n_t, agg_jerk_lp_t,
                         status,
                         g_fusion ? (fusion_live ? 1 : 2) : 0, fused_ok ? 1 : 0, fus.flags,
                         fus.dev_m * 1000.0, fus.dev_deg, fus.innov_m * 1000.0, fus.innov_deg,
@@ -2233,7 +2243,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     "\"pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                     "\"raw_pose\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],"
                     "\"imu\":[%.5f,%.5f,%.5f,%.5f,%.5f,%.5f],\"imu_ts\":%.4f,"
-                    "\"imu_agg\":[%.5f,%.5f,%.5f,%.5f,%.2f,%u],"
+                    "\"imu_agg\":[%.5f,%.5f,%.5f,%.5f,%.2f,%u],\"jerk_lp\":%.2f,"
                     "\"status\":1,\"imu_count\":%llu,\"stereo_count\":%llu,\"rgb_count\":%llu}",
                     static_cast<unsigned long long>(sample_mono_ns),
                     static_cast<unsigned long long>(seq_hb), t_sec,
@@ -2241,7 +2251,7 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                     rel_hb[0], rel_hb[1], rel_hb[2], rel_hb[3], rel_hb[4], rel_hb[5], rel_hb[6],
                     raw_copy[0], raw_copy[1], raw_copy[2], raw_copy[3], raw_copy[4], raw_copy[5], raw_copy[6],
                     imu_copy[0], imu_copy[1], imu_copy[2], imu_copy[3], imu_copy[4], imu_copy[5], imu_ts_copy,
-                    agg_ax, agg_ay, agg_az, agg_gyr_rms, agg_jerk_max, agg_n,
+                    agg_ax, agg_ay, agg_az, agg_gyr_rms, agg_jerk_max, agg_n, agg_jerk_lp,
                     static_cast<unsigned long long>(g_state.imu_cb_count.load()),
                     static_cast<unsigned long long>(g_state.stereo_cb_count.load()),
                     static_cast<unsigned long long>(g_state.rgb_cb_count.load()));
