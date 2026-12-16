@@ -79,6 +79,11 @@ Los de más caen con el pie quieto en el suelo, en apoyos largos (~1,2 s): el cu
 de los pasos, pero la longitud media sí se queda corta (35 cm frente a ~41). Exigir una señal más fuerte no lo arregla: lo que limpia a P04
 (33 de 32) baja los pasos cortos detectados de 97 a 78 % (`debiles.py`). **Sin corregir.** Pista: usar el lado del pie (IMU) o la fase del apoyo.
 
+**P04, segunda sesión (16-dic 14:56, `anda-go`, con la corrección del arranque ya en la placa):** 75 pasos, 33,3 m, 49 pasos/min, 46 cm. Ritmo limpio en
+recto (uno cada ~1,2 s; solo el de 101,5 s es dudoso); huecos de 2–3 s en los giros, donde seguramente faltan pasos. Sin cámaras ni conteo a mano.
+El motor perdió el seguimiento en los tres giros hechos en el mismo extremo del cuarto (x≈-1,8, y≈-0,6; pared lisa y puerta oscura muy cerca), el
+mismo sitio que en la toma de las 14:53, y en ninguno de los dos del otro extremo.
+
 **Los tres contadores** (`contadores.py`, 555 pasos; CPU de un núcleo del Mac, falta medirla en la placa):
 
 | Contador | Bien | Perdidos / dobles | Cadencia local, error mediano | CPU |
