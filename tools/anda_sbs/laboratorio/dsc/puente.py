@@ -88,10 +88,10 @@ def restore(b,s):
         raise RuntimeError(f'Diferencias al restaurar {missing}')
     print('Restauración exacta de los registros de vídeo',flush=True)
 
-def configure(b,s,pps,ratio):
+def configure(b,s,pps,ratio,antes=None,k=0x37):
     # Analogix DSI_DSC_Configuration. Mantener los bits reservados del firmware.
     h=struct.unpack('<HHHHH',b.read(PPS,0x19,10))
-    if h not in ((1334,1280,22,4,28),(2000,1920,32,5,43)) or h[1]*ratio!=3840:
+    if h not in ((1334,1280,22,4,28),(1468,1280,59,30,99),(2000,1920,32,5,43)) or h[1]*ratio!=3840:
         raise RuntimeError(f'DSI inesperado {h}')
     if s[RX,0x40]!=b'\x40' or s[RX,0x28]!=b'\x20' or s[PHY,15]!=b'\x80':
         raise RuntimeError('Estado inicial inesperado')
@@ -99,7 +99,9 @@ def configure(b,s,pps,ratio):
     v=struct.pack('<HHBBB',1130,1080,9,5,36)
     b.write(TX,0x12,v)
     b.write(TX,0x19,struct.pack('<5H',*(i*ratio for i in h)))
-    out=bytearray(struct.pack('<5H',4000,3840,64,10,86))
+    # El borrado corto se corrige al EDID. El largo sale tal cual lo fuerza Analogix.
+    salida=(4404,3840,177,90,297) if h[0]==1468 else (4000,3840,64,10,86)
+    out=bytearray(struct.pack('<5H',*salida))
     for i in (5,7,9):
         out[i]|=s[RX,0x50][i]&0xf0
     b.write(RX,0x50,out)
@@ -110,10 +112,16 @@ def configure(b,s,pps,ratio):
     if b''.join(b.read(PPS,128+i,16) for i in range(0,128,16))!=pps:
         raise RuntimeError('PPS no verificado')
     b.write(RX,0x40,0x41)
-    b.write(RX,0x25,struct.pack('<H',271))
-    # 27 MHz * (0xe20000 / 0x0b4000) / 2 = 271.2 MHz
-    b.write(PHY,0x1e,bytes.fromhex('e200000b4000'))
-    b.write(PHY,0x1b,0x37)
+    # 27 MHz * M / N / 2. Mantener N y redondear M (24 bits).
+    khz=298590 if h[0]==1468 else 271200
+    n=0x0b4000
+    m=round(khz*2*n/27000)
+    b.write(RX,0x25,struct.pack('<H',khz//1000))
+    b.write(PHY,0x1e,m.to_bytes(3,'big')+n.to_bytes(3,'big'))
+    b.write(PHY,0x1b,k)
     b.write(PHY,0x33,(s[PHY,0x33][0]&15)|0x10)
+    if antes:
+        # Analogix reinicia el receptor MIPI con los paquetes DSC ya presentes.
+        antes()
     latch(b,s[PHY,0x2a][0],s[PHY,0x2a][1],0x80)
     # El banco habilita vídeo después de verificar DSI y framebuffer.

@@ -13,8 +13,14 @@ static u32 anda_packet_ctrl(const struct drm_display_mode *m, unsigned int reque
 		return 0;
 
 	if (ratio == 3) {
-		if (m->hdisplay != 1280 || m->hsync_start != 1302 ||
-		    m->hsync_end != 1306 || m->htotal != 1334 || m->clock != 90445)
+		/* Borrado corto (22/4/28) o el que fuerza Analogix con DSC,
+		 * 177/90/297 en la salida, 59/30/99 comprimido. */
+		bool corto = m->hsync_start == 1302 && m->hsync_end == 1306 &&
+			     m->htotal == 1334 && m->clock == 90445;
+		bool largo = m->hsync_start == 1339 && m->hsync_end == 1369 &&
+			     m->htotal == 1468 && m->clock == 99530;
+
+		if (m->hdisplay != 1280 || (!corto && !largo))
 			return 0;
 	} else if (ratio == 2) {
 		/* Distinguish the carrier from the normal 135600 kHz 2D mode. */

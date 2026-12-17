@@ -65,18 +65,23 @@ static int change(bool restore)
 		ret = old == 0xb00 ? 0 : -EBUSY;
 		goto unmap;
 	} else {
+		const struct drm_display_mode *m = NULL;
+		u32 start;
+
 		drm_for_each_crtc(crtc, drm) {
-			if (crtc->state && crtc->state->active)
-				ctrl = anda_packet_ctrl(&crtc->state->mode, request);
+			if (crtc->state && crtc->state->active) {
+				m = &crtc->state->mode;
+				ctrl = anda_packet_ctrl(m, request);
+			}
 		}
 		if (!ctrl || old != 0xb00 || av != 0x04610029 ||
 		    readl(base + REG_DSI_CTRL) != 0x1f3 ||
 		    readl(base + REG_DSI_VID_CFG0) != 0x10009030)
 			goto unmap;
-		if (request / 10 == 3) {
-			if (ah != 0x05200020 || total != 0x04690535)
-				goto unmap;
-		} else if (ah != 0x07b00030 || total != 0x046907cf)
+		/* El transporte debe corresponder exactamente al modo DRM. */
+		start = m->htotal - m->hsync_start;
+		if (ah != ((start + m->hdisplay) << 16 | start) ||
+		    total != ((u32)(m->vtotal - 1) << 16 | (m->htotal - 1)))
 			goto unmap;
 	}
 	writel(ctrl, base + REG_DSI_VIDEO_COMPRESSION_MODE_CTRL);
