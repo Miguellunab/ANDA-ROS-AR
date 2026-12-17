@@ -31,7 +31,7 @@ static rcs RC[NG];
 typedef struct { int16_t ql[4],nql[4],off[4],hq[4]; } qps;
 static qps QP[16] __attribute__((aligned(32)));
 static uint8_t RNG[RCM+1];   /* rango según lleno del modelo + 8192 */
-enum { MM=16, NMEMO=4096, CAP=512 };
+enum { MM=16, NMEMO=4096, CAP=416 };
 /* Ventanas de MM grupos en las que el control de tasa es uniforme: límites para comprobarlo. */
 typedef struct { int16_t tmin,tmax; uint8_t smin,smax,uni; } ven;   /* uni: grupos seguidos con las mismas constantes */
 static ven VE[NG];
@@ -313,6 +313,9 @@ static int plano(dscr*s,est*e,const uint16_t*o,int g,int x,int nx,const int K[3]
     const int n=imin(imin(borde?nx/3:nx/3-7,MM),w->uni),fin=borde?imin(nx/3,24):24;
     #define PASO(N) do{const int z=N;emp+=plano_paso(e,0,0,o,g,x,3*z,primero,K);x+=3*z;nx-=3*z;g+=z;goto sigue;}while(0)
     if(n<1)PASO(w->uni?nx/3:imin(nx/3,MM));
+    /* Restos sin efecto: fuera de la clave. */
+    if(e->firstFlat<0)e->flatType=0;
+    if(e->pFirstFlat<0)e->pFlatType=0;
     const int fc=imin(e->full,CAP);
     const uint32_t k0=fc|e->stQp<<10|e->prevQp<<14|e->prevPQ<<18|R<<22|e->ichSel<<26|(g&3)<<27|primero<<29|RC[g].force<<30;
     const uint32_t k1=e->rcPrev|e->pred[0]<<8|e->pred[1]<<12|e->pred[2]<<16|(e->firstFlat+1)<<20|(e->pFirstFlat+1)<<23|e->flatType<<26|e->pFlatType<<27;

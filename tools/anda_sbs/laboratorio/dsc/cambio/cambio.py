@@ -1,0 +1,372 @@
+"""Prueba aislada: alternar desde la terminal entre el menú por ojo (Full SBS) y líneas al azar (2D 1080p).
+
+  python3 -B cambio.py --comprobar              sin tocar el vídeo
+  python3 -B cambio.py --banco-sin-usuario      la prueba
+No usa ni modifica ANDA. Mantiene abiertas la pantalla y la sesión USB para que no aparezca la consola entre cambios.
+"""
+import argparse,ctypes as c,fcntl,json,mmap,os,random,select,signal,subprocess,sys,termios,threading,time,tty
+from pathlib import Path
+from PIL import Image,ImageDraw
+AQUI=Path(__file__).resolve().parent
+sys.path[:0]=[str(AQUI/'base'),str(Path.home()/'anda-servicio')]
+import kms
+from kms import drm,ref,u32,u64,check
+from limite import timing
+from calibrar import dtd
+
+lib=c.CDLL(str(AQUI/'libdscr.so'))
+NEGRO_2D=Image.new('RGB',(1920,1080))
+AYUDA='''
+  m  menú            (en el ojo elegido)
+  i  menú sólo en el ojo IZQUIERDO
+  d  menú sólo en el ojo DERECHO
+  a  menú en AMBOS ojos (como se ve hoy)
+  l  líneas al azar en 2D 1080p  (cambia el modo de las gafas)
+  s  líneas al azar SIN cambiar de modo (para comparar el salto)
+  q  salir
+'''
+
+def codificar(im):
+    sal,crc=c.create_string_buffer(3840*1080),(c.c_uint16*3)()
+    lib.dscr_imagen(im.tobytes('raw','BGRX'),sal,crc)
+    return Image.frombytes('RGB',(1280,1080),sal.raw),tuple(crc)
+
+def crc2d(im):
+    crc=(c.c_uint16*3)(); lib.crc_rgb(im.tobytes(),1920*1080,crc)
+    return tuple(crc)
+
+def menu(ojo):
+    from pantalla import dibujar
+    una,im=dibujar('espera'),Image.new('RGB',(3840,1080))
+    for k,x in (('i',0),('d',1920)):
+        if ojo in (k,'a'):
+            im.paste(una,(x,0))
+    return im
+
+def lineas():
+    im=Image.new('RGB',(1920,1080)); d=ImageDraw.Draw(im)
+    for _ in range(random.randint(2,5)):
+        y,w,g,t=random.randint(330,980),random.randint(200,700),random.randint(8,30),random.randint(-25,25)
+        x=960+random.randint(-150,150)
+        d.polygon([(x-w,y-t-g),(x+w,y+t-g),(x+w,y+t+g),(x-w,y-t+g)],fill=(0,255,70))
+    return im
+
+def doble(im):
+    r=Image.new('RGB',(3840,1080)); r.paste(im,(0,0)); r.paste(im,(1920,0))
+    return r
+
+def usb():
+    """Número de dispositivo USB de las gafas. Si cambia, se han reiniciado."""
+    return sorted((p.name,(p/'devnum').read_text().strip()) for p in Path('/sys/bus/usb/devices').iterdir()
+                  if (p/'idVendor').exists() and (p/'idVendor').read_text().strip()=='35ca')
+
+class Gafas:
+    """Sesión USB única."""
+    def __init__(self):
+        self.p=subprocess.Popen(['./carina_vivo'],cwd=AQUI,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                stderr=open(AQUI/'sdk.log','wb'),start_new_session=True)
+        self.r=[]; self.hay=threading.Condition()
+        threading.Thread(target=self._leer,daemon=True).start()
+        if self._esperar(15)[1]!=49:
+            raise RuntimeError('Las gafas no comienzan en 2D 1080p60')
+    def _leer(self):
+        for l in self.p.stdout:
+            if l.startswith(b'@R '):
+                with self.hay:
+                    self.r.append(tuple(map(int,l.split()[1:]))); self.hay.notify()
+    def _esperar(self,plazo):
+        with self.hay:
+            if not self.hay.wait_for(lambda:self.r,plazo):
+                raise RuntimeError('Las gafas no responden por USB')
+            return self.r.pop(0)
+    def modo(self,n):
+        self.p.stdin.write(b'%d\n'%n); self.p.stdin.flush()
+        return self._esperar(8)
+    def cerrar(self):
+        try:
+            self.p.stdin.close(); self.p.wait(12)
+        except Exception:
+            self.p.kill(); self.p.wait()
+
+class Pantalla:
+    """Un único descriptor DRM de principio a fin: la consola no reaparece entre modos."""
+    def __init__(self):
+        self.fd=kms.master()
+        self.con=u32(int((kms.DP/'connector_id').read_text()))
+        info=subprocess.check_output(['modetest','-M','msm','-p'],text=True)
+        self.crtc=int(info.split('CRTCs:')[1].strip().splitlines()[1].split()[0])
+        self.b={w:[self._bufer(w) for _ in range(2)] for w in (1280,1920)}
+        self.n=0
+    def _bufer(self,w):
+        h,pitch,size,fb,off=u32(),u32(),u64(),u32(),u64()
+        check(drm.drmModeCreateDumbBuffer(self.fd,w,1080,32,0,ref(h),ref(pitch),ref(size)))
+        check(drm.drmModeAddFB(self.fd,w,1080,24,32,pitch,h,ref(fb)))
+        check(drm.drmModeMapDumbBuffer(self.fd,h,ref(off)))
+        m=mmap.mmap(self.fd,size.value,offset=off.value); m[:]=bytes(size.value)
+        return m,pitch.value,fb.value
+    def _pintar(self,im):
+        """Siempre en el búfer que no se ve."""
+        self.n^=1
+        m,pitch,fb=self.b[im.width][self.n]
+        m[:pitch*1080]=im.tobytes('raw','BGRX',pitch)
+        return fb
+    def sondear(self):
+        """Relee el EDID. Devuelve los modos del conector."""
+        p=drm.drmModeGetConnector(self.fd,self.con)
+        if not p:
+            return []
+        try:
+            return [kms.Mode.from_buffer_copy(m) for m in p.contents.modes[:p.contents.count]]
+        finally:
+            drm.drmModeFreeConnector(p)
+    def encender(self,modo,im):
+        fb=self._pintar(im)
+        check(drm.drmModeSetCrtc(self.fd,self.crtc,fb,0,0,ref(self.con),1,ref(modo)))
+    def voltear(self,im):
+        """Cambio completo entre dos refrescos: nunca se ve un fotograma DSC a medio escribir."""
+        fb=self._pintar(im)
+        for _ in range(20):
+            if not drm.drmModePageFlip(self.fd,self.crtc,fb,0,None):
+                break
+            time.sleep(.005)
+        else:
+            raise OSError(c.get_errno(),'Sin cambio de página')
+        time.sleep(.04)
+    def cerrar(self):
+        for l in self.b.values():
+            for m,_,_ in l:
+                m.close()
+        os.close(self.fd)
+
+class Prueba:
+    def __init__(self):
+        from puente import Bridge
+        from sink import Sink
+        self.sbs=False; self.s=None; self.crc=None; self.pan=self.g=None
+        self.pps=c.string_at(c.addressof(c.c_char.in_dll(lib,'dscr_pps')),128)
+        print('Preparando imágenes...',flush=True)
+        self.negro=codificar(Image.new('RGB',(3840,1080)))
+        self.menus={o:codificar(menu(o)) for o in 'ida'}
+        self.g=Gafas()
+        self.pan=Pantalla()
+        self.b=Bridge(); self.k=Sink(self.b)
+        im=lineas()
+        self.pan.encender(self._modo2d(),im); self.crc=crc2d(im)
+        time.sleep(.5)
+
+    def _modo2d(self):
+        for m in self.pan.sondear():
+            if (m.timing[0],m.timing[5])==(1920,1080) and abs(m.clock*1000/(m.timing[3]*m.timing[8])-60)<1:
+                return m
+        return None
+
+    def estable(self,crc,n,plazo):
+        t=time.monotonic(); seg=0; v=None
+        while time.monotonic()-t<plazo:
+            try:
+                for _,v in self.k.crc(2,.03):
+                    seg=seg+1 if v==crc else 0
+            except OSError as err:      # enlace todavía entrenando
+                v=str(err); seg=0
+            if seg>=n:
+                return
+        raise RuntimeError(f'La imagen no llega bien: esperado {crc}, último {v}')
+
+    def _esperar_edid(self,cual,plazo):
+        t=time.monotonic()
+        while time.monotonic()-t<plazo:
+            self.pan.sondear()
+            if kms.connected() and dtd() and (dtd()==cual if len(cual)==3 else dtd()[:2]==cual):
+                return True
+            time.sleep(.05)
+        return False
+
+    def a_sbs(self,img):
+        import struct
+        from puente import PPS,RX,configure
+        pasos={}; t0=time.monotonic()
+        def marca(n): pasos[n]=round(time.monotonic()-t0,2)
+        self.pan.voltear(NEGRO_2D)
+        for intento in (1,2):
+            rc=self.g.modo(50)[1]; marca('orden')
+            if self._esperar_edid((3840,1080,271200),6):
+                break
+            print('Las gafas no cambiaron, rc',rc,flush=True)
+        else:
+            raise RuntimeError('Las gafas no ofrecen Full SBS')
+        pasos['ordenes']=intento
+        marca('edid')
+        m=timing(1280,1080,1468,1130); m.timing[1:3]=1339,1369; m.timing[6:8]=1089,1094
+        self.pan.encender(m,Image.new('RGB',(1280,1080)))
+        bien=0
+        for _ in range(150):
+            try:
+                h=struct.unpack('<HHHHH',self.b.read(PPS,0x19,10)); ok=h==(1468,1280,59,30,99) and self.b.read(RX,0x28)==b'\x20'
+            except OSError:
+                ok=False
+            bien=bien+1 if ok else 0
+            if bien>=5:
+                break
+            time.sleep(.02)
+        else:
+            raise RuntimeError(f'Puente sin señal estable {h}')
+        marca('señal')
+        s=self.b.snapshot()
+        if s!=self.b.snapshot():
+            raise RuntimeError('Puente inestable')
+        self.s=s; self.sbs=True
+        configure(self.b,s,self.pps,3,antes=lambda:self.pan.voltear(self.negro[0]),k=0x3d)
+        self.b.write(RX,0x28,0x20)
+        self.estable(self.negro[1],4,6); marca('dsc')
+        self.pan.voltear(img[0]); self.crc=img[1]
+        marca('imagen')
+        self.estable(img[1],2,2)
+        return pasos
+
+    def soltar_sbs(self):
+        from puente import mute,restore
+        for i in range(4):
+            try:
+                # Ceros y no negro comprimido: sin descompresor, el DSC se vería como ruido.
+                mute(self.b); self.pan.voltear(Image.new('RGB',(1280,1080))); restore(self.b,self.s)
+                self.sbs=False
+                return
+            except Exception as err:
+                print('Reintento al restaurar el puente:',err,flush=True); time.sleep(.2)
+        raise RuntimeError('Revisar recuperación del puente')
+
+    def a_2d(self,im):
+        pasos={}; t0=time.monotonic()
+        def marca(n): pasos[n]=round(time.monotonic()-t0,2)
+        self.soltar_sbs(); marca('puente')
+        intentos=0
+        for code in (49,51,49,51,49):
+            self.g.modo(code); intentos+=1
+            if code==49 and self._esperar_edid((1920,1080),3.5) and self._modo2d():
+                break
+            if code==51:
+                time.sleep(1)
+        else:
+            raise RuntimeError('Las gafas no vuelven a 2D 1080p60')
+        marca('edid'); pasos['ordenes']=intentos
+        self.pan.encender(self._modo2d(),im); self.crc=crc2d(im)
+        marca('imagen')
+        self.estable(self.crc,2,4); marca('comprobada')
+        return pasos
+
+    def orden(self,o):
+        u=usb(); t=time.monotonic(); cambio=None
+        if o in 'ida':
+            if self.sbs:
+                self.pan.voltear(self.menus[o][0]); self.crc=self.menus[o][1]; self.estable(self.crc,2,2)
+            else:
+                cambio=self.a_sbs(self.menus[o])
+        elif o=='l':
+            im=lineas()
+            if self.sbs:
+                cambio=self.a_2d(im)
+            else:
+                self.pan.voltear(im); self.crc=crc2d(im); self.estable(self.crc,2,2)
+        elif o=='s':
+            img=codificar(doble(lineas()))
+            if self.sbs:
+                self.pan.voltear(img[0]); self.crc=img[1]; self.estable(self.crc,2,2)
+            else:
+                cambio=self.a_sbs(img)
+        r={'orden':o,'cambio_de_modo':cambio,'usb_reiniciado':usb()!=u,'total':round(time.monotonic()-t,2)}
+        with open(AQUI/'cambios.jsonl','a') as f:
+            f.write(json.dumps({'t':time.time(),**r})+'\n')
+        if cambio:
+            print(f"{o}: en negro {cambio['imagen']} s  {cambio}",end='  ')
+        else:
+            print(f'{o}: cambio inmediato',end='  ')
+        print('USB REINICIADO' if r['usb_reiniciado'] else 'USB intacto, imagen comprobada',flush=True)
+
+    def vigilar(self):
+        """En Full SBS una señal mala es ruido: se silencia."""
+        if self.sbs:
+            from puente import mute
+            v=[x for _,x in self.k.crc(2,.04)]
+            if any(x!=self.crc for x in v):
+                v=[x for _,x in self.k.crc(3,.04)]
+                if any(x!=self.crc for x in v):
+                    mute(self.b)
+                    raise RuntimeError(f'La imagen dejó de coincidir {v}. Silenciada.')
+
+    def cerrar(self):
+        for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):
+            signal.signal(s,signal.SIG_IGN)
+        try:
+            if self.sbs:
+                self.soltar_sbs()
+        finally:
+            if self.g:
+                self.g.cerrar()
+            if self.pan:
+                self.pan.cerrar()
+            from medir import volver
+            os.chdir(AQUI/'base'); volver()
+
+def comprobar():
+    """Codificador, menú y CRC frente a la imagen validada con las gafas. Sin vídeo ni USB."""
+    v=Path.home()/'anda-dsc-native/run.claude'
+    img,crc=codificar(Image.open(v/'o.ppm').convert('RGB'))
+    assert img.tobytes()==(v/'ojos.dsc').read_bytes()[132:] and list(crc)==json.loads((v/'ojos.json').read_text())['crc']
+    assert c.string_at(c.addressof(c.c_char.in_dll(lib,'dscr_pps')),128)==(v/'ojos.dsc').read_bytes()[4:132]
+    print('Codificador igual al validado, CRC',crc)
+    for n,im in (('menu-i',menu('i')),('menu-a',menu('a')),('lineas',doble(lineas()))):
+        t=time.monotonic(); r=codificar(im); print(n,r[1],f'{(time.monotonic()-t)*1e3:.0f} ms con CRC')
+        im.save(AQUI/f'{n}.ppm'); (AQUI/f'{n}.dsc').write_bytes(b'DSCF'+(v/'ojos.dsc').read_bytes()[4:132]+r[0].tobytes())
+        (AQUI/f'{n}.json').write_text(json.dumps(r[1]))
+    print('USB',usb(),'EDID',dtd())
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--comprobar',action='store_true')
+    p.add_argument('--banco-sin-usuario',action='store_true')
+    a=p.parse_args()
+    os.chdir(AQUI)
+    if a.comprobar:
+        return comprobar()
+    if not a.banco_sin_usuario:
+        p.error('Cambia la salida de vídeo. Gafas en la mesa y --banco-sin-usuario.')
+    lock=open('.lock','w'); fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    os.chdir(AQUI/'base')
+    from recuperar import verificado
+    if not kms.connected() or not verificado() or subprocess.call(['pgrep','-x','anda_ar_linux'],stdout=subprocess.DEVNULL)==0:
+        sys.exit('Se requieren las VITURE en 2D 1080p60 y ANDA detenida')
+    os.chdir(AQUI)
+    for s in (signal.SIGTERM,signal.SIGHUP):
+        signal.signal(s,lambda *_:sys.exit(1))
+    antes=termios.tcgetattr(0) if sys.stdin.isatty() else None
+    t=Prueba.__new__(Prueba); t.sbs=False; t.g=t.pan=None
+    try:
+        t.__init__()
+        print(AYUDA,flush=True)
+        if antes:
+            tty.setcbreak(0)
+        ojo='i'
+        while True:
+            if not select.select([0],[],[],1)[0]:
+                t.vigilar()
+                continue
+            k=os.read(0,1).decode(errors='replace').lower()
+            if k in ('','q','\x04'):
+                break
+            if k=='m':
+                k=ojo
+            if k in ('i','d','a'):
+                ojo=k
+            if k in ('i','d','a','l','s'):
+                t.orden(k)
+            elif k.strip():
+                print(AYUDA,flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if antes:
+            termios.tcsetattr(0,termios.TCSADRAIN,antes)
+        t.cerrar()
+
+if __name__=='__main__':
+    main()
