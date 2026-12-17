@@ -24,6 +24,7 @@ int main() {
     while (scanf("%d",&n)==1 && n) {
         auto t = std::chrono::steady_clock::now();
         int rc = n==1 ? xr_device_provider_get_display_mode(h) :
+                 n==2 ? xr_device_provider_switch_dimension(h,0) : n==3 ? xr_device_provider_switch_dimension(h,1) :
                  (n==49||n==50||n==51) ? xr_device_provider_set_display_mode(h,n) : -1;
         printf("\n@R %d %d %d\n",n,rc,(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count());
         fflush(stdout);

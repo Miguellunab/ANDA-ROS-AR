@@ -1,4 +1,4 @@
-"""Prueba aislada: alternar desde la terminal entre el menú por ojo (Full SBS) y líneas al azar (2D 1080p).
+"""Prueba aislada: alternar desde la terminal entre el menú por ojo (Full SBS) y líneas al azar (1080p).
 
   python3 -B cambio.py --comprobar              sin tocar el vídeo
   python3 -B cambio.py --banco-sin-usuario      la prueba
@@ -21,9 +21,9 @@ AYUDA='''
   i  menú sólo en el ojo IZQUIERDO
   d  menú sólo en el ojo DERECHO
   a  menú en AMBOS ojos (como se ve hoy)
-  l  líneas al azar en 2D 1080p  (cambia el modo de las gafas)
-  s  líneas al azar SIN cambiar de modo (para comparar el salto)
-  q  salir
+  l  líneas al azar en 1080p normal, la misma señal que usa ANDA
+  s  líneas al azar por ojo, sin ningún cambio de señal
+  q  salir (tarda hasta medio minuto en dejar las gafas como estaban)
 '''
 
 def codificar(im):
@@ -142,10 +142,12 @@ class Prueba:
     def __init__(self):
         from puente import Bridge
         from sink import Sink
-        self.sbs=False; self.s=None; self.crc=None; self.pan=self.g=None
+        self.sbs=self.m50=False; self.s=None; self.crc=None; self.pan=self.g=None
         self.pps=c.string_at(c.addressof(c.c_char.in_dll(lib,'dscr_pps')),128)
         print('Preparando imágenes...',flush=True)
-        self.negro=codificar(Image.new('RGB',(3840,1080)))
+        # Marca casi invisible en una esquina: el CRC del negro puro es 0, igual que el de «sin imagen».
+        casi=Image.new('RGB',(3840,1080)); ImageDraw.Draw(casi).rectangle((0,1072,5,1079),fill=(0,8,0))
+        self.negro=codificar(casi); assert any(self.negro[1])
         self.menus={o:codificar(menu(o)) for o in 'ida'}
         self.g=Gafas()
         self.pan=Pantalla()
@@ -187,15 +189,9 @@ class Prueba:
         pasos={}; t0=time.monotonic()
         def marca(n): pasos[n]=round(time.monotonic()-t0,2)
         self.pan.voltear(NEGRO_2D)
-        for intento in (1,2):
-            rc=self.g.modo(50)[1]; marca('orden')
-            if self._esperar_edid((3840,1080,271200),6):
-                break
-            print('Las gafas no cambiaron, rc',rc,flush=True)
-        else:
-            raise RuntimeError('Las gafas no ofrecen Full SBS')
-        pasos['ordenes']=intento
-        marca('edid')
+        if not self.m50:
+            pasos['ordenes']=self.cambiar(50,(3840,1080,271200)); self.m50=True
+            marca('edid')
         m=timing(1280,1080,1468,1130); m.timing[1:3]=1339,1369; m.timing[6:8]=1089,1094
         self.pan.encender(m,Image.new('RGB',(1280,1080)))
         bien=0
@@ -214,13 +210,43 @@ class Prueba:
         s=self.b.snapshot()
         if s!=self.b.snapshot():
             raise RuntimeError('Puente inestable')
-        self.s=s; self.sbs=True
-        configure(self.b,s,self.pps,3,antes=lambda:self.pan.voltear(self.negro[0]),k=0x3d)
-        self.b.write(RX,0x28,0x20)
-        self.estable(self.negro[1],4,6); marca('dsc')
-        self.pan.voltear(img[0]); self.crc=img[1]
+        self.s=s
+        for intento in range(1,5):
+            self.sbs=True
+            configure(self.b,s,self.pps,3,antes=lambda:self.pan.voltear(self.negro[0]),k=0x3d)
+            self.b.write(RX,0x28,0x20)
+            try:
+                self.estable(self.negro[1],2,6)
+                marca('dsc')
+                self.pan.voltear(img[0]); self.crc=img[1]
+                self.estable(img[1],2,2); marca('comprobada')
+                break
+            except RuntimeError as err:
+                print('Sin señal DSC, se repite:',err,flush=True)
+                self.soltar_sbs()
+        else:
+            raise RuntimeError('El menú no llega a las gafas')
+        pasos['intentos']=intento
+        return pasos
+
+    def cambiar(self,code,edid,plazo=14):
+        """Tras un cambio las gafas rechazan órdenes (-3) unos segundos: repetir hasta que la acepten."""
+        t=time.monotonic(); n=0
+        while time.monotonic()-t<plazo:
+            rc=self.g.modo(code)[1]; n+=1
+            if self._esperar_edid(edid,4.5 if rc==0 else .25):
+                return n
+        raise RuntimeError(f'Las gafas no pasan a {code}, EDID {dtd()}')
+
+    def directo(self,im):
+        """1080p60 corriente con las gafas todavía en Full SBS. Sin órdenes USB."""
+        pasos={}; t0=time.monotonic()
+        def marca(n): pasos[n]=round(time.monotonic()-t0,2)
+        self.soltar_sbs(); marca('puente')
+        m=timing(1920,1080,2000,1130); m.timing[1:3]=1952,1957; m.timing[6:8]=1089,1094
+        self.pan.encender(m,im); self.crc=crc2d(im)
         marca('imagen')
-        self.estable(img[1],2,2)
+        self.estable(self.crc,2,5); marca('comprobada')
         return pasos
 
     def soltar_sbs(self):
@@ -235,25 +261,6 @@ class Prueba:
                 print('Reintento al restaurar el puente:',err,flush=True); time.sleep(.2)
         raise RuntimeError('Revisar recuperación del puente')
 
-    def a_2d(self,im):
-        pasos={}; t0=time.monotonic()
-        def marca(n): pasos[n]=round(time.monotonic()-t0,2)
-        self.soltar_sbs(); marca('puente')
-        intentos=0
-        for code in (49,51,49,51,49):
-            self.g.modo(code); intentos+=1
-            if code==49 and self._esperar_edid((1920,1080),3.5) and self._modo2d():
-                break
-            if code==51:
-                time.sleep(1)
-        else:
-            raise RuntimeError('Las gafas no vuelven a 2D 1080p60')
-        marca('edid'); pasos['ordenes']=intentos
-        self.pan.encender(self._modo2d(),im); self.crc=crc2d(im)
-        marca('imagen')
-        self.estable(self.crc,2,4); marca('comprobada')
-        return pasos
-
     def orden(self,o):
         u=usb(); t=time.monotonic(); cambio=None
         if o in 'ida':
@@ -264,7 +271,7 @@ class Prueba:
         elif o=='l':
             im=lineas()
             if self.sbs:
-                cambio=self.a_2d(im)
+                cambio=self.directo(im)
             else:
                 self.pan.voltear(im); self.crc=crc2d(im); self.estable(self.crc,2,2)
         elif o=='s':
@@ -277,7 +284,7 @@ class Prueba:
         with open(AQUI/'cambios.jsonl','a') as f:
             f.write(json.dumps({'t':time.time(),**r})+'\n')
         if cambio:
-            print(f"{o}: en negro {cambio['imagen']} s  {cambio}",end='  ')
+            print(f"{o}: en negro {cambio['comprobada']} s  {cambio}",end='  ')
         else:
             print(f'{o}: cambio inmediato',end='  ')
         print('USB REINICIADO' if r['usb_reiniciado'] else 'USB intacto, imagen comprobada',flush=True)
@@ -366,7 +373,9 @@ def main():
     finally:
         if antes:
             termios.tcsetattr(0,termios.TCSADRAIN,antes)
+            print('Saliendo, espera...',flush=True)
         t.cerrar()
+        print('Listo. Gafas como estaban.',flush=True)
 
 if __name__=='__main__':
     main()
