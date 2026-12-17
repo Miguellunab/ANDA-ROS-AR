@@ -44,7 +44,7 @@ Las investigaciones que no entraron en la línea principal están en [RESEARCH.m
 
 ## Equipo y autoría
 
-Autores en el historial: `vurpix` (dirección del proyecto) y los agentes **Codex**, **AGY/Antigravity** y **Claude**. El reparto histórico de fases 1A–1B está en [history/COORDINATION_fases_1A_1B.md](history/COORDINATION_fases_1A_1B.md). Ninguna reorganización reescribió commits: hashes y autores son los originales.
+Autores en el historial: **Miguel Angel Lopez Jaramillo** (dirección del proyecto) y los agentes **Codex**, **AGY/Antigravity** y **Claude**. El reparto histórico de fases 1A–1B está en [history/COORDINATION_fases_1A_1B.md](history/COORDINATION_fases_1A_1B.md). El 2026-12-17 se corrigió la autoría: los commits que un agente firmó por error con la identidad de otra cuenta se reasignaron a Miguel (los hashes cambiaron; no cambió el contenido ni las fechas).
 
 ## Plataformas
 

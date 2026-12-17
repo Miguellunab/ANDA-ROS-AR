@@ -36,7 +36,7 @@ platform/hardware ────────────────────�
 
 * Un experimento vive en su `lab/*`. Para promoverlo se fusiona a `develop` con `--no-ff`, se ejecuta `scripts/anda-v0XX test` y se documenta el resultado en [RESEARCH.md](RESEARCH.md).
 * Después de cada release, `main` se fusiona hacia `develop` y las ramas `lab/*`/`platform/*` que lo necesiten (`git merge main`). No se hace rebase de ramas compartidas ni `push --force`.
-* El historial **no se reescribe**: los merges conservan hashes y autoría originales.
+* El historial **no se reescribe**, salvo la corrección de autoría única del 2026-12-17 (commits firmados por error con otra identidad). Cada agente debe comprobar `git config user.email` en el repo antes de commitear; en este Mac la identidad global no es la de Miguel, por eso el repo la fija en su `.git/config`.
 
 ## 3. Commits
 
