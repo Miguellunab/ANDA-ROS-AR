@@ -340,8 +340,21 @@ def main():
     lock=open('.lock','w'); fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     os.chdir(AQUI/'base')
     from recuperar import verificado
-    if not kms.connected() or not verificado() or subprocess.call(['pgrep','-x','anda_ar_linux'],stdout=subprocess.DEVNULL)==0:
-        sys.exit('Se requieren las VITURE en 2D 1080p60 y ANDA detenida')
+    if not kms.connected():
+        sys.exit('No detecto las gafas. Revisa el cable.')
+    if subprocess.call(['pgrep','-x','anda_ar_linux'],stdout=subprocess.DEVNULL)==0:
+        sys.exit('ANDA está en marcha. Detenla desde la app y vuelve a probar.')
+    try:
+        os.close(kms.master())
+    except RuntimeError:
+        sys.exit('Otro programa está usando las gafas (¿el calibrador?). Ciérralo primero.')
+    if not verificado():
+        print('Las gafas no están a 60 Hz. Las preparo, tarda hasta medio minuto...',flush=True)
+        from medir import volver
+        try:
+            volver()
+        except RuntimeError:
+            sys.exit('No lo conseguí. Desconecta y conecta las gafas, y vuelve a probar.')
     os.chdir(AQUI)
     for s in (signal.SIGTERM,signal.SIGHUP):
         signal.signal(s,lambda *_:sys.exit(1))
