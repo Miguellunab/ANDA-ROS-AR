@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from PIL import Image
 import kms
+from nativo import enlace, paquetes
 from prueba import Probe,modes,timing,dtd
 from recuperar import recuperar, verificado
 from puente import Bridge, configure, restore, mute, RX
@@ -25,20 +26,26 @@ def carina(code=None):
     if code and p.returncode:
         raise RuntimeError('Fallo de Carina')
 
+class BlankProbe(Probe):
+    def write(self, img):
+        # Probe.setup dibuja letras RGB antes del modeset. Sustituir por negro.
+        self.mem[:self.pitch*self.height]=bytes(self.pitch*self.height)
+
+
 def trial(args):
     ratio=args.ratio
-    raw=Path('ojos.dsc' if ratio==3 else 'doce.dsc').read_bytes()
-    pps,data=raw[4:132],raw[132:]
+    expected=paquetes.control(ratio,args.paquetes)
+    pps,data=paquetes.frame('.',ratio)
     width=3840//ratio
-    if (raw[:4]!=b'DSCF' or len(data)!=width*3*1080 or
-        pps[:4]!=bytes.fromhex('11000089') or pps[6:14]!=bytes.fromhex('04380f0000080780') or
-        int.from_bytes(pps[14:16],'big')!=width*3//2):
-        raise RuntimeError('Bitstream inválido')
+    enlace.check(0)
+    enlace.arm(0)
     img=Image.frombytes('RGB',(width,1080),data,'raw',args.order)
     modes['T']=timing(width,1080,1334 if ratio==3 else 2000,1130)
     m=modes['T']
     m.timing[1:3]=(1302,1306) if ratio==3 else (1952,1957)
     m.timing[6:8]=(1089,1094)
+    if ratio==2:
+        m.clock=135601
     screen=None
     try:
         carina(50)
@@ -48,7 +55,8 @@ def trial(args):
             time.sleep(.3)
         else:
             raise RuntimeError('Sin EDID Full SBS')
-        screen=Probe('T')
+        with enlace.transition(ratio,args.paquetes):
+            screen=BlankProbe('T')
         b=Bridge()
         b.status()
         s=b.snapshot()
@@ -58,13 +66,20 @@ def trial(args):
             raise RuntimeError('Estado del puente inestable')
         try:
             configure(b,s,pps,ratio)
-            screen.write(img)
+            screen.verify()
+            enlace.check(expected)
+            Probe.write(screen,img)
             back=Image.frombytes('RGB',img.size,screen.mem[:screen.pitch*1080],'raw','BGRX',screen.pitch)
             if back.tobytes('raw',args.order)!=data:
                 raise RuntimeError('Framebuffer alterado')
             print('Framebuffer verificado',len(data),'bytes',flush=True)
+            time.sleep(.06)
+            screen.verify()
+            enlace.check(expected)
+            b.write(RX,0x28,0x20)
             for i in range(args.seconds):
                 time.sleep(1)
+                enlace.check(expected)
                 screen.verify()
                 if i in (0,2,5) or i%10==9:
                     b.status()
@@ -84,15 +99,19 @@ def trial(args):
             else:
                 raise RuntimeError('Revisar recuperación del puente')
     finally:
-        if screen:
-            screen.close()
-        recuperar()
+        try:
+            if screen:
+                screen.close()
+        finally:
+            recuperar()
+            enlace.check(0)
 
 if __name__=='__main__':
     os.chdir(Path(__file__).resolve().parent)
     parser=argparse.ArgumentParser()
     parser.add_argument('--ensayo-optico-en-banco',action='store_true',
                         help='Exclusivo banco sin usuario. Puede emitir ruido de colores.')
+    parser.add_argument('--paquetes',type=int,choices=(1,2),required=True)
     parser.add_argument('--ratio',type=int,choices=(2,3),default=3)
     parser.add_argument('--order',choices=('RGB','BGR'),default='RGB')
     parser.add_argument('--seconds',type=int,choices=range(2,6),default=3)

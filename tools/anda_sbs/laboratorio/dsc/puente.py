@@ -116,4 +116,4 @@ def configure(b,s,pps,ratio):
     b.write(PHY,0x1b,0x37)
     b.write(PHY,0x33,(s[PHY,0x33][0]&15)|0x10)
     latch(b,s[PHY,0x2a][0],s[PHY,0x2a][1],0x80)
-    b.write(RX,0x28,0x20)
+    # El banco habilita vídeo después de verificar DSI y framebuffer.
