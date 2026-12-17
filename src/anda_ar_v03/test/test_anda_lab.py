@@ -46,7 +46,9 @@ class Walk:
         for i in range(int(round(seconds * 60))):
             self.t += 1 / 60
             self.z += speed / 60
-            pose = [0.0, 0.0, -(self.z - self.ref), 1.0, 0.0, 0.0, 0.0]
+            # La cabeza nunca está del todo quieta: balanceo de ±0,4° en rumbo (sin él serían gafas apoyadas).
+            half = math.radians(0.4 * math.sin(2 * math.pi * 0.4 * self.t)) / 2
+            pose = [0.0, 0.0, -(self.z - self.ref), math.cos(half), 0.0, math.sin(half), 0.0]
             self.rt.ingest_pose_packet({"pose": pose, "mono_ns": int(self.t * 1e9), "gen": self.gen,
                                         "status": status}, self.t)
             if i % 2:
@@ -67,7 +69,7 @@ def _armed(rt):
     walk.run(1.0, speed=0.3)  # se ponen las gafas y se mueven
     before = walk.run(1.5)
     assert not any(s.quads_gl for s in before) and not rt.armed
-    walk.run(2.0)
+    walk.run(4.0)
     assert rt.armed and walk.sent == [{"cmd": "recenter"}]
     return walk
 
@@ -78,13 +80,47 @@ def test_sin_lineas_hasta_estar_quieto_y_suelo_a_la_altura_de_los_ojos(rt):
     assert st.quads_gl and st.z_floor_m == pytest.approx(-H, abs=0.02)
 
 
-def test_quieto_de_verdad():
+def _feed(gate, seconds, sway_deg, step_m=0.0, t0=0.0, pitch=68.0, force=False):
+    """Cabeza mirando al suelo a 30 Hz; devuelve si la compuerta llegó a abrirse."""
+    opened = False
+    for i in range(int(seconds * 30)):
+        t = t0 + i / 30
+        ypr = (sway_deg * math.sin(2 * math.pi * 0.4 * t), pitch, 0.0)
+        opened = gate.update(t, True, (i * step_m, 0.0, 0.0), ypr, force) or opened
+    return opened
+
+
+def test_cabeza_quieta_mirando_al_suelo_ancla_sin_gestos():
+    # El fallo del 14-dic: quieto, sin girar 20° ni moverse 15 cm, no anclaba nunca.
+    assert _feed(ArmGate(3.0), 10.0, sway_deg=0.4)
+
+
+def test_gafas_apoyadas_en_una_mesa_no_anclan():
     gate = ArmGate(0.0)
-    assert not any(gate.update(i / 30, True, (i * 0.02, 0, 0), 0) for i in range(120))   # caminando
-    assert any(gate.update(4 + i / 30, True, (5, 0, 0), 0) for i in range(120))          # parado
-    table = ArmGate(0.0)
-    assert not any(table.update(i / 30, True, (0, 0, 0), 0) for i in range(600))          # sobre una mesa
-    assert not gate.update(9.0, False, (5, 0, 0), 0)
+    assert not _feed(gate, 30.0, sway_deg=0.04)
+    assert "apoyadas" in gate.reason and gate.alive_deg < 0.1
+    # moverlas y dejarlas en la mesa tampoco: manda el micro-movimiento de los últimos 6 s
+    _feed(gate, 2.0, sway_deg=30.0, step_m=0.02, t0=30.0)
+    assert not _feed(gate, 20.0, sway_deg=0.04, t0=40.0)
+
+
+def test_caminando_no_ancla_y_recentrar_solo_exige_quietud():
+    gate = ArmGate(0.0)
+    assert not _feed(gate, 8.0, sway_deg=1.0, step_m=0.02)
+    assert "en movimiento" in gate.reason
+    assert _feed(ArmGate(60.0), 3.0, sway_deg=0.0, force=True)
+    assert not gate.update(9.0, False, (0, 0, 0), (0, 0, 0), True) and "sin pose" in gate.reason
+
+
+def test_el_diagnostico_dice_por_que_no_hay_lineas(rt, tmp_path):
+    walk = Walk(rt)
+    walk.run(2.0)
+    assert rt.lines_reason.startswith("sin anclar")
+    walk.run(6.0)
+    assert rt.lines_reason == "líneas en pantalla"
+    rt._lines_fp.flush()
+    text = report(tmp_path)
+    assert "Anclado: sí" in text and "sin anclar" in text
 
 
 @pytest.mark.parametrize("lost_s,reanchor", [(0.2, False), (1.5, True)])
