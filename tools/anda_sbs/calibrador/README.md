@@ -11,3 +11,4 @@ Ajusta en vivo posición, tamaño y giro de cada ojo, o apaga uno. Perfiles en `
 
 En reposo compara cada segundo el CRC de las gafas con el esperado; si deja de coincidir, silencia la imagen y sale.
 Estado 2026-12-17: autopruebas correctas; falta probarlo con vídeo real.
+Arranca también con las gafas ya en Full SBS (EDID 3840x1080), sin orden USB. `m` alterna cruz y menú.
