@@ -39,12 +39,4 @@ La petición vence en cinco segundos si no se consume. Una vez aplicada permanec
 
 Queda por demostrar que el DPU conserva los bytes, que el host genera realmente paquetes comprimidos sin codificador DSC activo en el DPU y que el ANX acepta su temporización y decodifica. Verificar la imagen I/D por separado antes de concluir que existe Full SBS autónomo. La lectura de un registro o la respuesta de Carina por sí solas no prueban ese resultado.
 
-## Continuación con medición objetiva (Claude, 17-dic-2026)
-
-El último ensayo de Astra (t31cam, 18:54 UTC) restauró los registros y descargó el módulo, pero `recuperar.py` agotó sus cuatro intentos y dejó las gafas en 1080p a 90 Hz. `medir.py volver` alterna hasta comprobar 60 Hz.
-
-- **CRC del receptor.** DPCD 0x246 = 0x20, las VITURE calculan un CRC por canal de cada fotograma recibido. `sink.py` lo lee. Con una imagen fija es estable. Todavía falta deducir el algoritmo con imágenes 2D conocidas (`medir.py calibrar`); entonces se podrá comparar con `ojos.out.ppm` sin cámara.
-- **Receptor MIPI del ANX.** 0x84:0x67 muestra la cabecera del primer paquete de cada ráfaga y 0x84:0x31 bit 7 el error de checksum. En 2D se ven HSS/VSS/VSE con ECC válido y cero errores. El paquete de píxeles no es el primero de la ráfaga, así que su tipo no se observa aquí.
-- **Borrado horizontal.** El [parche DSC de Analogix](https://lists.freedesktop.org/archives/dri-devel/2025-April/500907.html) fuerza 177/90/297 píxeles en la salida. Astra usaba 66/12/84. Es la opción `--borrado largo` (1468 × 1130, 99530 kHz).
-- **Orden.** Analogix reinicia el receptor MIPI después de configurar DSC con el flujo presente. Astra lo reiniciaba con RGB y cambiaba el paquete después. `--tarde` conserva el orden anterior.
-- **Sin confirmar.** El chip también admite DSC por entrada paralela, sin paquetes DSI. El tipo de paquete puede no ser la causa del ruido. `--paquete 0` lo separa y `crudo` comprueba si Qualcomm altera los bytes.
+**Superado.** La causa del ruido no era el tipo de paquete. Full SBS funciona con RGB888 normal y el controlador original, ver [RESULTADO.md](../RESULTADO.md). Este módulo ya no hace falta.

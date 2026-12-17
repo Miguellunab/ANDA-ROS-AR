@@ -74,6 +74,10 @@ static int change(bool restore)
 				ctrl = anda_packet_ctrl(m, request);
 			}
 		}
+		pr_info("anda_lab: mode %s %d %u/%u/%u flags=%x want=%08x ctrl=%08x cfg0=%08x\n",
+			m ? m->name : "-", m ? m->clock : 0, m ? m->hsync_start : 0,
+			m ? m->hsync_end : 0, m ? m->htotal : 0, m ? m->flags : 0, ctrl,
+			readl(base + REG_DSI_CTRL), readl(base + REG_DSI_VID_CFG0));
 		if (!ctrl || old != 0xb00 || av != 0x04610029 ||
 		    readl(base + REG_DSI_CTRL) != 0x1f3 ||
 		    readl(base + REG_DSI_VID_CFG0) != 0x10009030)
@@ -125,7 +129,7 @@ static int __init start_lab(void)
 		return -EINVAL;
 	ret = change(false);
 	if (!ret && armed)
-		schedule_delayed_work(&limit, 5 * HZ);
+		schedule_delayed_work(&limit, 15 * HZ);
 	return ret;
 }
 

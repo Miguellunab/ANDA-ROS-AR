@@ -121,10 +121,22 @@ def ensayo(a):
             else:
                 configure(b,s,pps,3,antes=emitir,k=a.k)
             b.write(RX,0x28,0x20)
-            time.sleep(.5)
             b.status()
             r={}
-            for name,f in (('crc',lambda:k.crc(5)),('paquetes',k.packets),
+            def linea():
+                # Firma, contador, total H y reloj medidos por el transmisor, estado del enlace
+                t0=time.time(); out=[]
+                while time.time()-t0<a.segundos:
+                    c=k.crc(2,.04)
+                    tx=b.read(0x39,0x24,16)
+                    out.append([round(time.time()-t0,2),c,tx.hex(),k.dpcd(0x202,4).hex()])
+                    if vivo.interrupts()!=irq:
+                        break
+                for x in out[::max(1,len(out)//12)]:
+                    print(x,flush=True)
+                c=[tuple(y[1]) for x in out for y in x[1]]
+                return {'lecturas':len(c),'frecuentes':[[list(v),c.count(v)] for v in sorted(set(c),key=c.count,reverse=True)[:4]]}
+            for name,f in (('crc',linea),('paquetes',k.packets),
                            ('checksum',k.checksum),('enlace',k.link)):
                 try:
                     r[name]=f()
@@ -169,6 +181,7 @@ if __name__=='__main__':
     p.add_argument('--paquete',type=int,choices=(0,1),default=1,help='1 DSC nativo, 0 RGB888')
     p.add_argument('--order',choices=('RGB','BGR'),default='RGB')
     p.add_argument('--k',type=lambda x:int(x,0),default=0x3d)
+    p.add_argument('--segundos',type=float,default=5)
     p.add_argument('--tarde',action='store_true',help='Orden anterior: reiniciar el receptor antes del DSC')
     a=p.parse_args()
     a.crudo=a.accion=='crudo'

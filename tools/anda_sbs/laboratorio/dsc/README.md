@@ -1,5 +1,7 @@
 # DSC precomprimido en UNO Q · ensayo del 17 de diciembre de 2026
 
+> **Actualización.** El problema está resuelto a nivel de señal, ver [RESULTADO.md](RESULTADO.md). Lo que sigue es el registro del primer ensayo.
+
 **Resultado óptico negativo.** La señal produjo ruido de colores. La activación de Full SBS observada por USB no certifica que la descompresión funcione. No usar como calibrador. El programa de banco quedó deshabilitado por defecto y la duración de nuevas pruebas se limitó a cinco segundos. El calibrador del Mac sigue separado.
 
 ## Prueba sin emitir vídeo
