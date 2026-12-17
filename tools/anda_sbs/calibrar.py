@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent
 PROFILES = ROOT/'perfiles'
 LIMITS = dict(x=(-400,400), y=(-250,250), escala=(.5,1.5), giro=(-20,20))
 EYES = ('i','d')
-PATTERNS = ('cruz','id','fusion','menu','espera','negro')
+PATTERNS = ('cruz','id','fusion','menu','espera','lineas','negro')
 MODES = {0x31:1080,0x33:1080,0x34:1080,0x41:1200,0x43:1200,0x44:1200}
 HELP = """ver | ojo i/d/ambos | patron cruz/id/fusion/menu/espera/negro
 set i x -8 y 2 escala 0.98 giro -0.5 | sumar d x 1 | sumar i y -1
@@ -110,6 +110,9 @@ def source(pattern,eye,h):
             if not i:
                 d.rounded_rectangle((x-235,y+dy-35,x+235,y+dy+35),18,outline=green,width=3)
             label(dy,t,36)
+    elif pattern=='lineas':
+        for dy,half,g in ((-60,230,7),(90,330,11),(290,460,17)):
+            d.rectangle((x-half,y+dy-g,x+half,y+dy+g),fill='#00ff46')
     elif pattern=='id':
         label(0,'I' if eye=='i' else 'D',105,green)
         label(105,'IZQUIERDO' if eye=='i' else 'DERECHO',32)
