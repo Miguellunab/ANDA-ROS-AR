@@ -1,0 +1,33 @@
+#!/bin/bash
+# Metrónomo de las pruebas de oficina (timbre Madera). Va junto a ANDA LAB y se para con él.
+#   metronomo iniciar BPM | parar | estado
+set -euo pipefail
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+UNIT=anda-lab-metro
+MODO_C='1920 2008 2052 2200 1080 1084 1089 1125 148500'
+sonando() { systemctl --user is-active --quiet "$UNIT"; }
+case "${1:-}" in
+  iniciar)
+    bpm="${2:?falta BPM}"
+    [[ "$bpm" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "BPM no válido" >&2; exit 2; }
+    grep -q ArduinoImolaHPH /proc/asound/cards || { echo "Sin salida de audio del DSP (ArduinoImolaHPH)" >&2; exit 1; }
+    systemctl --user is-active --quiet anda-lab || { echo "ANDA LAB no está en marcha" >&2; exit 1; }
+    sonando && { echo "El metrónomo ya suena"; exit 0; }
+    for _ in $(seq 25); do modetest -M msm -p 2>/dev/null | grep -qF "$MODO_C" && break; sleep 1; done
+    modetest -M msm -p 2>/dev/null | grep -qF "$MODO_C" || { echo "Las gafas no están en el modo de vídeo con audio" >&2; exit 1; }
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    # BindsTo: si ANDA LAB se detiene por cualquier vía, el metrónomo se detiene con él.
+    systemd-run --user --quiet --collect --unit="$UNIT" -p BindsTo=anda-lab.service -p After=anda-lab.service \
+      -p RuntimeMaxSec=3700 -p KillSignal=SIGTERM \
+      /usr/bin/python3 "$HERE/anda_audio.py" metro --style madera --bpm "$bpm" --seconds 3600
+    sleep 2
+    sonando || { echo "El metrónomo no arrancó" >&2; exit 1; }
+    echo "Metrónomo Madera a $bpm BPM" ;;
+  parar)
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    echo "Metrónomo parado" ;;
+  estado) sonando && echo sonando || echo parado ;;
+  *) echo "Uso: metronomo iniciar BPM | parar | estado" >&2; exit 2 ;;
+esac
