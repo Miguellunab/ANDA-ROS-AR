@@ -11,3 +11,5 @@ Medido el 17-dic-2026 con las Luma Ultra en la placa, sin Mac en el vídeo. CRC 
 - Falta ver con ojos cómo presentan las gafas el 1080p estando en SBS, y probarlo con el renderizador y Carina de ANDA.
 
 `cambio.py --comprobar` no toca el vídeo. `diag.py` registra el EDID tras cada orden.
+
+Perfiles: `cambio.py --banco-sin-usuario perfil1` usa `~/anda-perfiles` y `calibrar.render`, igual que el calibrador (imagen idéntica comprobada). Sólo se aplican en 3D: en 2D los dos ojos reciben lo mismo. `test_teclas.py` recorre las teclas y el cierre de ventana con gafas simuladas.

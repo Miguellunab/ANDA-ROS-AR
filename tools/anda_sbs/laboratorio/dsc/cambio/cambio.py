@@ -1,7 +1,7 @@
 """Prueba aislada: alternar desde la terminal entre el menú por ojo (Full SBS) y líneas al azar (1080p).
 
   python3 -B cambio.py --comprobar              sin tocar el vídeo
-  python3 -B cambio.py --banco-sin-usuario      la prueba
+  python3 -B cambio.py --banco-sin-usuario [PERFIL]   la prueba, con un perfil del calibrador
 No usa ni modifica ANDA. Mantiene abiertas la pantalla y la sesión USB para que no aparezca la consola entre cambios.
 """
 import argparse,ctypes as c,fcntl,json,mmap,os,random,select,signal,subprocess,sys,termios,threading,time,tty
@@ -12,19 +12,24 @@ sys.path[:0]=[str(AQUI/'base'),str(Path.home()/'anda-servicio')]
 import kms
 from kms import drm,ref,u32,u64,check
 from limite import timing
+import calibrar as cal
 from calibrar import dtd
 
 lib=c.CDLL(str(AQUI/'libdscr.so'))
 NEGRO_2D=Image.new('RGB',(1920,1080))
+PERFILES=Path.home()/'anda-perfiles'
 AYUDA='''
-  m  menú            (en el ojo elegido)
-  i  menú sólo en el ojo IZQUIERDO
-  d  menú sólo en el ojo DERECHO
-  a  menú en AMBOS ojos (como se ve hoy)
-  l  líneas al azar en 1080p normal, la misma señal que usa ANDA
-  s  líneas al azar por ojo, sin ningún cambio de señal
-  q  salir (tarda hasta medio minuto en dejar las gafas como estaban)
+  PERSONA   {perfiles}
+
+  MENÚ      m  3D con su perfil     n  2D normal (como hoy)
+  LÍNEAS    s  3D con su perfil     l  2D normal (como hoy)
+            x  otras líneas al azar
+
+  i / d     menú 3D sólo en el ojo izquierdo / derecho
+  q         salir (espera a que diga «Listo»)
 '''
+VISTAS={'m':'MENÚ 3D','i':'MENÚ 3D, sólo ojo izquierdo','d':'MENÚ 3D, sólo ojo derecho','s':'LÍNEAS 3D',
+        'n':'MENÚ 2D','l':'LÍNEAS 2D'}
 
 def codificar(im):
     sal,crc=c.create_string_buffer(3840*1080),(c.c_uint16*3)()
@@ -35,13 +40,26 @@ def crc2d(im):
     crc=(c.c_uint16*3)(); lib.crc_rgb(im.tobytes(),1920*1080,crc)
     return tuple(crc)
 
-def menu(ojo):
-    from pantalla import dibujar
-    una,im=dibujar('espera'),Image.new('RGB',(3840,1080))
-    for k,x in (('i',0),('d',1920)):
-        if ojo in (k,'a'):
-            im.paste(una,(x,0))
-    return im
+def perfiles():
+    """Los del calibrador, releídos cada vez. {nombre: estado}"""
+    r={}
+    for p in sorted(PERFILES.glob('*.json')):
+        try:
+            d=json.loads(p.read_text()); assert d['version']==1 and d['height']==1080
+            r[p.stem]=cal.validate({**d['state'],'patron':'espera'})
+        except (OSError,ValueError,KeyError,TypeError,AssertionError):
+            print('Perfil ilegible, no se usa:',p.name)
+    return r
+
+_fuente,LINEAS=cal.source,{}
+cal.source=lambda patron,ojo,h: LINEAS.get(patron) or _fuente(patron,ojo,h)
+
+def por_ojo(patron,estado=None,ojo=None):
+    """La misma transformación que el calibrador."""
+    e={**(estado or cal.default()),'patron':patron}
+    if ojo:
+        e['ojo']=ojo
+    return cal.render(e,1080)
 
 def lineas():
     im=Image.new('RGB',(1920,1080)); d=ImageDraw.Draw(im)
@@ -50,10 +68,6 @@ def lineas():
         x=960+random.randint(-150,150)
         d.polygon([(x-w,y-t-g),(x+w,y+t-g),(x+w,y+t+g),(x-w,y-t+g)],fill=(0,255,70))
     return im
-
-def doble(im):
-    r=Image.new('RGB',(3840,1080)); r.paste(im,(0,0)); r.paste(im,(1920,0))
-    return r
 
 def usb():
     """Número de dispositivo USB de las gafas. Si cambia, se han reiniciado."""
@@ -148,11 +162,10 @@ class Prueba:
         # Marca casi invisible en una esquina: el CRC del negro puro es 0, igual que el de «sin imagen».
         casi=Image.new('RGB',(3840,1080)); ImageDraw.Draw(casi).rectangle((0,1072,5,1079),fill=(0,8,0))
         self.negro=codificar(casi); assert any(self.negro[1])
-        self.menus={o:codificar(menu(o)) for o in 'ida'}
         self.g=Gafas()
         self.pan=Pantalla()
         self.b=Bridge(); self.k=Sink(self.b)
-        im=lineas()
+        self.nuevas(); self.vista='l'; im=self.im2d('l')
         self.pan.encender(self._modo2d(),im); self.crc=crc2d(im)
         time.sleep(.5)
 
@@ -261,33 +274,44 @@ class Prueba:
                 print('Reintento al restaurar el puente:',err,flush=True); time.sleep(.2)
         raise RuntimeError('Revisar recuperación del puente')
 
+    def nuevas(self):
+        """Las mismas líneas en 2D y en 3D, para comparar."""
+        LINEAS.clear(); self.lin=f'azar{time.monotonic_ns()}'; LINEAS[self.lin]=lineas()
+
+    def im2d(self,o):
+        return LINEAS[self.lin] if o=='l' else cal.source('espera','i',1080)
+
     def orden(self,o):
         u=usb(); t=time.monotonic(); cambio=None
-        if o in 'ida':
-            if self.sbs:
-                self.pan.voltear(self.menus[o][0]); self.crc=self.menus[o][1]; self.estable(self.crc,2,2)
-            else:
-                cambio=self.a_sbs(self.menus[o])
-        elif o=='l':
-            im=lineas()
+        if o in 'nl':
+            im=self.im2d(o)
             if self.sbs:
                 cambio=self.directo(im)
             else:
                 self.pan.voltear(im); self.crc=crc2d(im); self.estable(self.crc,2,2)
-        elif o=='s':
-            img=codificar(doble(lineas()))
+        else:
+            img=codificar(por_ojo(self.lin if o=='s' else 'espera',self.estado,o if o in 'id' else None))
             if self.sbs:
                 self.pan.voltear(img[0]); self.crc=img[1]; self.estable(self.crc,2,2)
             else:
                 cambio=self.a_sbs(img)
-        r={'orden':o,'cambio_de_modo':cambio,'usb_reiniciado':usb()!=u,'total':round(time.monotonic()-t,2)}
+        self.vista=o
+        r={'vista':o,'perfil':self.perfil,'cambio_de_modo':cambio,'usb_reiniciado':usb()!=u,'total':round(time.monotonic()-t,2)}
         with open(AQUI/'cambios.jsonl','a') as f:
             f.write(json.dumps({'t':time.time(),**r})+'\n')
-        if cambio:
-            print(f"{o}: en negro {cambio['comprobada']} s  {cambio}",end='  ')
+        quien='' if o in 'nl' else f" · perfil: {self.perfil or 'ninguno'}"
+        print(f"► {VISTAS[o]}{quien}"+(f"   ({cambio['comprobada']} s en negro)" if cambio else '')+
+              ('   ¡LAS GAFAS SE REINICIARON!' if r['usb_reiniciado'] else ''),flush=True)
+
+    def elegir(self,n):
+        todos=perfiles(); nombres=list(todos)
+        if n>len(nombres):
+            return print('No hay perfil',n,flush=True)
+        self.perfil=nombres[n-1] if n else None; self.estado=todos.get(self.perfil)
+        if self.sbs:
+            self.orden(self.vista)
         else:
-            print(f'{o}: cambio inmediato',end='  ')
-        print('USB REINICIADO' if r['usb_reiniciado'] else 'USB intacto, imagen comprobada',flush=True)
+            print(f"Perfil: {self.perfil or 'ninguno'}. Se aplica en 3D: pulsa m o s.",flush=True)
 
     def vigilar(self):
         """En Full SBS una señal mala es ruido: se silencia."""
@@ -321,14 +345,15 @@ def comprobar():
     assert img.tobytes()==(v/'ojos.dsc').read_bytes()[132:] and list(crc)==json.loads((v/'ojos.json').read_text())['crc']
     assert c.string_at(c.addressof(c.c_char.in_dll(lib,'dscr_pps')),128)==(v/'ojos.dsc').read_bytes()[4:132]
     print('Codificador igual al validado, CRC',crc)
-    for n,im in (('menu-i',menu('i')),('menu-a',menu('a')),('lineas',doble(lineas()))):
-        t=time.monotonic(); r=codificar(im); print(n,r[1],f'{(time.monotonic()-t)*1e3:.0f} ms con CRC')
-        im.save(AQUI/f'{n}.ppm'); (AQUI/f'{n}.dsc').write_bytes(b'DSCF'+(v/'ojos.dsc').read_bytes()[4:132]+r[0].tobytes())
-        (AQUI/f'{n}.json').write_text(json.dumps(r[1]))
+    LINEAS['x']=lineas()
+    for n,e in (('sin perfil',None),*perfiles().items()):
+        for patron in ('espera','x'):
+            t=time.monotonic(); r=codificar(por_ojo(patron,e)); print(n,patron,r[1],f'{(time.monotonic()-t)*1e3:.0f} ms')
     print('USB',usb(),'EDID',dtd())
 
 def main():
     p=argparse.ArgumentParser()
+    p.add_argument('perfil',nargs='?')
     p.add_argument('--comprobar',action='store_true')
     p.add_argument('--banco-sin-usuario',action='store_true')
     a=p.parse_args()
@@ -337,7 +362,13 @@ def main():
         return comprobar()
     if not a.banco_sin_usuario:
         p.error('Cambia la salida de vídeo. Gafas en la mesa y --banco-sin-usuario.')
-    lock=open('.lock','w'); fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if a.perfil and a.perfil not in perfiles():
+        sys.exit('No existe ese perfil. Hay: '+', '.join(perfiles()))
+    lock=open('.lock','w')
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit('Las gafas están ocupadas: cierra el calibrador o la otra prueba.')
     os.chdir(AQUI/'base')
     from recuperar import verificado
     if not kms.connected():
@@ -359,13 +390,15 @@ def main():
     for s in (signal.SIGTERM,signal.SIGHUP):
         signal.signal(s,lambda *_:sys.exit(1))
     antes=termios.tcgetattr(0) if sys.stdin.isatty() else None
-    t=Prueba.__new__(Prueba); t.sbs=False; t.g=t.pan=None
+    t=Prueba.__new__(Prueba); t.perfil=a.perfil; t.estado=perfiles().get(a.perfil); t.sbs=False; t.g=t.pan=None
     try:
         t.__init__()
-        print(AYUDA,flush=True)
+        def ayuda():
+            print(AYUDA.format(perfiles='   '.join(['0 ninguno']+[f'{i} {n}' for i,n in enumerate(perfiles(),1)])),flush=True)
+            print('Perfil ahora:',t.perfil or 'ninguno',flush=True)
+        ayuda()
         if antes:
             tty.setcbreak(0)
-        ojo='i'
         while True:
             if not select.select([0],[],[],1)[0]:
                 t.vigilar()
@@ -373,20 +406,24 @@ def main():
             k=os.read(0,1).decode(errors='replace').lower()
             if k in ('','q','\x04'):
                 break
-            if k=='m':
-                k=ojo
-            if k in ('i','d','a'):
-                ojo=k
-            if k in ('i','d','a','l','s'):
+            if k in VISTAS:
                 t.orden(k)
+            elif k in '0123456789':
+                t.elegir(int(k))
+            elif k=='x':
+                t.nuevas(); t.orden(t.vista if t.vista in 'ls' else 's' if t.sbs else 'l')
             elif k.strip():
-                print(AYUDA,flush=True)
+                ayuda()
     except KeyboardInterrupt:
         pass
     finally:
-        if antes:
-            termios.tcsetattr(0,termios.TCSADRAIN,antes)
+        # Si se cerró la ventana, escribir falla: que no impida devolver las gafas a 2D.
+        try:
+            if antes:
+                termios.tcsetattr(0,termios.TCSADRAIN,antes)
             print('Saliendo, espera...',flush=True)
+        except (OSError,termios.error):
+            sys.stdout=sys.stderr=open(AQUI/'cierre.log','w')
         t.cerrar()
         print('Listo. Gafas como estaban.',flush=True)
 
