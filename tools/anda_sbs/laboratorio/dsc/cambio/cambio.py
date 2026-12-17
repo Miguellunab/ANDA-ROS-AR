@@ -36,6 +36,10 @@ def codificar(im):
     lib.dscr_imagen(im.tobytes('raw','BGRX'),sal,crc)
     return Image.frombytes('RGB',(1280,1080),sal.raw),tuple(crc)
 
+def timing2d():
+    m=timing(1920,1080,2000,1130); m.timing[1:3]=1952,1957; m.timing[6:8]=1089,1094
+    return m
+
 def crc2d(im):
     crc=(c.c_uint16*3)(); lib.crc_rgb(im.tobytes(),1920*1080,crc)
     return tuple(crc)
@@ -52,7 +56,13 @@ def perfiles():
     return r
 
 _fuente,LINEAS=cal.source,{}
-cal.source=lambda patron,ojo,h: LINEAS.get(patron) or _fuente(patron,ojo,h)
+def _origen(patron,ojo,h):
+    if patron in ('iniciando','problema') and patron not in LINEAS:
+        _fuente('espera',ojo,h)             # deja pantalla.py en la ruta
+        from pantalla import dibujar
+        LINEAS[patron]=dibujar(patron,1920,h)
+    return LINEAS.get(patron) or _fuente(patron,ojo,h)
+cal.source=_origen
 
 def por_ojo(patron,estado=None,ojo=None):
     """La misma transformación que el calibrador."""
@@ -256,8 +266,7 @@ class Prueba:
         pasos={}; t0=time.monotonic()
         def marca(n): pasos[n]=round(time.monotonic()-t0,2)
         self.soltar_sbs(); marca('puente')
-        m=timing(1920,1080,2000,1130); m.timing[1:3]=1952,1957; m.timing[6:8]=1089,1094
-        self.pan.encender(m,im); self.crc=crc2d(im)
+        self.pan.encender(timing2d(),im); self.crc=crc2d(im)
         marca('imagen')
         self.estable(self.crc,2,5); marca('comprobada')
         return pasos
