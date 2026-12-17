@@ -1,6 +1,6 @@
 # Full SBS autónomo desde el UNO Q · 17 de diciembre de 2026
 
-El Arduino entrega a las VITURE una imagen fija de 3840 × 1080 a 60 Hz sin Mac, módulos de kernel ni hardware adicional. La imagen que reciben las gafas coincide bit a bit con la salida del decodificador de referencia. **Falta la confirmación óptica** de que cada lente muestra sólo su mitad.
+El Arduino entrega a las VITURE una imagen fija de 3840 × 1080 a 60 Hz sin Mac, módulos de kernel ni hardware adicional. La imagen que reciben las gafas coincide bit a bit con la salida del decodificador de referencia. **Confirmación óptica.** Miguel miró cada lente por separado y vio sólo la I con el ojo izquierdo y sólo la D con el derecho.
 
 ## Cómo se verifica
 
@@ -35,7 +35,6 @@ python3 -B medir.py volver --banco-sin-usuario   # recuperar 2D 1080p60
 
 ## Pendiente
 
-- Confirmación óptica por lente.
 - Los registros se escriben por I²C con el controlador anx7625 cargado. Una reconexión durante el uso no está cubierta.
 - El codificador es el modelo C de referencia, lento. Para ANDA en vivo hace falta un codificador propio rápido. Al ser el contenido casi todo negro, conviene recodificar sólo los segmentos de 1920 × 8 que cambien.
 - El reloj de salida queda cerca del máximo de 300 MHz del puente.
