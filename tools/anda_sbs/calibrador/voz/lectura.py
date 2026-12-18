@@ -36,49 +36,69 @@ def afinidad(a, b):
 
 
 class Gesto:
-    """Exige reposo, excursión y retorno. El eje se aprende en los dos ensayos."""
+    """Dos recorridos de signo opuesto en un mismo eje de las Luma Ultra.
+
+    X para asentir, Z para negar, según medición en la UNO Q. No depende de
+    volver al ángulo inicial ni de mantener inmóviles los tres ejes.
+    """
     def __init__(self):
         self.t = None
-        self.reposo = 0
-        self.inicio = None
-        self.vector = (0., 0., 0.)
-        self.pico = self.vector
-        self.vuelta = 0
+        self.eje = None
+        self.bloqueo = 0
+        self.motivo = 'esperando movimiento'
+
+    def iniciar(self, t, eje, signo):
+        self.eje = eje
+        self.signo = signo
+        self.inicio = self.ultimo = t
+        self.ida = self.vuelta = 0.
+        self.tida = self.tvuelta = 0.
 
     def recibir(self, t, giro):
         dt = t-self.t if self.t is not None else 0
-        if not 0 < dt < .075 or not all(map(isfinite, giro)):
-            self.__init__()
-            self.t = t
-            return
         self.t = t
-        velocidad = hypot(*giro)
-        if self.inicio is None:
-            if velocidad < .12:
-                self.reposo += dt
-                return
-            if self.reposo < .12:
-                self.reposo = 0
-                return
-            self.inicio = t
-        self.vector = tuple(x+v*dt for x, v in zip(self.vector, giro))
-        distancia = hypot(*self.vector)
-        if distancia > hypot(*self.pico):
-            self.pico = self.vector
-        amplitud = hypot(*self.pico)
-        duracion = t-self.inicio
-        if duracion > 4.5 or amplitud > .78 or velocidad > 6:
-            self.__init__()
+        if not 0 < dt < .075 or not all(map(isfinite, giro)):
+            self.eje = None
+            self.motivo = 'inicio o salto de muestras'
             return
-        if distancia < max(.04, amplitud*.55) and velocidad < .18:
-            self.vuelta += dt
-            if self.vuelta >= .14:
-                pico = self.pico
-                self.__init__()
-                if amplitud >= .07 and duracion >= .36:
-                    return tuple(x/amplitud for x in pico)
-        else:
-            self.vuelta = 0
+        if t < self.bloqueo:
+            return
+        eje = max((0,2), key=lambda i: abs(giro[i]))
+        v = giro[eje]
+        dominante = abs(v) >= 1.35*hypot(*(x for i,x in enumerate(giro) if i!=eje))
+        if self.eje is not None and (t-self.ultimo > .38 or t-self.inicio > 2.8):
+            self.eje = None
+            self.motivo = 'sin inversión clara'
+        if abs(v) < .135 or not dominante:
+            return
+        signo = 1 if v > 0 else -1
+        if self.eje != eje:
+            if self.eje is not None and abs(v) < .45 and t-self.ultimo < .15:
+                return
+            self.iniciar(t,eje,signo)
+        self.ultimo = t
+        if signo != self.signo and (self.ida < .085 or self.tida < .12):
+            self.iniciar(t,eje,signo)
+        if signo == self.signo:
+            if self.tvuelta > .06:
+                self.iniciar(t,eje,signo)
+            self.ida += abs(v)*dt
+            self.tida += dt
+            if self.ida > .95 or (self.ida > .75 and self.tida > .9):
+                self.eje = None
+                self.bloqueo = t + .4
+                self.motivo = "giro prolongado"
+                return
+            self.motivo = 'esperando giro en sentido contrario'
+            return
+        self.vuelta += abs(v)*dt
+        self.tvuelta += dt
+        self.motivo = 'retorno corto'
+        if self.tvuelta >= .105 and self.vuelta >= max(.065, min(.18, self.ida*.45)):
+            self.bloqueo = t + .95
+            self.eje = None
+            self.motivo = 'sí' if eje == 0 else 'no'
+            return tuple(float(self.signo if i == eje else 0) for i in range(3))
 
 
 def respuesta(eje, si, no):

@@ -34,16 +34,28 @@ class Prueba(unittest.TestCase):
                 # Negación completa a ambos lados mientras aún se oye «vuelva al centro».
                 serie = [0]*30 + [.8]*30 + [-.8]*60 + [.8]*30 + [0]*35
                 for i, v in enumerate(serie):
-                    sensor.datos.append((a.monotonic()-2.8+i*.01, (0,v,0)))
+                    sensor.datos.append((a.monotonic()-2.8+i*.01, (0,0,v)))
 
         with patch.object(sesion, 'hablar', side_effect=hablar), \
              patch.object(sesion, 'tecla', side_effect=[None]):
             sesion.preguntar('no')
         self.assertEqual(locuciones, ['no','entendido'])
-        self.assertEqual(abs(sesion.ejes['no'][1]), 1.)
+        self.assertEqual(abs(sesion.ejes["no"][2]), 1.)
 
     def test_retorno_impreciso(self):
         self.assertEqual(detectar([.5]*40+[-.5]*21), [(1.,0.,0.)])
+
+    def test_no_sin_pausa_en_el_centro(self):
+        g = Gesto()
+        serie = [-1.3]*41 + [2.5]*40 + [-2.7]*38
+        eventos = [g.recibir(i*.01, (.12,.18,v)) for i,v in enumerate(serie)]
+        self.assertEqual([i for i,e in enumerate(eventos) if e], [51])
+        self.assertEqual(eventos[51], (0.,0.,-1.))
+
+    def test_inclinacion_lateral(self):
+        g = Gesto()
+        for i,v in enumerate([1.]*30+[-1.]*30):
+            self.assertIsNone(g.recibir(i*.01, (.12,v,.15)))
 
     def test_ruido(self):
         for serie in ([0]*500, [.5]*25, [1.5]*6+[-1.5]*6,

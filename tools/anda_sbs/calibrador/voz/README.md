@@ -25,7 +25,9 @@ ssh -t anda-unoq 'anda-voz/probar --volumen 4 --teclado'
    Al aprender cada gesto se oye «Entendido». Se conserva el movimiento durante
    los últimos 3,2 segundos de la instrucción de práctica. Si pasan siete segundos
    sin reconocimiento, la terminal muestra la velocidad de giro máxima registrada.
-   El programa aprende ambos ejes del giroscopio por sesión. Si no avanza, pulsa r
+   En las Luma Ultra de esta prueba el sí corresponde al eje X y el no al Z.
+   La práctica verifica cada eje. Se busca un cambio de sentido en el mismo eje
+   sin exigir una pausa en el centro. Si no avanza, pulsa r
    para repetir o t para que el acompañante responda con s o n. No fuerces el gesto.
 3. Comprueba la comodidad con MESA, después compara dos palabras a tamaño del menú
    con lo que dice la voz. Una coincide y otra no, en orden aleatorio. Al final se
@@ -45,3 +47,11 @@ Pruebas sin abrir las gafas en la instalación de la UNO Q
 ```sh
 ssh anda-unoq 'cd anda-voz && python3 -B test_voz.py && python3 -B test_calibrador.py'
 ```
+
+## Monitor de gestos
+
+Con el asistente cerrado, ejecuta `ssh -t anda-unoq 'cd anda-voz && python3 -Bu diagnostico.py'`.
+Usa la IMU durante un máximo de cinco minutos sin cambiar el vídeo ni reproducir audio.
+Imprime los picos de X, Y y Z en rad/s y los gestos reconocidos. Una etiqueta seguida
+de Enter marca un nuevo bloque, d muestra un resumen y q cierra. Las muestras se
+mantienen en memoria hasta cambiar de bloque o cerrar.

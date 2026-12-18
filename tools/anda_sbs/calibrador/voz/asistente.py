@@ -11,7 +11,7 @@ import sys
 from time import monotonic
 
 import calibrador as base
-from lectura import Gesto, respuesta, afinidad, ensayo, POSICIONES, FRASES
+from lectura import Gesto, respuesta, ensayo, POSICIONES, FRASES
 
 AQUI = Path(__file__).resolve().parent
 CARD = 'ArduinoImolaHPH'
@@ -156,7 +156,7 @@ class Sesion:
                     print('Sin datos de la IMU. Pulsa t para usar el teclado.', flush=True)
                     ultimo = monotonic()
                 if monotonic()-aviso > 7:
-                    print(f'Sigo esperando. Giro máximo {pico:.2f} rad/s. Repite y vuelve al centro o pulsa t.', flush=True)
+                    print(f'Sigo esperando. Giro máximo {pico:.2f} rad/s. Estado: {gesto.motivo}. Repite o pulsa t.', flush=True)
                     aviso = monotonic()
                     pico = 0
                 while self.sensor.datos:
@@ -169,8 +169,8 @@ class Sesion:
                     if eje is None:
                         continue
                     if clave in ('si','no'):
-                        if clave == 'no' and afinidad(eje, self.ejes['si']) > .48:
-                            print('Los gestos se parecen. Repite el no o pulsa t.', flush=True)
+                        if abs(eje[0 if clave == 'si' else 2]) < .8:
+                            print('Detecté otro eje. Repite', clave, 'o pulsa t.', flush=True)
                             break
                         self.ejes[clave] = eje
                         print('Gesto aprendido', clave, flush=True)
