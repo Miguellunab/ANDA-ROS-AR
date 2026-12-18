@@ -6,6 +6,8 @@ el SDK Linux ARM64, la ruta SEC_MI2S_RX de audio DP S24_LE ya configurada y la v
 Solo para el banco UNO Q probado con kernel 7.2.11-arduino1+. No ejecutar el instalador durante una sesión.
 
 ```sh
+# Solo cambiar las preguntas de lectura en un asistente ya instalado
+./actualizar-lectura.sh
 # Solo para instalar o actualizar desde esta carpeta
 ./instalar.sh
 # Probar sin persona, gafas fuera de los oídos
@@ -29,8 +31,8 @@ ssh -t anda-unoq 'anda-voz/probar --volumen 4 --teclado'
    La práctica verifica cada eje. Se busca un cambio de sentido en el mismo eje
    sin exigir una pausa en el centro. Si no avanza, pulsa r
    para repetir o t para que el acompañante responda con s o n. No fuerces el gesto.
-3. Comprueba la comodidad con MESA, después compara dos palabras a tamaño del menú
-   con lo que dice la voz. Una coincide y otra no, en orden aleatorio. Al final se
+3. Comprueba la comodidad con MESA, después lee dos palabras a tamaño del menú.
+   La voz nombra la palabra visible. Responde sí si la lees con claridad y no si te cuesta. Al final se
    muestra un ejemplo estático del menú. La respuesta es sobre la lectura, sin dictado
    ni reconocimiento de voz. No se graba audio ni se guardan muestras de la IMU.
 4. Ante un fallo se apaga la imagen y se pregunta si se quiere continuar. Se prueban

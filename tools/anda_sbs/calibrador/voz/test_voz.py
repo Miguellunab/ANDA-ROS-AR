@@ -36,7 +36,7 @@ class Prueba(unittest.TestCase):
                 for i, v in enumerate(serie):
                     sensor.datos.append((a.monotonic()-2.8+i*.01, (0,0,v)))
 
-        with patch.object(sesion, 'hablar', side_effect=hablar), \
+        with patch.object(a, 'monotonic', return_value=10.), patch.object(sesion, 'hablar', side_effect=hablar), \
              patch.object(sesion, 'tecla', side_effect=[None]):
             sesion.preguntar('no')
         self.assertEqual(locuciones, ['no','entendido'])
@@ -76,26 +76,38 @@ class Prueba(unittest.TestCase):
     def test_lectura(self):
         for _ in range(50):
             serie = ensayo()
-            self.assertEqual({r for _,_,r in serie}, {True,False})
-            for texto, audio, esperado in serie:
-                self.assertIn(texto, PALABRAS)
-                self.assertEqual(texto == audio, esperado)
+            self.assertEqual(len(set(serie)), 2)
+            self.assertTrue(set(serie).issubset(PALABRAS))
+
+    def test_audio_coincide_con_pantalla(self):
+        fotos = []
+        sesion = a.Sesion(SimpleNamespace(g=None,mostrar=fotos.append), True)
+        def responder(clave):
+            if clave.startswith('leer_'):
+                texto, _ = fotos[-1]['patron']
+                self.assertEqual(clave, 'leer_'+texto)
+                self.assertIn(' '+texto.lower()+' ', a.FRASES[clave])
+            return True
+        for i in range(0,len(PALABRAS),2):
+            with patch.object(sesion,'preguntar',side_effect=responder), \
+                 patch.object(a,'ensayo',return_value=PALABRAS[i:i+2]):
+                self.assertIsNotNone(sesion.probar(a.base.cal.default()))
 
     def test_cambio(self):
         fotos = []
         sesion = a.Sesion(SimpleNamespace(g=None,mostrar=fotos.append), True)
         original = a.base.cal.default()
-        with patch.object(sesion, 'preguntar', side_effect=[False,True,True,True,False,True]), \
-             patch.object(a,'ensayo',return_value=[('CASA','CASA',True),('PATO','PALO',False)]):
+        with patch.object(sesion, 'preguntar', side_effect=[False,True,True,True,True,True]), \
+             patch.object(a,'ensayo',return_value=['LUNA','LUPA']):
             estado = sesion.probar(original)
         self.assertEqual(estado['d']['x'],4)
         self.assertEqual(original['d']['x'],0)
         self.assertEqual(fotos[-1]['patron'],'menu')
         self.assertEqual(fotos[1]['patron'],'negro')
 
-    def test_no_aprobar_por_decir_si(self):
+    def test_rechazar_lectura_poco_clara(self):
         sesion = a.Sesion(SimpleNamespace(g=None,mostrar=lambda e: None), True)
-        with patch.object(sesion,'preguntar',return_value=True):
+        with patch.object(sesion,'preguntar',side_effect=[True,False,False]):
             self.assertIsNone(sesion.probar(a.base.cal.default()))
 
     def test_letras(self):

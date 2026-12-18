@@ -202,10 +202,10 @@ class Sesion:
             if not self.preguntar('leer'):
                 self.salida.mostrar({**estado, 'patron':'negro'})
                 continue
-            for palabra, audio, correcto in ensayo():
+            for palabra in ensayo():
                 self.salida.mostrar({**estado, 'patron':(palabra, 36)})
-                if self.preguntar(audio) != correcto:
-                    print('La respuesta no coincide con el texto.', flush=True)
+                if not self.preguntar('leer_'+palabra):
+                    print('Lectura poco clara.', flush=True)
                     break
             else:
                 self.salida.mostrar(estado)

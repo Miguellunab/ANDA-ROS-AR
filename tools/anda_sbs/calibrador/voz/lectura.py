@@ -15,20 +15,14 @@ FRASES = {
 }
 PALABRAS = ('CASA', 'CAMA', 'PATO', 'PALO', 'LUNA', 'LUPA')
 for palabra in PALABRAS:
-    FRASES[palabra] = '¿La palabra dice ' + palabra.lower() + '?'
+    FRASES['leer_'+palabra] = f'¿Puede leer la palabra {palabra.lower()} con claridad?'
 
 # Desplazamientos relativos discretos. No acumular cambios entre intentos.
 POSICIONES = ((0, 0), (4, 0), (-4, 0), (0, 2), (0, -2))
 
 
 def ensayo():
-    # Un acierto por sí y otro por no, con palabras nuevas de tamaño de menú.
-    a, b = sample(range(3), 2)
-    pruebas = []
-    for grupo, esperado in ((a, True), (b, False)):
-        texto, otra = sample(PALABRAS[2*grupo:2*grupo+2], 2)
-        pruebas.append((texto, texto if esperado else otra, esperado))
-    return sample(pruebas, 2)
+    return sample(PALABRAS, 2)
 
 
 def afinidad(a, b):
