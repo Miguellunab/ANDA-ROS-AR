@@ -207,6 +207,7 @@ def teclas(b):
 
 class Salida(cambio.Prueba):
     """Full SBS en las gafas. El paso de modo, la vigilancia por CRC y el cierre son los de cambio.py."""
+    sensor=None
     def __init__(self):
         from puente import Bridge
         from sink import Sink
@@ -215,8 +216,8 @@ class Salida(cambio.Prueba):
         casi=Image.new('RGB',(3840,1080)); casi.paste((0,8,0),(0,1072,6,1080))
         self.negro=cambio.codificar(casi)
         self.m50=cambio.dtd()==(3840,1080,271200)      # ya estaban en modo por ojo: no hace falta ninguna orden USB
-        if not self.m50:
-            self.g=cambio.Gafas()
+        if not self.m50 or self.sensor:
+            self.g=(self.sensor or cambio.Gafas)()
         self.pan=cambio.Pantalla()
         self.b=Bridge(); self.k=Sink(self.b); self.t=0
         m=cambio.timing(1920,1080,2000,1130); m.timing[1:3]=1952,1957; m.timing[6:8]=1089,1094
@@ -312,9 +313,11 @@ def comprobar():
         print(f'{f:8} {k:3} cortes  ms dibujar/convertir/codificar/copiar/total',*(round(sorted(v)[6]*1e3,1) for v in zip(*d)))
     print('40 estados al azar: iguales al codificador completo')
 
-def main():
-    p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(asistente=None):
+    p=argparse.ArgumentParser(description=asistente.__doc__ if asistente else __doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('perfil',nargs='?'); p.add_argument('--lista',action='store_true'); p.add_argument('--comprobar',action='store_true')
+    if asistente:
+        asistente.opciones(p)
     a=p.parse_args(); os.chdir(AQUI)
     if a.comprobar:
         return comprobar()
@@ -325,7 +328,7 @@ def main():
     if not sys.stdin.isatty():
         sys.exit('Hace falta un terminal: usa ssh -t')
     nombre=a.perfil
-    if not nombre and (PERFILES/'activo').exists():
+    if not asistente and not nombre and (PERFILES/'activo').exists():
         nombre=(PERFILES/'activo').read_text().strip()
     try:
         control=Control(*cargar(nombre)) if nombre else Control()
@@ -333,8 +336,10 @@ def main():
         if a.perfil:
             sys.exit(f'No se puede abrir el perfil {a.perfil}. Hay: '+(', '.join(lista()) or 'ninguno'))
         control=Control()
+    if asistente:
+        asistente.preparar(a,control)
     cerrojos=[]
-    for f in (AQUI/'.lock',Path.home()/'anda-menu-prueba/.lock'):   # la otra prueba usa las mismas gafas
+    for f in {AQUI/'.lock',Path.home()/'anda-calibrador/.lock',Path.home()/'anda-menu-prueba/.lock'}:   # la otra prueba usa las mismas gafas
         if f.parent.exists():
             cerrojos.append(f.open('w'))
             try:
@@ -367,9 +372,12 @@ def main():
     try:
         t.__init__()
         t.empezar(control.e)
-        print('Listo, ya te las puedes poner.',flush=True)
+        print('Mantén las gafas fuera de los oídos durante la prueba de sonido.' if asistente else 'Listo, ya te las puedes poner.',flush=True)
         tty.setraw(0,termios.TCSADRAIN); a2=termios.tcgetattr(0); a2[1]|=termios.OPOST; termios.tcsetattr(0,termios.TCSADRAIN,a2)
-        bucle(control,t)
+        if asistente:
+            asistente.ejecutar(a,control,t)
+        else:
+            bucle(control,t)
     except KeyboardInterrupt:
         pass
     except (RuntimeError,OSError) as err:
@@ -382,9 +390,11 @@ def main():
             pass
         if error:
             print('\nSe detuvo:',error)
-        print('\nQuítate las gafas: volviendo a la imagen normal, hasta medio minuto. No cierres la ventana.',flush=True)
+        print('\nQuítate las gafas: volviendo a la imagen normal, puede tardar más de un minuto. No cierres la ventana.',flush=True)
         t.cerrar()
         print('Listo.',flush=True)
+    if error:
+        sys.exit(1)
 
 if __name__=='__main__':
     main()

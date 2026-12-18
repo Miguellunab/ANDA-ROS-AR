@@ -62,18 +62,27 @@ def usb():
 
 class Gafas:
     """Sesión USB única."""
+    modos_iniciales=(49,)
     def __init__(self):
         self.p=subprocess.Popen(['./carina_vivo'],cwd=AQUI,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                 stderr=open(AQUI/'sdk.log','wb'),start_new_session=True)
         self.r=[]; self.hay=threading.Condition()
         threading.Thread(target=self._leer,daemon=True).start()
-        if self._esperar(15)[1]!=49:
-            raise RuntimeError('Las gafas no comienzan en 2D 1080p60')
+        try:
+            if self._esperar(15)[1] not in self.modos_iniciales:
+                raise RuntimeError('Modo inicial de gafas incompatible')
+        except BaseException:
+            self.cerrar()
+            raise
     def _leer(self):
         for l in self.p.stdout:
+            if l.startswith(b'@I '):
+                self.muestra(l)
             if l.startswith(b'@R '):
                 with self.hay:
                     self.r.append(tuple(map(int,l.split()[1:]))); self.hay.notify()
+    def muestra(self,linea):
+        pass
     def _esperar(self,plazo):
         with self.hay:
             if not self.hay.wait_for(lambda:self.r,plazo):

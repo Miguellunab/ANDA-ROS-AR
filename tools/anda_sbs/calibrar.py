@@ -103,7 +103,10 @@ def source(pattern,eye,h):
     def label(dy,text,size,color='white'):
         font = ImageFont.truetype('DejaVuSans-Bold.ttf',size)
         d.text((x,y+dy),text,font=font,anchor='mm',fill=color)
-    if pattern=='menu':
+    if isinstance(pattern,tuple):
+        texto,tamano=pattern
+        label(0,texto,tamano)
+    elif pattern=='menu':
         label(-160,'ANDA',76,green)
         for i,t in enumerate(['Calibración','Perfiles','Volver']):
             dy = i*85-40
