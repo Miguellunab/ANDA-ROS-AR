@@ -22,6 +22,29 @@ class Prueba(unittest.TestCase):
         self.assertEqual(detectar([.6]*25+[-.6]*25), [(1.,0.,0.)])
         self.assertEqual(detectar([-.22]*70+[.22]*70), [(-1.,0.,0.)])
 
+    def test_no_antes_de_terminar_la_voz(self):
+        sensor = SimpleNamespace(datos=a.deque())
+        sesion = a.Sesion(SimpleNamespace(g=sensor), False)
+        sesion.ejes['si'] = (1,0,0)
+        locuciones = []
+
+        def hablar(clave):
+            locuciones.append(clave)
+            if clave == 'no':
+                # Negación completa a ambos lados mientras aún se oye «vuelva al centro».
+                serie = [0]*30 + [.8]*30 + [-.8]*60 + [.8]*30 + [0]*35
+                for i, v in enumerate(serie):
+                    sensor.datos.append((a.monotonic()-2.8+i*.01, (0,v,0)))
+
+        with patch.object(sesion, 'hablar', side_effect=hablar), \
+             patch.object(sesion, 'tecla', side_effect=[None]):
+            sesion.preguntar('no')
+        self.assertEqual(locuciones, ['no','entendido'])
+        self.assertEqual(abs(sesion.ejes['no'][1]), 1.)
+
+    def test_retorno_impreciso(self):
+        self.assertEqual(detectar([.5]*40+[-.5]*21), [(1.,0.,0.)])
+
     def test_ruido(self):
         for serie in ([0]*500, [.5]*25, [1.5]*6+[-1.5]*6,
                       [.38*math.sin(i*.31) for i in range(500)], [.8]*100+[-.8]*100):

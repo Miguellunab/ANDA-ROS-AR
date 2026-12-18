@@ -20,7 +20,11 @@ ssh -t anda-unoq 'anda-voz/probar --volumen 4 --teclado'
    Si molesta, pulsa q, espera el cierre y reduce el volumen con --volumen. El SDK intenta
    restablecer el nivel previo al cerrar. El éxito de aplay no verifica la audibilidad.
 2. Solo sentado, con acompañante. Pulsa espacio. Espera a que termine cada frase.
+   El audio se abre una vez y se mantiene activo entre frases.
    Practica primero un sí y después un no, volviendo al centro tras cada movimiento.
+   Al aprender cada gesto se oye «Entendido». Se conserva el movimiento durante
+   los últimos 3,2 segundos de la instrucción de práctica. Si pasan siete segundos
+   sin reconocimiento, la terminal muestra la velocidad de giro máxima registrada.
    El programa aprende ambos ejes del giroscopio por sesión. Si no avanza, pulsa r
    para repetir o t para que el acompañante responda con s o n. No fuerces el gesto.
 3. Comprueba la comodidad con MESA, después compara dos palabras a tamaño del menú

@@ -3,6 +3,7 @@ from math import hypot, isfinite
 from random import sample
 
 FRASES = {
+    'entendido': 'Entendido.',
     'inicio': 'Prueba de sonido de Anda. Si el volumen molesta, pida bajar el volumen.',
     'si': 'Permanezca sentado. Practiquemos. Cuando termine de hablar, diga sí con la cabeza y vuelva al centro.',
     'no': 'Ahora diga no con la cabeza y vuelva al centro.',
@@ -53,10 +54,10 @@ class Gesto:
         self.t = t
         velocidad = hypot(*giro)
         if self.inicio is None:
-            if velocidad < .16:
+            if velocidad < .12:
                 self.reposo += dt
                 return
-            if self.reposo < .18:
+            if self.reposo < .12:
                 self.reposo = 0
                 return
             self.inicio = t
@@ -66,15 +67,15 @@ class Gesto:
             self.pico = self.vector
         amplitud = hypot(*self.pico)
         duracion = t-self.inicio
-        if duracion > 3.5 or amplitud > .65 or velocidad > 4:
+        if duracion > 4.5 or amplitud > .78 or velocidad > 6:
             self.__init__()
             return
-        if distancia < max(.04, amplitud*.4) and velocidad < .18:
+        if distancia < max(.04, amplitud*.55) and velocidad < .18:
             self.vuelta += dt
             if self.vuelta >= .14:
                 pico = self.pico
                 self.__init__()
-                if amplitud >= .085 and duracion >= .36:
+                if amplitud >= .07 and duracion >= .36:
                     return tuple(x/amplitud for x in pico)
         else:
             self.vuelta = 0

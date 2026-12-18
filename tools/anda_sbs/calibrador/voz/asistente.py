@@ -1,5 +1,7 @@
 """Prueba sentada de lectura con voz y gestos. Ejecutar con ssh -t."""
 from collections import deque
+from queue import Empty, Queue
+from threading import Event, Thread
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -19,7 +21,7 @@ class Sensor(base.cambio.Gafas):
     modos_iniciales = (49, 50)
 
     def __init__(self):
-        self.datos = deque(maxlen=200)
+        self.datos = deque(maxlen=500)
         super().__init__()
 
     def muestra(self, linea):
@@ -55,6 +57,53 @@ class Salir(Exception):
     pass
 
 
+class Audio:
+    """Un solo flujo a 48 kHz. El hilo de audio no espera al CRC ni al teclado."""
+    BLOQUE = 384000 // 25  # 40 ms
+    SILENCIO = bytes(BLOQUE)
+
+    def __init__(self):
+        self.cola = Queue()
+        self.proc = sp.Popen(['aplay','-q','-D','hw:'+CARD+',0','-t','raw','-f','S24_LE',
+                              '-c2','-r48000','-F20000','-B100000'], stdin=sp.PIPE, bufsize=0)
+        self.hilo = Thread(target=self.enviar, daemon=True)
+        self.hilo.start()
+
+    def enviar(self):
+        try:
+            while True:
+                try:
+                    datos, listo = self.cola.get_nowait()
+                except Empty:
+                    datos, listo = self.SILENCIO, None
+                vista = memoryview(datos)
+                while vista:
+                    n = self.proc.stdin.write(vista[:self.BLOQUE])
+                    if not n:
+                        return
+                    vista = vista[n:]
+                if listo:
+                    listo.set()
+        except (BrokenPipeError, OSError):
+            return
+
+    def reproducir(self, datos, atender):
+        listo = Event()
+        # Drenar el búfer de ALSA y la tubería sin cerrar el dispositivo.
+        self.cola.put((datos + self.SILENCIO*5, listo))
+        limite = monotonic() + len(datos)/384000 + 5
+        while not listo.is_set():
+            if not self.hilo.is_alive() or monotonic() > limite:
+                raise RuntimeError('Se interrumpió la salida de audio')
+            atender()
+
+    def cerrar(self):
+        self.proc.kill()
+        self.proc.wait()
+        self.hilo.join(1)
+        self.proc.stdin.close()
+
+
 class Sesion:
     def __init__(self, salida, teclado):
         self.salida = salida
@@ -77,23 +126,18 @@ class Sesion:
 
     def hablar(self, clave):
         print(FRASES[clave], flush=True)
-        with sp.Popen(['aplay','-q','-D','hw:'+CARD+',0','-t','raw','-f','S24_LE',
-                       '-c2','-r48000','-F20000','-B100000', str(AQUI/'audio'/(clave+'.pcm'))]) as proc:
-            try:
-                while proc.poll() is None:
-                    self.tecla()
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-        if proc.returncode:
-            raise RuntimeError('No se pudo reproducir la voz en las gafas')
+        self.audio.reproducir((AQUI/'audio'/(clave+'.pcm')).read_bytes(), self.tecla)
 
     def preguntar(self, clave):
         while True:
+            self.sensor.datos.clear()
             self.hablar(clave)
             gesto = Gesto()
-            inicio = ultimo = monotonic()
-            self.sensor.datos.clear()
+            ultimo = aviso = monotonic()
+            # Conservar el reposo y los gestos que empiezan al oír «no».
+            ventana = 3.2 if clave in ('si','no') else 1.35
+            inicio = ultimo - ventana
+            pico = 0
             print('Esperando respuesta…   r repetir   q salir   t pasar a teclado', flush=True)
             while True:
                 k = self.tecla()
@@ -109,12 +153,18 @@ class Sesion:
                         return k == b's'
                     continue
                 if monotonic()-ultimo > 2:
-                    raise RuntimeError('Sin IMU. Reintenta con --teclado.')
+                    print('Sin datos de la IMU. Pulsa t para usar el teclado.', flush=True)
+                    ultimo = monotonic()
+                if monotonic()-aviso > 7:
+                    print(f'Sigo esperando. Giro máximo {pico:.2f} rad/s. Repite y vuelve al centro o pulsa t.', flush=True)
+                    aviso = monotonic()
+                    pico = 0
                 while self.sensor.datos:
                     t, giro = self.sensor.datos.popleft()
-                    if t < inicio or monotonic()-t > .45:
+                    if t < inicio:
                         continue
                     ultimo = monotonic()
+                    pico = max(pico, max(map(abs, giro)))
                     eje = gesto.recibir(t, giro)
                     if eje is None:
                         continue
@@ -124,6 +174,7 @@ class Sesion:
                             break
                         self.ejes[clave] = eje
                         print('Gesto aprendido', clave, flush=True)
+                        self.hablar('entendido')
                         return
                     valor = respuesta(eje, **self.ejes)
                     if valor is not None:
@@ -165,17 +216,25 @@ class Sesion:
 
 def ejecutar(a, control, salida):
     sesion = Sesion(salida, a.teclado)
+    audio = None
     try:
         previo = salida.g.modo(60)[1]
         if previo not in range(9) or salida.g.modo(61+a.volumen)[1] != a.volumen:
             raise RuntimeError('No se pudo verificar el volumen')
         print(f'Volumen verificado {a.volumen}/8. q interrumpe en cualquier momento.', flush=True)
+        audio = sesion.audio = Audio()
+        audio.reproducir(Audio.SILENCIO*60, sesion.tecla)
         salida.g.datos.clear()
         sesion.hablar('inicio')
         print('Muestras IMU recientes', len(salida.g.datos), flush=True)
         if a.banco:
             if not salida.g.datos:
                 raise RuntimeError('Sin muestras de la IMU')
+            sesion.hablar('no')
+            muestras = list(salida.g.datos)
+            print('IMU: antigüedad final y mayor intervalo (ms)',
+                  round(1000*(monotonic()-muestras[-1][0])),
+                  round(1000*max(b[0]-a[0] for a,b in zip(muestras,muestras[1:]))), flush=True)
             for patron in [('CASA',36), 'menu', 'negro']:
                 salida.mostrar({**control.e, 'patron':patron})
                 salida.vigilar()
@@ -204,6 +263,9 @@ def ejecutar(a, control, salida):
             print('Guardado sin activar', ruta, flush=True)
     except Salir:
         print('Prueba cancelada.', flush=True)
+    finally:
+        if audio:
+            audio.cerrar()
 
 
 if __name__ == '__main__':
