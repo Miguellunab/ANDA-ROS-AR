@@ -1,0 +1,52 @@
+#!/bin/bash
+# Lanzador independiente: ANDA V0.3.4 + estimador de rumbo robusto (alternable en vivo con [E]).
+# Runtime, build, logs, PIDs y grabaciones propios; no toca Cache/v034-runtime ni ANDA-V034-Recordings.
+set -euo pipefail
+
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+  d="$(cd "$(dirname "$src")" && pwd)"; src="$(readlink "$src")"; [[ "$src" != /* ]] && src="$d/$src"
+done
+SCRIPT_DIR="$(cd "$(dirname "$src")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+export ANDA_ROOT="${ANDA_ROOT:-/Volumes/HumanDev/ANDA}"
+export ANDA_V034_RUNTIME="${ANDA_RH_RUNTIME:-$ANDA_ROOT/Cache/robust-heading-runtime}"
+export ANDA_RECORDINGS_DIR="${ANDA_RH_RECORDINGS:-$ANDA_ROOT/ANDA-RobustHeading-Recordings}"
+# Aislamiento: nada de variables heredadas que apunten al runtime compartido de v0.3.4.
+unset ANDA_V034_NATIVE_DIR ANDA_V034_WS ANDA_VITURE_CACHE ROS_LOG_DIR ANDA_AUDIO_METRONOME_BIN TMPDIR || true
+
+version_info() {
+  local commit branch dirty
+  commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo desconocido)"
+  branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo desconocida)"
+  dirty="limpio"; [[ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null)" ]] && dirty="CON CAMBIOS SIN COMMIT"
+  echo "ANDA V0.3.4-preview + rumbo robusto | rama $branch | commit $commit | arbol $dirty"
+  echo "Runtime:    $ANDA_V034_RUNTIME"
+  echo "Grabaciones: $ANDA_RECORDINGS_DIR"
+  echo "Estimador de rumbo: tecla [E] (ORIGINAL <-> NUEVO) en el visor; --estimator nuevo|original para el inicial."
+}
+
+case "${1:-}" in
+  version|--version)
+    version_info; exit 0 ;;
+  -h|--help|help)
+    version_info; echo; exec "$REPO_DIR/scripts/anda-v034" --help ;;
+esac
+
+sub="${1:-run}"
+case "$sub" in
+  run|record)
+    version_info
+    mkdir -p "$ANDA_V034_RUNTIME" "$ANDA_RECORDINGS_DIR"
+    {
+      date '+%Y-%m-%dT%H:%M:%S%z'
+      version_info
+      git -C "$REPO_DIR" status --porcelain 2>/dev/null || true
+    } > "$ANDA_V034_RUNTIME/last_launch.txt"
+    # Por defecto empieza con el estimador NUEVO salvo que se indique --estimator.
+    if [[ " $* " != *" --estimator "* ]]; then set -- "$@" --estimator nuevo; fi
+    ;;
+esac
+
+exec "$REPO_DIR/scripts/anda-v034" "$@"

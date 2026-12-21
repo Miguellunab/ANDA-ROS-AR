@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import dataclasses
 import math
 from typing import Deque, Dict, List, Optional, Tuple
 
@@ -11,6 +12,7 @@ import numpy as np
 
 from anda_ar_v03.calibration import AndaCalibrationConfig, SpatialDevConfig
 from anda_ar_v03.motion_filter import MotionEstimate, RealtimeMotionFilter
+from anda_ar_v03.tracker_health import HealthReport, TrackerHealthConfig, TrackerHealthMonitor, YawBridge
 from anda_ar_v03.pose_buffer import (
     PoseBuffer,
     PoseSample,
@@ -204,6 +206,8 @@ class SpatialHeadingTracker:
         self._turn_accum_disp_m: float = 0.0
         self._prev_pos_xy: Optional[np.ndarray] = None
         self._turn_sign: int = 0
+        self._dev: Dict[str, list] = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
+        self.last_realign_info: str = ""
         self._anticipate_anchor_xy: Optional[np.ndarray] = None
         self._anticipate_last_t_s: Optional[float] = None
         self._anticipate_hold_s: float = 0.0
@@ -225,6 +229,7 @@ class SpatialHeadingTracker:
         self._turn_accum_disp_m = 0.0
         self._prev_pos_xy = None
         self._turn_sign = 0
+        self._reset_cycle_dev()
         self._anticipate_anchor_xy = None
         self._anticipate_last_t_s = None
         self._anticipate_hold_s = 0.0
@@ -266,11 +271,106 @@ class SpatialHeadingTracker:
                 self._turn_accum_disp_m = 0.0
                 self._turn_sign = 0
                 self.last_realign_reason = "MOVE"
+                self.last_realign_info = ""
                 return move_dir.copy()
         else:
             self._turn_accum_disp_m = 0.0
             self._turn_sign = 0
         return None
+
+    def _reset_cycle_dev(self) -> None:
+        self._dev = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
+
+    def _scale_check(
+        self,
+        key: str,
+        move_dir: Optional[np.ndarray],
+        sigma: Optional[float],
+        track_heading_xy: np.ndarray,
+        now_s: float,
+        window_s: float,
+    ) -> Optional[Tuple[np.ndarray, str]]:
+        """Evidencia temporal de desviación sostenida para una escala (fina = ciclo completo, rápida = media zancada)."""
+        st = self._dev[key]
+        dt = 0.0 if st[2] is None else max(0.0, min(0.2, now_s - st[2]))
+        st[2] = now_s
+        if sigma is None or move_dir is None:
+            st[0] = max(0.0, st[0] - 2.0 * dt)
+            return None
+        diff = _signed_angle_deg(track_heading_xy, move_dir)
+        head_agrees = abs(_signed_angle_deg(self.head_fwd_xy, move_dir)) <= float(self.cfg.heading_head_agree_deg)
+        if key == "fine":
+            base = float(self.cfg.heading_fine_min_dev_deg)
+            k_sig = float(self.cfg.heading_sigma_k)
+        else:
+            base = float(self.cfg.turn_realign_deg)
+            k_sig = float(self.cfg.heading_fast_sigma_k)
+        assist = float(self.cfg.heading_head_assist_dev_deg)
+        if head_agrees and 0.0 < assist < base:
+            base = assist  # la cabeza respalda el nuevo rumbo: umbral base menor (nunca obligatoria)
+        thr = max(base, k_sig * float(sigma))
+        if abs(diff) >= thr:
+            sgn = 1 if diff >= 0.0 else -1
+            if sgn != st[1]:
+                st[1] = sgn
+                st[0] = 0.0
+            st[0] += dt
+            req = float(self.cfg.heading_confirm_s)
+            if abs(diff) >= max(2.0 * base, 2.0 * thr):
+                req *= 0.5
+            if head_agrees:
+                req *= 0.7
+            if st[0] >= req:
+                info = f"e={diff:+.0f}deg sig={sigma:.1f}deg thr={thr:.0f}deg win={window_s:.2f}s sc={key}"
+                return move_dir.copy(), info
+        else:
+            st[0] = max(0.0, st[0] - 2.0 * dt)
+            if st[0] <= 1e-6:
+                st[1] = 0
+        return None
+
+    def _check_cycle_realign(
+        self,
+        motion: MotionEstimate,
+        track_heading_xy: np.ndarray,
+        now_s: float,
+    ) -> Optional[np.ndarray]:
+        """Realineación por rumbo de ciclo completo; umbral e histéresis dependen de la incertidumbre (velocidad).
+
+        No exige un desplazamiento mínimo fijo: a velocidad baja la incertidumbre angular sube y con ella el
+        umbral; a velocidad normal basta el umbral base. Una segunda escala (media zancada) solo dispara con
+        desviaciones grandes frente a su propia incertidumbre (giros amplios), acortando la respuesta.
+        La orientación de la cabeza solo acorta la confirmación cuando coincide con el nuevo rumbo; nunca es
+        condición necesaria.
+        """
+        slow = float(motion.v_comp_mps) < float(self.cfg.heading_min_speed_mps)
+        fast_sigma = motion.heading_fast_sigma_deg
+        if fast_sigma is not None and float(fast_sigma) > float(self.cfg.heading_fast_max_sigma_deg):
+            fast_sigma = None  # media zancada demasiado incierta: sin evidencia (A/B: 32.1 s, sesion 140707)
+        hit = self._scale_check(
+            "fine",
+            None if slow else motion.move_dir_xy,
+            None if slow else motion.heading_sigma_deg,
+            track_heading_xy,
+            now_s,
+            motion.heading_window_s or 0.0,
+        )
+        fast_hit = self._scale_check(
+            "fast",
+            None if (slow or fast_sigma is None) else motion.heading_fast_dir_xy,
+            None if (slow or fast_sigma is None) else fast_sigma,
+            track_heading_xy,
+            now_s,
+            0.0,
+        )
+        if hit is None:
+            hit = fast_hit
+        if hit is None:
+            return None
+        self._reset_cycle_dev()
+        self.last_realign_reason = "MOVE"
+        self.last_realign_info = hit[1]
+        return hit[0]
 
     def update(
         self,
@@ -342,8 +442,17 @@ class SpatialHeadingTracker:
             if motion.is_handling:
                 self._turn_accum_disp_m = 0.0
                 self._turn_sign = 0
+                self._reset_cycle_dev()
                 self._reset_anticipation()
                 return None
+
+            if (
+                motion.is_walking
+                and self.cfg.heading_estimator == "gait_cycle"
+                and self.cfg.heading_mode in ("move_aligned", "hybrid_preview")
+            ):
+                self._reset_anticipation()
+                return self._check_cycle_realign(motion, track_heading_xy, t_now)
 
             if motion.is_walking and motion.move_dir_xy is not None:
                 self._reset_anticipation()
@@ -351,6 +460,7 @@ class SpatialHeadingTracker:
 
             self._turn_accum_disp_m = 0.0
             self._turn_sign = 0
+            self._reset_cycle_dev()
 
             pause_min = float(self.cfg.gaze_anticipate_pause_min_s)
             cone_limit = float(self.cfg.gaze_anticipate_cone_deg)
@@ -525,6 +635,13 @@ class SpatialStatus:
     effective_motion_hz: float = 0.0
     motion_biquad_fs_hz: float = 60.0
     motion_filter_rate_mode: str = "legacy_60hz"
+    estimated_cadence_spm: Optional[float] = None
+    heading_estimator: str = "legacy"
+    tracker_health: str = "HEALTHY"
+    tracker_health_reason: str = ""
+    tracker_risk: float = 0.0
+    floor_h_target_m: Optional[float] = None
+    tracker_guard_on: bool = True
 
 
 class SpatialFloorCore:
@@ -561,6 +678,9 @@ class SpatialFloorCore:
             handling_jerk_thresh=self.cfg.handling_jerk_thresh,
             biquad_fs_hz=self.cfg.motion_filter_fs_hz,
             rate_mode=self.cfg.motion_filter_rate_mode,
+            heading_estimator=self.cfg.heading_estimator,
+            heading_sway_amp_m=self.cfg.heading_sway_amp_m,
+            heading_default_stride_s=self.cfg.heading_default_stride_s,
         )
         self.heading_tracker = SpatialHeadingTracker(self.cfg)
 
@@ -595,6 +715,20 @@ class SpatialFloorCore:
 
         self.events: Deque[SpatialEvent] = deque(maxlen=64)
         self._pending_log_events: Deque[SpatialEvent] = deque(maxlen=256)
+
+        # Salud del tracker y recuperacion (calibracion del usuario conservada)
+        self.health = TrackerHealthMonitor(TrackerHealthConfig(enabled=bool(self.cfg.tracker_health_enabled)))
+        self.yaw_bridge = YawBridge()
+        self._h_target_m: Optional[float] = None  # altura cabeza-suelo calibrada (se conserva tras perdidas)
+        self._health_rep: Optional[HealthReport] = None
+        self._pending_recovery: Optional[HealthReport] = None
+        self._episode_lost: bool = False
+        self._episode_logged: bool = False
+        self._good_hist: Deque[Tuple[float, np.ndarray, float]] = deque(maxlen=40)
+        self._good_last_push_t: float = -1e9
+        self._post_recover_until_s: float = -1.0
+        self._latest_pose_t_s: float = 0.0
+        self.recovery_log: List[Dict[str, object]] = []
 
     def _log_event(self, now_s: float, kind: str, detail: str) -> None:
         ev = SpatialEvent(t_s=float(now_s), kind=kind, detail=detail)
@@ -711,6 +845,8 @@ class SpatialFloorCore:
         pos_ref, head_xy = avg if avg is not None else (latest.pos_ros, head_forward_xy_from_quat(latest.quat_ros_xyzw))
 
         self.z_floor_m = float(pos_ref[2]) - self.eye_height_m
+        self._h_target_m = float(self.eye_height_m)
+        self.health.set_z_ref(float(pos_ref[2]))
         self.floor_calib_state = "CALIBRATED_STANDING"
         self.calib_origin_xy = pos_ref[:2].copy()
         self.recenter_gen = int(latest.recenter_gen)
@@ -737,6 +873,7 @@ class SpatialFloorCore:
         pos_ref, head_xy = avg if avg is not None else (latest.pos_ros, head_forward_xy_from_quat(latest.quat_ros_xyzw))
 
         self.z_floor_m = float(pos_ref[2]) - offset
+        self._h_target_m = None  # se fija en el primer paso sano de pie (ver _follow_floor)
         self.floor_calib_state = "CALIBRATED_TOUCH"
         self.calib_origin_xy = pos_ref[:2].copy()
         self.recenter_gen = int(latest.recenter_gen)
@@ -757,6 +894,8 @@ class SpatialFloorCore:
         delta = new_h - self.eye_height_m
         self.eye_height_m = new_h
         self.calib.gait.eye_height_m = new_h
+        if self._h_target_m is not None:
+            self._h_target_m += delta
         if self.z_floor_m is not None:
             self.z_floor_m -= delta
             if self.track is not None:
@@ -781,6 +920,37 @@ class SpatialFloorCore:
         self.heading_tracker._reset_anticipation()
         self._log_event(now_s, "HEADING_MODE", nxt)
         return nxt
+
+    def toggle_tracker_health(self, now_s: float = 0.0) -> bool:
+        """Activa/desactiva la guarda de salud del tracker (para comparar en campo)."""
+        on = not bool(self.cfg.tracker_health_enabled)
+        self.cfg.tracker_health_enabled = on
+        self.health.cfg.enabled = on
+        self.health.reset()
+        self._health_rep = None
+        self._pending_recovery = None
+        self._episode_lost = False
+        self._episode_logged = False
+        self._log_event(now_s, "TRACKER_HEALTH_GUARD", "ON" if on else "OFF")
+        return on
+
+    def set_heading_estimator(self, name: str, now_s: float = 0.0) -> str:
+        """Cambia en caliente el estimador de rumbo (legacy | gait_cycle), independiente del modo de rumbo.
+
+        No altera la logica de ninguno de los dos; solo reinicia el estado interno del estimador entrante para
+        que no use historial acumulado mientras estaba inactivo. Las lineas ya ancladas al mundo no se tocan.
+        """
+        nxt = "gait_cycle" if str(name).strip().lower() == "gait_cycle" else "legacy"
+        if nxt == self.cfg.heading_estimator and nxt == self.motion_filter.heading_estimator_mode:
+            return nxt
+        self.cfg.heading_estimator = nxt
+        self.motion_filter.set_heading_estimator(nxt)
+        self.heading_tracker._reset_cycle_dev()
+        self._log_event(now_s, "HEADING_ESTIMATOR", nxt)
+        return nxt
+
+    def toggle_heading_estimator(self, now_s: float = 0.0) -> str:
+        return self.set_heading_estimator("legacy" if self.cfg.heading_estimator == "gait_cycle" else "gait_cycle", now_s)
 
     def toggle_stable_hybrid(self, now_s: float = 0.0) -> str:
         """Alterna directamente entre modo Estable (move_aligned) e Híbrido (hybrid_preview)."""
@@ -920,6 +1090,7 @@ class SpatialFloorCore:
         recenter_gen: int,
         status: int,
         now_s: float,
+        imu_6: Optional[List[float]] = None,
     ) -> PoseSample:
         pos_ros, quat_ros = gl_pose_to_ros(pose_gl_7)
         sample = PoseSample(
@@ -939,6 +1110,29 @@ class SpatialFloorCore:
                 self._log_event(now_s, "TRACKING_RECOVERED", f"gen={recenter_gen}")
             self._last_pose_status = int(status)
 
+        # Salud del tracker: tiempos en el dominio del reloj de la pose (inmune al batching del replay)
+        t_pose = float(mono_ns) * 1e-9
+        self._latest_pose_t_s = t_pose
+        if imu_6 is not None and len(imu_6) >= 6:
+            self.yaw_bridge.ingest(t_pose, imu_6)
+        health_deferred = False
+        if int(status) != 0:
+            self._episode_lost = True
+            self._health_rep = self.health.mark_lost(t_pose)
+        else:
+            m = self._last_motion
+            quiet = bool(m is not None and m.imu_active and m.gyr_rms < 0.15 and m.az_rms < 0.08)
+            was_state = self.health.state
+            rep = self.health.update(t_pose, pos_ros, int(recenter_gen), quiet)
+            self._health_rep = rep
+            if rep.recovered:
+                self._pending_recovery = rep
+            # el cambio de marco dentro de un episodio degradado/perdido se resuelve al recuperarse
+            health_deferred = bool(self.cfg.tracker_health_enabled) and (rep.state != "HEALTHY" or rep.recovered or was_state != "HEALTHY")
+        if self._health_rep is not None and self._health_rep.state != "HEALTHY" and not self._episode_logged:
+            self._episode_logged = True
+            self._log_event(now_s, "TRACKER_DEGRADED", f"{self._health_rep.reason} risk={self._health_rep.risk:.2f}")
+
         if int(status) == 0:
             xy = pos_ros[:2].copy()
             if self._last_trail_xy is None:
@@ -951,10 +1145,17 @@ class SpatialFloorCore:
                     self.trail_xy.append(xy)
 
             gen_changed = (self.recenter_gen != 0 and int(recenter_gen) != self.recenter_gen)
-            if gen_changed:
+            if gen_changed and health_deferred and self.z_floor_m is not None and self.track is not None:
+                # Episodio degradado/perdido con cambio de marco: se re-ancla al recuperarse (rumbo por puente giroscopico).
+                self.recenter_gen = int(recenter_gen)
+                self._log_event(now_s, "FRAME_RESET_DEFERRED", f"gen={recenter_gen}")
+            elif gen_changed:
                 self.recenter_gen = int(recenter_gen)
                 head_xy = head_forward_xy_from_quat(quat_ros)
-                self.z_floor_m = float(pos_ros[2]) - self.eye_height_m
+                self.z_floor_m = float(pos_ros[2]) - (self._h_target_m if self._h_target_m is not None else self.eye_height_m)
+                self.health.set_z_ref(float(pos_ros[2]))
+                self.yaw_bridge.reset()
+                self._good_hist.clear()
                 self.calib_origin_xy = xy.copy()
                 self._reset_track(xy, head_xy)
                 self.heading_tracker.reset(head_xy)
@@ -967,6 +1168,8 @@ class SpatialFloorCore:
                 self.recenter_gen = int(recenter_gen)
                 head_xy = head_forward_xy_from_quat(quat_ros)
                 self.z_floor_m = float(pos_ros[2]) - self.eye_height_m
+                self._h_target_m = float(self.eye_height_m)
+                self.health.set_z_ref(float(pos_ros[2]))
                 self.floor_calib_state = "PROVISIONAL"
                 self.calib_origin_xy = xy.copy()
                 self._reset_track(xy, head_xy)
@@ -1216,8 +1419,104 @@ class SpatialFloorCore:
             "pitch_offset": f"{self.calib.display_optics.pitch_offset_deg:+.1f}",
             "hfov": f"{self.calib.display_optics.hfov_deg:.1f}",
         }
+    # ------------------------------------------------------------------ salud / recuperacion
+    def _health_blocked(self) -> bool:
+        return bool(self.cfg.tracker_health_enabled) and self._health_rep is not None and self._health_rep.state != "HEALTHY"
+
+    def _follow_floor(self, latest: PoseSample) -> None:
+        """El suelo sigue la referencia vertical lenta de la cabeza: una deriva vertical lenta del tracker no cambia
+        el tamaño de las lineas. La altura cabeza-suelo calibrada (_h_target_m) se conserva."""
+        if not self.cfg.floor_follow_enabled or self.z_floor_m is None:
+            return
+        z_ref = self.health.z_ref
+        if z_ref is None:
+            return
+        if self._h_target_m is None:
+            self._h_target_m = float(z_ref) - float(self.z_floor_m)
+            return
+        self.z_floor_m = float(z_ref) - float(self._h_target_m)
+
+    def _apply_recovery(self, rep: HealthReport, latest: PoseSample, t_now: float) -> None:
+        """Re-ancla suelo y rumbo tras un episodio degradado/perdido, sin recalibrar al usuario."""
+        if self.z_floor_m is None or self.track is None:
+            return  # aun no habia calibracion que proteger: sigue el flujo normal de adquisicion
+        h = self._h_target_m if self._h_target_m is not None else self.eye_height_m
+        z_new = float(rep.z_ref) if rep.z_ref is not None else float(latest.pos_ros[2])
+        old_floor = float(self.z_floor_m)
+        self.z_floor_m = z_new - float(h)
+        xy = latest.pos_ros[:2].copy()
+        head_xy = head_forward_xy_from_quat(latest.quat_ros_xyzw)
+        t_pose = float(latest.mono_ns) * 1e-9
+
+        # snapshot de rumbo anterior al episodio (con margen antes de que se detectara)
+        cutoff = (rep.episode_start_t - 0.5) if rep.episode_start_t is not None else None
+        snap = None
+        for item in self._good_hist:
+            if cutoff is None or item[0] <= cutoff:
+                snap = item
+        if snap is None and self._good_hist:
+            snap = self._good_hist[0]
+
+        # Regla de rumbo tras recuperar (medida sobre marcha fisica real, ver docs): el rumbo previo envejece rapido
+        # (mediana 27/44/58 grados de error con huecos de 1.5/3/5 s) y la mirada es un prior mejor (15 grados).
+        # Solo se conserva el rumbo previo si el hueco es corto y coincide con la mirada actual.
+        how = "mirada (sin referencia previa)"
+        heading = head_xy
+        dpsi = None
+        if snap is not None:
+            gap_s = t_pose - snap[0]
+            prev_heading: Optional[np.ndarray] = None
+            if rep.frame_reset or self._episode_lost:
+                dpsi = self.yaw_bridge.delta_deg(snap[0], t_pose)
+                if dpsi is not None:
+                    ang = math.radians(-(float(snap[2]) + float(dpsi)))
+                    c, sn = math.cos(ang), math.sin(ang)
+                    prev_heading = np.array([c * head_xy[0] - sn * head_xy[1], sn * head_xy[0] + c * head_xy[1]], dtype=np.float64)
+                elif not rep.frame_reset:
+                    prev_heading = snap[1].copy()  # marco continuo: el rumbo previo sigue valiendo sin puente
+            else:
+                prev_heading = snap[1].copy()
+            if prev_heading is not None:
+                disagree = abs(_signed_angle_deg(prev_heading, head_xy))
+                if gap_s <= float(self.cfg.health_keep_heading_max_s) and disagree <= float(self.cfg.health_keep_heading_agree_deg):
+                    heading = prev_heading
+                    how = f"rumbo previo (hueco {gap_s:.1f}s, coincide con mirada a {disagree:.0f}deg)"
+                else:
+                    how = f"mirada (hueco {gap_s:.1f}s, rumbo previo a {disagree:.0f}deg)"
+            else:
+                how = "mirada (marco nuevo sin puente)"
+        heading = _normalize_2d(heading)
+        self.calib_origin_xy = xy.copy()
+        self._reset_track(xy, heading)
+        self.heading_tracker.reset(head_xy)
+        self.motion_filter.reset_position_history()
+        self._last_dist_xy = xy.copy()
+        self._last_trail_xy = None
+        self.trail_xy.clear()
+        self._episode_lost = False
+        self._episode_logged = False
+        self._post_recover_until_s = float(t_now) + float(self.cfg.health_post_recover_hold_s)
+        detail = (
+            f"episodio={rep.episode_s:.1f}s marco={'nuevo' if rep.frame_reset else 'igual'} {how} "
+            f"suelo {old_floor:+.2f}->{self.z_floor_m:+.2f} H={h:.2f}m"
+        )
+        self.recovery_log.append({"t": float(t_now), "episode_s": float(rep.episode_s), "frame_reset": bool(rep.frame_reset), "how": how, "dpsi_deg": dpsi})
+        self._log_event(t_now, "TRACKER_RECOVERED", detail)
 
     def step(self, now_s: float, pose_stale_timeout_s: float = 0.45) -> SpatialStatus:
+        """Actualiza estado espacial; anota la salud del tracker en el estado devuelto."""
+        st = self._step_inner(now_s, pose_stale_timeout_s)
+        rep = self._health_rep
+        return dataclasses.replace(
+            st,
+            tracker_health="HEALTHY" if rep is None else rep.state,
+            tracker_health_reason="" if rep is None else rep.reason,
+            tracker_risk=0.0 if rep is None else float(rep.risk),
+            floor_h_target_m=self._h_target_m,
+            tracker_guard_on=bool(self.cfg.tracker_health_enabled),
+        )
+
+    def _step_inner(self, now_s: float, pose_stale_timeout_s: float = 0.45) -> SpatialStatus:
         """Actualiza estado espacial determinista a partir de la pose Carina 6DoF."""
         t_now = float(now_s)
         dt_step = (t_now - self._last_step_s) if (self._last_step_s is not None and t_now >= self._last_step_s) else None
@@ -1226,8 +1525,16 @@ class SpatialFloorCore:
         latest = self.pose_buffer.latest
         pose_fresh = latest is not None and (t_now - self._latest_pose_wall_s) <= pose_stale_timeout_s
 
-        if not pose_fresh or latest is None or latest.status != 0:
+        if pose_fresh and latest is not None and latest.status == 0 and self._pending_recovery is not None:
+            rep_rec, self._pending_recovery = self._pending_recovery, None
+            if self._health_rep is not None and self._health_rep.state == "HEALTHY":
+                self._apply_recovery(rep_rec, latest, t_now)
+            self._episode_logged = False
+
+        if not pose_fresh or latest is None or latest.status != 0 or self._health_blocked():
             reason = "POSE CADUCADA" if (latest is not None and latest.status == 0 and not pose_fresh) else "TRACKING PERDIDO"
+            if latest is not None and latest.status == 0 and pose_fresh and self._health_rep is not None and self._health_blocked():
+                reason = f"TRACKER DEGRADADO ({self._health_rep.reason})"
             pos_t = tuple(float(v) for v in latest.pos_ros) if latest is not None else (0.0, 0.0, 0.0)
             ypr_t = ros_quat_to_ypr_deg(latest.quat_ros_xyzw) if latest is not None else (0.0, 0.0, 0.0)
             head_yaw = math.degrees(math.atan2(float(self.heading_tracker.head_fwd_xy[1]), float(self.heading_tracker.head_fwd_xy[0])))
@@ -1246,6 +1553,7 @@ class SpatialFloorCore:
                 visibility_reason=reason,
                 floor_calib_state=self.floor_calib_state,
                 heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
                 recenter_gen=self.recenter_gen,
                 pose_status=latest.status if latest is not None else 1,
                 pos_ros=pos_t,
@@ -1301,6 +1609,7 @@ class SpatialFloorCore:
                 visibility_reason="SIN CALIBRAR SUELO (pulsa C de pie o T en suelo)",
                 floor_calib_state=self.floor_calib_state,
                 heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
                 recenter_gen=self.recenter_gen or int(latest.recenter_gen),
                 pose_status=latest.status,
                 pos_ros=tuple(float(v) for v in latest.pos_ros),
@@ -1348,6 +1657,7 @@ class SpatialFloorCore:
 
         motion = self.motion_filter.update(latest.pos_ros[:2], latest.quat_ros_xyzw, head_xy, t_now)
         self._last_motion = motion
+        self._follow_floor(latest)
 
         # Acumular distancia caminada únicamente durante marcha real (inmune a arcos de cuello)
         if self._last_dist_xy is None:
@@ -1370,6 +1680,8 @@ class SpatialFloorCore:
             motion=motion,
             pitch_deg=pitch_deg,
         )
+        if new_track_heading is not None and t_now < self._post_recover_until_s:
+            new_track_heading = None  # tras recuperarse se conserva el rumbo heredado hasta tener evidencia nueva
         if new_track_heading is not None:
             self._transition_track(latest.pos_ros[:2], new_track_heading, t_now)
             ev_kind = (
@@ -1380,8 +1692,18 @@ class SpatialFloorCore:
             self._log_event(
                 t_now,
                 ev_kind,
-                f"track={self.track.track_id} hdg={math.degrees(math.atan2(new_track_heading[1], new_track_heading[0])):+.1f}deg",
+                f"track={self.track.track_id} hdg={math.degrees(math.atan2(new_track_heading[1], new_track_heading[0])):+.1f}deg"
+                + (
+                    f" {self.heading_tracker.last_realign_info}"
+                    if (ev_kind == "TRACK_REALIGNED_TO_MOVE" and self.heading_tracker.last_realign_info)
+                    else ""
+                ),
             )
+
+        t_pose_now = float(latest.mono_ns) * 1e-9
+        if t_pose_now - self._good_last_push_t >= 0.1 or t_pose_now < self._good_last_push_t:
+            self._good_last_push_t = t_pose_now
+            self._good_hist.append((t_pose_now, self.track.heading_xy.copy(), float(self.heading_tracker.head_vs_track_deg)))
 
         lines = self._update_track_rows(latest.pos_ros[:2], t_now, dt_step=dt_step)
 
@@ -1550,6 +1872,7 @@ class SpatialFloorCore:
             visibility_reason=vis_reason,
             floor_calib_state=self.floor_calib_state,
             heading_mode=self.cfg.heading_mode,
+                heading_estimator=self.cfg.heading_estimator,
             recenter_gen=self.recenter_gen,
             pose_status=latest.status,
             pos_ros=tuple(float(v) for v in latest.pos_ros),
@@ -1600,4 +1923,5 @@ class SpatialFloorCore:
             effective_motion_hz=float(motion.effective_hz),
             motion_biquad_fs_hz=float(motion.biquad_fs_hz),
             motion_filter_rate_mode=motion.rate_mode,
+            estimated_cadence_spm=motion.estimated_cadence_spm,
         )
