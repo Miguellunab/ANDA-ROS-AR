@@ -223,6 +223,10 @@ def batch_quads_visible_in_display(
     front = cam_q[:, :, 2] <= near_z
     all_front = front.all(axis=1)
     out = np.zeros(n_quads, dtype=bool)
+    # Resolver con el camino de referencia los casos sensibles al orden de redondeo.
+    scalar = (front.any(axis=1) & ~all_front) | np.any(
+        np.abs(cam_q[:, :, 2] - near_z) <= 1e-12, axis=1
+    )
 
     if np.any(all_front):
         hfov_rad = math.radians(float(np.clip(opt.hfov_deg, 15.0, 110.0)))
@@ -235,26 +239,24 @@ def batch_quads_visible_in_display(
         inv_neg_z = 1.0 / (-cf[:, :, 2])
         u = cx + fx * cf[:, :, 0] * inv_neg_z
         v = cy + fy * cf[:, :, 1] * inv_neg_z
-        out[all_front] = (
-            (np.max(u, axis=1) >= 0.0)
-            & (np.min(u, axis=1) <= float(width))
-            & (np.max(v, axis=1) >= 0.0)
-            & (np.min(v, axis=1) <= float(height))
-        )
+        margins = np.column_stack((
+            np.max(u, axis=1), float(width) - np.min(u, axis=1),
+            np.max(v, axis=1), float(height) - np.min(v, axis=1),
+        ))
+        out[all_front] = (margins >= 0.0).all(axis=1)
+        scalar[all_front] |= np.any(np.abs(margins) <= 1e-8, axis=1)
 
-    straddle = front.any(axis=1) & (~all_front)
-    if np.any(straddle):
-        for i in np.flatnonzero(straddle):
-            out[i] = quad_visible_in_display(
-                arr[i],
-                pos_glasses_ros,
-                quat_glasses_xyzw,
-                opt,
-                width=width,
-                height=height,
-                near_z=near_z,
-                cam_transform=tf,
-            )
+    for i in np.flatnonzero(scalar):
+        out[i] = quad_visible_in_display(
+            arr[i],
+            pos_glasses_ros,
+            quat_glasses_xyzw,
+            opt,
+            width=width,
+            height=height,
+            near_z=near_z,
+            cam_transform=tf,
+        )
 
     return out
 
