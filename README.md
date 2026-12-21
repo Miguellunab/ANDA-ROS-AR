@@ -29,8 +29,7 @@ flowchart LR
     G -->|IMU y cámaras| B["Arduino UNO Q<br/>o Mac"]
     B -->|líneas verdes| G
     B -->|metrónomo, música y voz| G
-    T["App del teléfono"] -->|iniciar y detener por BLE| B
-    B -->|duración y pasos| T
+    T["App del teléfono"] <-->|BLE| B
 ```
 
 Hay dos plataformas, cada una con su propia versión:
@@ -47,33 +46,19 @@ Hay dos plataformas, cada una con su propia versión:
 ### En el Arduino UNO Q
 
 ```mermaid
-flowchart TB
-    subgraph Gafas["Gafas VITURE"]
-        IMU["IMU"]
-        CAM["Cámaras estéreo"]
-        OLED["Pantallas"]
-        ALT["Altavoces"]
-    end
+flowchart LR
+    TEL["App del<br/>teléfono"] <-->|BLE| SRV
     subgraph Placa["Arduino UNO Q · Linux ARM64"]
-        VIO["ANDA VIO Lite<br/>research/anda_vio"]
-        NAT["App nativa, C++ y GLES2<br/>native/anda_linux_ar"]
-        NUC["Núcleo de líneas, Python<br/>src/anda_ar_v03"]
-        SRV["Servicio ANDA<br/>tools/anda_servicio"]
-        AUD["Metrónomo, música y voz<br/>tools/musica_ble"]
+        SRV["Servicio ANDA"] --> AUD["Metrónomo,<br/>música y voz"]
+        SRV --> NAT["App nativa<br/>C++ y GLES2"]
+        NAT <-->|"IMU, cámaras / pose"| VIO["ANDA VIO Lite"]
+        NAT <-->|"pose 50051 / líneas 50052"| NUC["Núcleo de líneas<br/>Python"]
     end
-    TEL["App del teléfono"]
-    IMU --> NAT
-    CAM --> NAT
-    NAT <-->|datos y pose| VIO
-    NAT -->|"pose · UDP 50051"| NUC
-    NUC -->|"líneas · UDP 50052"| NAT
-    NAT --> OLED
-    SRV -->|arranca y vigila| NAT
-    SRV --> NUC
-    SRV --> AUD
-    AUD --> ALT
-    TEL <-->|BLE| SRV
+    AUD --> GAF["Gafas<br/>VITURE"]
+    NAT <--> GAF
 ```
+
+El teléfono ordena iniciar o detener y recibe duración y pasos. La app nativa lee los sensores, pide la posición a ANDA VIO Lite, se la pasa al núcleo por UDP local y dibuja las líneas que este devuelve.
 
 ### En macOS
 
