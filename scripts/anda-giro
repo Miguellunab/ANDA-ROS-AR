@@ -1,0 +1,107 @@
+#!/bin/bash
+# Prueba del giro rápido (experimental). Vive en ~/ANDA-GIRO de la placa; no toca ~/ANDA-LAB ni el servicio de la app.
+#   anda-giro [CODIGO] [--ojos M] [--minutos N]   mitad con giro rápido y mitad con la estable, en orden al azar
+#       Metrónomo fijo (Madera, 50 BPM, volumen 8/8) en las dos mitades. Cambiar: --bpm N   Sin sonido: --sin-audio
+#   anda-giro --solo                              toda la sesión con giro rápido
+#   anda-giro instalar | stop | quitar
+# Durante la sesión:  m = algo fue mal   r = recentrar   q = terminar.   Los datos quedan en pruebas-oficina/ (no se suben a Drive).
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+HOST="${ANDA_LAB_HOST:-anda-unoq}"; RAIZ="${ANDA_OFICINA_RAIZ:-/Volumes/HumanDev/ANDA/pruebas-oficina}"; FIN=anda-giro-fin
+die() { echo "ERROR: $*" >&2; exit 1; }
+voz() { ( say -v Paulina "$1" 2>/dev/null || say "$1" 2>/dev/null || true ) & }
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$HOST" "$@"; }
+board() { remote "~/ANDA-GIRO/anda-lab $(printf '%q ' "$@")"; }
+viva() { remote 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active --quiet anda-lab'; }
+armado() { local e; e="$(board estado 2>/dev/null)" || true; [[ "$e" == *'"armed": true'* ]]; }   # leer todo: con «| head | grep -q» el corte de la tubería daba un falso «no»
+corte() {   # la placa detiene la sesión sola aunque se corte el Wi-Fi
+  remote "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemctl --user stop $FIN.timer 2>/dev/null; [ $1 = 0 ] || systemd-run --user --quiet --collect --unit=$FIN --on-active=$1s \$HOME/ANDA-GIRO/anda-lab stop"
+}
+instalar() {
+  viva && die "hay una sesión en marcha"
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$here" -cf - src/anda_ar_v03/anda_ar_v03/{calibration,heading_estimator,lab_run,motion_filter,spatial_core,tracker_health}.py scripts/anda-lab-unoq \
+    | ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" 'set -eu; B=$HOME/ANDA-LAB; G=$HOME/ANDA-GIRO
+      grep -q cb26949 $B/VERSION || { echo "la placa no tiene la base cb26949" >&2; exit 1; }
+      mkdir -p $G/sesiones; rm -rf $G/app $G/bin $G/cfg; cp -a $B/app $B/bin $B/cfg $G/; find $G/app -name __pycache__ -prune -exec rm -rf {} +
+      tar -C $G/app -xf -; install -m 755 $G/app/scripts/anda-lab-unoq $G/anda-lab
+      sed "s#/ANDA-LAB/cfg#/ANDA-GIRO/cfg#" $B/lab.env > $G/lab.env; echo giro-18dic-centrado > $G/VERSION
+      cp $HOME/anda-servicio/cta.so $G/cta.so   # la corregida: con la de anda-oficina-audio la IMU puede cortarse cada 12 s
+      printf "%s\n" "#!/bin/bash" "set -eu" "export ANDA_DP_PREVIOUS_PRELOAD=\"\${LD_PRELOAD:-}\"" "export LD_PRELOAD=\"$G/cta.so\${LD_PRELOAD:+:\$LD_PRELOAD}\"" "exec $G/bin/anda_ar_linux \"\$@\" --volume 8" > $G/native-audio.sh; chmod +x $G/native-audio.sh
+      # Metrónomo: copia del de las pruebas. Su comprobación del modo de vídeo (tubería con grep -q y pipefail) a veces dice «no» estando bien.
+      cp $HOME/anda-oficina-audio/anda_audio.py $G/
+      sed -e "s#modetest -M msm -p 2>/dev/null | grep -qF \"\$MODO_C\"#modo_ok#g" -e "/^MODO_C=/a modo_ok() { local o; o=\"\$(modetest -M msm -p 2>/dev/null)\" || true; [[ \"\$o\" == *\"\$MODO_C\"* ]]; }" $HOME/anda-oficina-audio/metronomo > $G/metronomo
+      chmod +x $G/metronomo; bash -n $G/metronomo; [ $(grep -c modo_ok $G/metronomo) = 3 ] && ! grep -q "grep -qF" $G/metronomo || { echo "el metrónomo de origen cambió" >&2; exit 1; }
+      cd $G; sha256sum bin/* cfg/* > SHA256SUMS; diff <(cut -d" " -f1 SHA256SUMS) <(cut -d" " -f1 $B/SHA256SUMS); cat $G/native-audio.sh; echo "Instalado en $G"'
+}
+terminar() {
+  trap '' INT TERM HUP; set +e; echo; echo "Terminando..."
+  board stop >/dev/null || die "no pude confirmar la parada por Wi-Fi; la placa se detiene sola. Después: ./anda-giro stop"
+  corte 0; local s d; s="$(remote 'cat ~/ANDA-GIRO/ultima')"; [[ "$s" == 20*_giro* ]] || die "no sé qué sesión copiar"; d="$RAIZ/$CODIGO/version-giro-18dic"; mkdir -p "$d"
+  remote "cd ~/ANDA-GIRO/sesiones/$s && rm -rf cache && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS && tar -C .. -cf - $s" | tar -C "$d" -xf - \
+    && (cd "$d/$s" && shasum -a 256 -c SHA256SUMS --quiet) || die "la copia falló; la sesión sigue en la placa: ~/ANDA-GIRO/sesiones/$s"
+  printf 'orden=%s\nmitad_vista=%s\n' "$ORDEN" "$HECHO" > "$d/$s/orden.txt"
+  trap - INT TERM HUP   # los datos ya están en el Mac; las preguntas caducan solas
+  remote "rm -rf ~/ANDA-GIRO/sesiones/${s:?}"   # en la placa solo código: la copia ya está verificada
+  voz "Datos guardados"; echo "Datos guardados en el Mac. Ya puedes quitarte las gafas."
+  if [ -t 0 ] && [ "$SOLO" = 0 ] && [ "$HECHO" = 1 ]; then
+    local a="" b="" k; while read -r -s -t 1 -n 1 k; do :; done   # descarta teclas pulsadas durante la copia
+    echo; echo "¿Qué mitad siguió mejor los giros?   1 = primera   2 = segunda   i = igual   q = salir sin responder"
+    while :; do a=""; read -r -s -t 60 -n 1 a || { a=q; break; }; case "$a" in 1|2|i|I|q|Q) break ;; esac; done
+    if [[ "$a" != [qQ] ]]; then
+      read -r -t 120 -p "¿Algo raro? (escribe y pulsa Enter, o solo Enter): " b || true
+      printf 'mejor=%s\ncomentario=%s\n' "$a" "$b" > "$d/$s/opinion.txt"
+    fi
+  fi
+  python3 - "$d/$s/app.out" <<'P' || true
+import re,sys
+m=re.search(r'"imu_gaps":(\d+)',open(sys.argv[1],errors="replace").read()); print("Cortes del sensor durante la toma:", m.group(1) if m else "?")
+P
+  echo; echo "Orden real: $ORDEN"; echo "Guardado: $d/$s"; echo "LISTO, terminado."
+}
+CODIGO=Miguel OJOS=1.57 MIN=2 SOLO=0 HECHO=0 ORDEN="" BPM=50
+while [ $# -gt 0 ]; do case "$1" in
+  instalar) instalar; exit ;;
+  stop) board stop; corte 0; exit ;;
+  quitar) viva && die "hay una sesión en marcha"; n="$(remote 'ls ~/ANDA-GIRO/sesiones 2>/dev/null | wc -l')"; read -r -p "Borra ~/ANDA-GIRO de la placa, con $n sesiones. Escribe si: " r; [ "$r" = si ] && remote 'rm -rf ~/ANDA-GIRO'; exit ;;
+  --ojos) OJOS="$2"; shift 2 ;; --minutos) MIN="$2"; shift 2 ;; --solo) SOLO=1; shift ;; --bpm) BPM="$2"; shift 2 ;; --sin-audio) BPM=0; shift ;;
+  -h|--help) sed -n '2,7p' "$0"; exit ;;
+  [A-Za-z]*) CODIGO="$1"; f="$RAIZ/$1/perfil.txt"; [ "$1" = Miguel ] || { [ -f "$f" ] || die "no hay perfil de $1"; OJOS="$(sed -n 's/^ojos_m=//p' "$f")"; }; shift ;;
+  *) die "no entiendo $1" ;; esac; done
+[[ "$MIN" =~ ^[1-5]$ ]] || die "--minutos entre 1 y 5"
+[[ "$BPM" =~ ^[0-9]+$ ]] && { [ "$BPM" = 0 ] || { [ "$BPM" -ge 30 ] && [ "$BPM" -le 240 ]; }; } || die "--bpm entre 30 y 240"
+[[ "$OJOS" =~ ^[12][.][0-9]{1,2}$ ]] || die "--ojos en metros, por ejemplo 1.57"
+remote true || die "la placa no responde"
+remote 'test -x ~/ANDA-GIRO/anda-lab' || instalar
+viva && die "ya hay una sesión en marcha"
+SEG=$((MIN * 60))
+[ "$(remote "df -Pk ~ | awk 'END {print int(\$4/1024)}'")" -gt $((SEG * 6 / 5 + 300)) ] || die "poco espacio en la placa"
+if [ "$SOLO" = 1 ]; then ORDEN="giro"; elif [ $((RANDOM % 2)) = 0 ]; then ORDEN="giro estable"; else ORDEN="estable giro"; fi
+echo "$CODIGO, ojos a $OJOS m, $MIN min, $([ "$BPM" = 0 ] && echo "sin sonido" || echo "metrónomo a $BPM BPM")."
+echo "Gafas puestas, de pie, mirando al suelo hacia donde vas a caminar y QUIETO hasta oír «comienza»."
+voz "Quédate quieto, mirando al suelo"; echo "Si no acabas de oír la voz, revisa la salida de sonido del Mac (¿AirPods conectados?)."
+base=postura,rejilla,rumbo,mirada,vibracion,recuperacion; [ "${ORDEN%% *}" = giro ] && base=$base,giro,centrado
+corte $((SEG + 240)); trap 'terminar; exit 130' INT TERM HUP
+nat=""; pru=giro-metro; [ "$BPM" = 0 ] && pru=giro || nat='ANDA_NATIVE=$HOME/ANDA-GIRO/native-audio.sh '
+remote "$nat~/ANDA-GIRO/anda-lab $(printf '%q ' start --participante "$CODIGO" --prueba "$pru" --ojos "$OJOS" --sin-subir --mejoras "$base")" > /dev/null || { remote 'tail -5 ~/ANDA-GIRO/sesiones/$(cat ~/ANDA-GIRO/ultima)/lab.log' || true; corte 0; die "no arrancó"; }
+until armado; do
+  viva || { corte 0; die "se cerró antes de anclar"; }
+  echo "Sin anclar. Quieto, mirando al suelo.   r = recentrar   q = cancelar"; k=""; read -r -s -t 3 -n 1 k || true
+  case "$k" in r|R) board recentrar || true ;; q|Q) terminar; exit ;; esac
+done
+if [ "$BPM" != 0 ]; then
+  remote "~/ANDA-GIRO/metronomo iniciar $BPM && printf 'metronomo=fijo\nbpm=$BPM\ntimbre=madera\nvolumen=8\n' > ~/ANDA-GIRO/sesiones/\$(cat ~/ANDA-GIRO/ultima)/audio.txt" \
+    || { voz "El metrónomo no arrancó"; board stop >/dev/null || true; corte 0; die "el metrónomo no arrancó, así que no hago la prueba. La toma corta queda en la placa."; }
+fi
+corte $((SEG + 10)); voz "Anclado. Comienza"; echo ">>> EN MARCHA.   m = algo fue mal   r = recentrar   q = terminar"
+t0=$(date +%s); mitad=0
+while t=$(( $(date +%s) - t0 )); [ $t -lt $SEG ]; do
+  if [ "$SOLO" = 0 ] && [ $mitad = 0 ] && [ $t -ge $((SEG / 2)) ]; then
+    [ "${ORDEN##* }" = giro ] && e=on || e=off
+    board mejora giro $e >/dev/null && board mejora centrado $e >/dev/null && { mitad=1; voz "Segunda mitad"; echo "  --- segunda mitad ---"; }
+  fi
+  k=""; read -r -s -t 1 -n 1 k || true
+  case "$k" in m|M) board marca || true ;; r|R) board recentrar || true ;; q|Q) break ;; esac
+  [ $((t % 10)) != 0 ] || viva || { echo "La sesión se cerró sola"; break; }
+done
+[ $mitad = 1 ] && HECHO=1
+voz "Fin. Detente"; terminar

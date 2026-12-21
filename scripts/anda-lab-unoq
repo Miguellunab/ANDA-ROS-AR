@@ -88,7 +88,7 @@ case "${1:-ayuda}" in
       -p KillSignal=SIGINT -p KillMode=mixed -p TimeoutStopSec=25 \
       -p StandardOutput="append:$run/lab.log" -p StandardError="append:$run/lab.log" \
       --setenv=PYTHONPATH="$PYTHONPATH" --setenv=PYTHONUNBUFFERED=1 \
-      "$PYTHON_BIN" -m anda_ar_v03.lab_run --run-dir "$run" --native "$LAB/bin/anda_ar_linux" \
+      "$PYTHON_BIN" -m anda_ar_v03.lab_run --run-dir "$run" --native "${ANDA_NATIVE:-$LAB/bin/anda_ar_linux}" \
       --tap "$LAB/bin/anda_tap" --engine "$ENGINE" --config "$CONFIG" --eye-height "$OJOS" "${extra[@]+"${extra[@]}"}"
     sleep 6
     if ! running; then echo "ANDA LAB no arrancó:"; tail -20 "$run/lab.log" "$run/app.out" 2>/dev/null; exit 1; fi
@@ -138,9 +138,9 @@ case "${1:-ayuda}" in
   mejora)
     need_running
     case "${2:-} ${3:-}" in
-      "postura on"|"rejilla on"|"rumbo on"|"mirada on"|"quieto on"|"firme on"|"escala on"|"vibracion on") on=true ;;
-      "postura off"|"rejilla off"|"rumbo off"|"mirada off"|"quieto off"|"firme off"|"escala off"|"vibracion off") on=false ;;
-      *) echo "Uso: anda-lab mejora postura|rejilla|rumbo|mirada|quieto|firme|escala|vibracion on|off" >&2; exit 2 ;;
+      "postura on"|"rejilla on"|"rumbo on"|"mirada on"|"quieto on"|"firme on"|"escala on"|"vibracion on"|"giro on"|"recuperacion on"|"centrado on") on=true ;;
+      "postura off"|"rejilla off"|"rumbo off"|"mirada off"|"quieto off"|"firme off"|"escala off"|"vibracion off"|"giro off"|"recuperacion off"|"centrado off") on=false ;;
+      *) echo "Uso: anda-lab mejora postura|rejilla|rumbo|mirada|quieto|firme|escala|vibracion|giro|recuperacion|centrado on|off" >&2; exit 2 ;;
     esac
     send "{\"cmd\":\"lab_mejora\",\"name\":\"$2\",\"on\":$on}"; echo "$2: $3" ;;
   estado)

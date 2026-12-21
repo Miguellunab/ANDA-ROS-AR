@@ -85,6 +85,10 @@ class GaitCycleHeadingEstimator:
         self._last_walk_t = None
         self._fast = _NO_OBS
 
+    def forget_path(self) -> None:
+        self._hist.clear()
+        self._fast = _NO_OBS
+
     def note_cadence(self, t_now: float, cadence_spm: Optional[float]) -> None:
         """Actualiza el periodo de zancada (2 pasos) desde la cadencia IMU, con suavizado exponencial."""
         if cadence_spm is None or not math.isfinite(cadence_spm) or cadence_spm < 20.0:

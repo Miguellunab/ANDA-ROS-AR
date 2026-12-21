@@ -15,7 +15,7 @@ from anda_ar_v03.spatial_core import SpatialFloorCore  # noqa: E402
 D = Path("/Volumes/HumanDev/ANDA/Results/anda-lab-20261214/sesiones-drive")
 OUT = Path("/Volumes/HumanDev/ANDA/Results/anda-lab-geometria-20261215")
 # Sesiones de suelo llano y último instante llano (s desde el arranque): 15-23-37 y 15-49-38 acaban bajando una escalera.
-FLAT_END = {"15-23-37": 103.0, "15-49-38": 107.0}
+FLAT_END = {"15-23-37": 103.0, "15-49-38": 107.0, "09-55-09": 82.0}   # la última: se quitó las gafas
 
 
 def jl(p):
@@ -57,7 +57,10 @@ def sessions(sel=None):
 def replay(s, over=None, on_step=None, height=None, pose_map=None):
     """Devuelve por step: t, estado, z_floor, quads, pose..., y los eventos del núcleo."""
     calib = calibration_from_dict(json.loads(json.dumps(s.calib)))
+    health = {k[2:]: v for k, v in (over or {}).items() if k.startswith("H_")}   # H_recover_after_s: ajustes del monitor de salud
     for k, v in (over or {}).items():
+        if k.startswith("H_"):
+            continue
         if not hasattr(calib.spatial_dev, k):
             raise KeyError(k)
         setattr(calib.spatial_dev, k, v)
@@ -65,6 +68,8 @@ def replay(s, over=None, on_step=None, height=None, pose_map=None):
         calib.gait.eye_height_m = float(height)
     core = SpatialFloorCore(calib, heading_mode=calib.spatial_dev.heading_mode, batch_projection=True,
                             compute_rgb_visibility=False, optimize_geometry=True)
+    for k, v in health.items():
+        setattr(core.health.cfg, k, v)
     rows, events, j, cpu = [], [], 0, 0.0
     for st in s.states:
         now = st["mono_ns"] * 1e-9
@@ -75,7 +80,7 @@ def replay(s, over=None, on_step=None, height=None, pose_map=None):
             # llegada real desconocida: pose + 2 ms (el núcleo solo la usa para la edad)
             core.ingest_gl_pose(pose, p["mono_ns"], p["gen"], p["status"], p["mono_ns"] * 1e-9 + 0.002, imu_6=p["imu"])
             a = p["imu_agg"]
-            core.ingest_imu_agg(a[:3], a[3], a[4], int(a[5]), p["mono_ns"] * 1e-9 + 0.002)
+            core.ingest_imu_agg(a[:3], a[3], a[4], int(a[5]), p["mono_ns"] * 1e-9 + 0.002, **({"jerk_lp": p["jerk_lp"]} if "jerk_lp" in p else {}))
         c0 = time.perf_counter(); r = core.step(now, pose_stale_timeout_s=0.45); cpu += time.perf_counter() - c0
         for e in core.drain_logged_events():
             events.append((e.t_s, e.kind, e.detail))

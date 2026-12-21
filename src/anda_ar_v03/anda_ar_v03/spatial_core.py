@@ -172,6 +172,9 @@ class SpatialTrack:
     heading_xy: np.ndarray
     tangent_xy: np.ndarray  # vector derecho (+hy, -hx) en ROS XY
     phase_offset_m: float = 0.0
+    lane_u_m: float = 0.0  # centro lateral de las filas (solo con recentrado)
+    lane_user_u_m: Optional[float] = None  # lateral de la persona sin el balanceo del paso
+    lane_moving: bool = False
     lines_by_row: Dict[int, SpatialLine] = field(default_factory=dict)
 
     @classmethod
@@ -220,6 +223,15 @@ class SpatialHeadingTracker:
         self._pending: Optional[Tuple[np.ndarray, np.ndarray, float]] = None  # (rumbo, posición, instante)
         self._dev: Dict[str, list] = {"fine": [0.0, 0, None], "fast": [0.0, 0, None]}
         self.last_realign_info: str = ""
+        self._turn: List[float] = [0.0, 0.0, 0.0]  # evidencia acumulada (s): cuerpo girado, cabeza + avance, cabeza asentada
+        self._settle: Optional[Tuple[float, bool]] = None  # ajuste pendiente: (instante de la reorientación, fue por giro)
+        self._turn_prev_s: Optional[float] = None
+        self._turn_head: Optional[np.ndarray] = None
+        self._turn_rate = 0.0
+        self._turn_last_s: float = -10.0
+        self._turn_path_dev: Optional[float] = None  # avance de los últimos turn_path_window_s respecto a la pista
+        self._turn_seen: Tuple[float, float] = (-10.0, 0.0)  # última vez que la cabeza giraba: (instante, signo)
+        self._wait: Optional[Tuple[float, float]] = None  # realineación de marcha retenida: (desde, última vez)
         self._anticipate_anchor_xy: Optional[np.ndarray] = None
         self._anticipate_last_t_s: Optional[float] = None
         self._anticipate_hold_s: float = 0.0
@@ -245,6 +257,15 @@ class SpatialHeadingTracker:
         self._head_hist.clear()
         self._head_avg_xy = self.head_fwd_xy
         self._pending = None
+        self._turn = [0.0, 0.0, 0.0]
+        self._settle = None
+        self._turn_prev_s = None
+        self._turn_head = None
+        self._turn_rate = 0.0
+        self._turn_last_s = -10.0
+        self._turn_path_dev = None
+        self._turn_seen = (-10.0, 0.0)
+        self._wait = None
         self._anticipate_anchor_xy = None
         self._anticipate_last_t_s = None
         self._anticipate_hold_s = 0.0
@@ -280,6 +301,115 @@ class SpatialHeadingTracker:
             if dist >= 2.5 * float(self.cfg.gaze_pending_step_m):
                 self._pending = (new_dir, xy, t0)  # aún recto: puede girar unos pasos más adelante
         return None
+
+    def _check_fast_turn(self, xy: np.ndarray, track_heading_xy: np.ndarray, now_s: float, omega: float) -> Optional[np.ndarray]:
+        """Giro del cuerpo sin esperar a la pausa ni a una zancada entera. Un vistazo no lo dispara: o la cabeza está más
+        lejos de lo que llega el cuello, o la persona ya avanza hacia donde mira."""
+        cfg = self.cfg
+        dt = 0.0 if self._turn_prev_s is None else max(0.0, min(0.2, now_s - self._turn_prev_s))
+        self._turn_prev_s = now_s
+        dev = self.head_vs_track_deg
+        if self._turn_head is None or dt <= 0.0 or dt >= 0.2:
+            self._turn_rate = 0.0
+        else:   # velocidad de la cabeza con signo (°/s), suavizada ~0,1 s
+            self._turn_rate += min(1.0, dt / 0.1) * (_signed_angle_deg(self._turn_head, self.head_fwd_xy) / dt - self._turn_rate)
+        self._turn_head = self.head_fwd_xy.copy()
+        old = next((p for t, p in reversed(self._history) if now_s - t >= float(cfg.turn_path_window_s)), None)
+        path_dev: Optional[float] = None
+        if old is not None and float(np.linalg.norm(xy - old)) >= float(cfg.turn_path_min_m):
+            path_dev = _signed_angle_deg(track_heading_xy, xy - old)
+        self._turn_path_dev = path_dev
+        if abs(self._turn_rate) >= float(cfg.turn_wait_rate_dps):
+            self._turn_seen = (now_s, math.copysign(1.0, self._turn_rate))
+        cooled = now_s - self._turn_last_s >= float(cfg.turn_cooldown_s)
+        body = cooled and abs(dev) >= float(cfg.turn_body_deg) and omega <= float(cfg.turn_body_max_omega_rads)
+        path = (
+            cooled
+            and path_dev is not None
+            and abs(dev) >= float(cfg.turn_head_deg)
+            and omega <= float(cfg.turn_path_max_omega_rads)
+            and path_dev * dev > 0.0
+            and abs(path_dev) >= float(cfg.turn_path_ratio) * abs(dev)
+        )
+        if self._settle is not None and not 0.0 <= now_s - self._settle[0] <= float(cfg.turn_settle_s):
+            self._settle = None
+        settled = (
+            self._settle is not None
+            and omega <= float(cfg.turn_settle_omega_rads)
+            and float(cfg.turn_settle_min_deg) <= abs(dev) <= float(cfg.turn_settle_max_deg)
+            and (
+                abs((path_dev - dev + 180.0) % 360.0 - 180.0) <= float(cfg.turn_settle_agree_deg)
+                if path_dev is not None
+                else self._settle[1]
+            )
+        )
+        for i, ok in enumerate((body, path, settled)):
+            self._turn[i] = self._turn[i] + dt if ok else max(0.0, self._turn[i] - 2.0 * dt)
+        if body and self._turn[0] >= float(cfg.turn_body_hold_s):
+            hit = "cuerpo"
+        elif path and self._turn[1] >= float(cfg.turn_path_hold_s):
+            hit = "avance"
+        elif settled and self._turn[2] >= float(cfg.turn_settle_hold_s):
+            hit = "ajuste"
+        else:
+            return None
+        self._turn = [0.0, 0.0, 0.0]
+        self._settle = None if hit == "ajuste" else (now_s, True)
+        self._turn_last_s = now_s
+        self._pending = None
+        self._reset_cycle_dev()
+        self._reset_anticipation()
+        self.last_realign_reason = "TURN"
+        self.last_realign_info = f"giro {hit} cabeza={dev:+.0f}deg" + (f" avance={path_dev:+.0f}deg" if path_dev is not None else "")
+        lead = 0.0
+        if hit != "ajuste" and self._turn_rate * dev > 0.0:
+            cap = float(cfg.turn_lead_max_deg)
+            lead = float(np.clip(self._turn_rate * float(cfg.turn_lead_s), -cap, cap))
+        if lead == 0.0:
+            return self.head_fwd_xy.copy()
+        self.last_realign_info += f" adelanto={lead:+.0f}deg"
+        c, s = math.cos(math.radians(lead)), math.sin(math.radians(lead))
+        x, y = self.head_fwd_xy
+        return np.array([c * x - s * y, s * x + c * y])
+
+    def _wait_turn(self, new_dir: np.ndarray, track_heading_xy: np.ndarray, now_s: float) -> Optional[np.ndarray]:
+        """Realineación de marcha en pleno giro. Su rumbo es la media de toda una zancada: a medio giro queda en diagonal.
+        Se retiene mientras la cabeza siga girando hacia ese lado (tope turn_wait_max_s) y, si el avance reciente lo
+        respalda, se apunta a la cabeza. None = esperar."""
+        cfg = self.cfg
+        diff = _signed_angle_deg(track_heading_xy, new_dir)
+        dev = self.head_vs_track_deg
+        sgn = 1.0 if diff >= 0.0 else -1.0
+        if self._wait is not None and not 0.0 <= now_s - self._wait[1] <= 0.5:
+            self._wait = None
+        turning = self._turn_rate * sgn >= float(cfg.turn_wait_rate_dps)
+        since = now_s if self._wait is None else self._wait[0]
+        if turning and now_s - since < float(cfg.turn_wait_max_s):
+            self._wait = (since, now_s)
+            return None
+        self._wait = None
+        recent = now_s - self._turn_seen[0] <= float(cfg.turn_wait_recent_s) and self._turn_seen[1] == sgn
+        path = self._turn_path_dev
+        if not (
+            recent
+            and dev * sgn > diff * sgn + float(cfg.turn_settle_min_deg)
+            and path is not None
+            and path * sgn >= float(cfg.turn_path_ratio) * dev * sgn
+        ):
+            return new_dir
+        self._settle = (now_s, True)
+        self._turn_last_s = now_s
+        self.last_realign_reason = "TURN"
+        lead = float(np.clip(self._turn_rate * float(cfg.turn_lead_s), -float(cfg.turn_lead_max_deg), float(cfg.turn_lead_max_deg))) if turning else 0.0
+        c, s = math.cos(math.radians(lead)), math.sin(math.radians(lead))
+        x, y = self.head_fwd_xy
+        return np.array([c * x - s * y, s * x + c * y])
+
+    def note_realigned(self, now_s: float) -> None:
+        """La pista giró por otra vía (marcha o mirada): también admite un ajuste cuando la cabeza se asiente."""
+        if self.last_realign_reason != "TURN":
+            self._settle = (now_s, False)
+            self._turn[2] = 0.0
 
     def _reset_anticipation(self) -> None:
         self._anticipate_anchor_xy = None
@@ -426,10 +556,15 @@ class SpatialHeadingTracker:
             hit = fast_hit
         if hit is None:
             return None
-        self._reset_cycle_dev()
+        new_dir: Optional[np.ndarray] = hit[0]
         self.last_realign_reason = "MOVE"
-        self.last_realign_info = hit[1]
-        return hit[0]
+        if self.cfg.turn_fast_enabled and float(self.cfg.turn_wait_max_s) > 0.0:
+            new_dir = self._wait_turn(hit[0], track_heading_xy, now_s)
+            if new_dir is None:
+                return None  # conserva la evidencia: se aplica en cuanto la cabeza frene
+        self._reset_cycle_dev()
+        self.last_realign_info = hit[1] + (f" a la cabeza={self.head_vs_track_deg:+.0f}deg" if self.last_realign_reason == "TURN" else "")
+        return new_dir
 
     def update(
         self,
@@ -506,6 +641,13 @@ class SpatialHeadingTracker:
                 self._reset_cycle_dev()
                 self._reset_anticipation()
                 return None
+
+            if self.cfg.turn_fast_enabled and self.cfg.heading_mode in ("move_aligned", "hybrid_preview"):
+                turned = self._check_fast_turn(
+                    xy, track_heading_xy, t_now, omega_short if omega_short is not None else float(motion.omega_yaw_rads)
+                )
+                if turned is not None:
+                    return turned
 
             confirmed = self._check_pending(xy, track_heading_xy, t_now)
             if confirmed is not None:
@@ -1264,6 +1406,8 @@ class SpatialFloorCore:
             quiet = bool(m is not None and m.imu_active and m.gyr_rms < 0.15 and m.az_rms < 0.08)
             was_state = self.health.state
             z_up = self._z_upright(pos_ros, quat_ros)
+            self.health.cfg.recover_same_frame_s = float(self.cfg.health_recover_same_frame_s)   # se pueden cambiar en marcha
+            self.health.cfg.recover_after_s = float(self.cfg.health_recover_after_s)
             rep = self.health.update(t_pose, pos_ros, int(recenter_gen), quiet, z_upright=z_up)
             self._health_rep = rep
             if rep.recovered:
@@ -1352,6 +1496,32 @@ class SpatialFloorCore:
             u_val += step
         return segs
 
+    def _recenter_rows(self, s_user: float, u_user: float, dt: float) -> float:
+        """Recentrado lateral: las filas se colocaban al girar y no volvían a seguir a la persona. Con zona muerta y velocidad
+        limitada: rápido lejos, despacio junto a los pies. No cambia rumbo, separación ni fase. Devuelve el centro para filas nuevas."""
+        cfg, tr = self.cfg, self.track
+        assert tr is not None
+        if tr.lane_user_u_m is None:
+            tr.lane_user_u_m = tr.lane_u_m = u_user
+        tr.lane_user_u_m += min(1.0, dt / max(0.05, float(cfg.lane_recenter_tau_s))) * (u_user - tr.lane_user_u_m)
+        if abs(tr.lane_user_u_m - tr.lane_u_m) > float(cfg.lane_recenter_deadband_m):
+            tr.lane_moving = True
+        if not tr.lane_moving:
+            return tr.lane_u_m
+        tr.lane_u_m = tr.lane_user_u_m
+        near, far = float(cfg.lane_recenter_near_mps), float(cfg.lane_recenter_far_mps)
+        left = 0.0
+        for ln in tr.lines_by_row.values():
+            s_ln, u_ln = tr.world_to_local(ln.center_xy)
+            err = tr.lane_u_m - u_ln
+            step = dt * (near + (far - near) * min(1.0, max(0.0, (s_ln - s_user - 0.8) / 1.2)))
+            move = max(-step, min(step, err))
+            ln.center_xy = ln.center_xy + move * tr.tangent_xy
+            left = max(left, abs(err - move))
+        if left < 0.01:
+            tr.lane_moving = False
+        return tr.lane_u_m
+
     def _update_track_rows(
         self, pos_xy: np.ndarray, now_s: float, dt_step: Optional[float] = None
     ) -> List[SpatialLine]:
@@ -1369,6 +1539,9 @@ class SpatialFloorCore:
             elif abs(u_ln - u_user) > self.cfg.lateral_retire_m:
                 del self.track.lines_by_row[r_idx]
                 self._log_event(now_s, "LINE_RETIRED_LATERAL", f"id={ln.line_id} row={r_idx}")
+
+        if self.cfg.lane_recenter_enabled:
+            u_user = self._recenter_rows(s_user, u_user, float(dt_step) if (dt_step is not None and 0.0 < dt_step <= 0.5) else 0.0)
 
         near_on = bool(self.cfg.near_proximity_enabled)
         phase = float(self.track.phase_offset_m) if near_on else (0.5 * spacing)
@@ -1835,6 +2008,9 @@ class SpatialFloorCore:
         if new_track_heading is not None and t_now < self._post_recover_until_s:
             new_track_heading = None  # tras recuperarse se conserva el rumbo heredado hasta tener evidencia nueva
         if new_track_heading is not None:
+            self.heading_tracker.note_realigned(t_now)
+            if self.heading_tracker.last_realign_reason == "TURN":
+                self.motion_filter.forget_path()  # lo andado antes del giro devolvería la pista al rumbo viejo
             self._transition_track(latest.pos_ros[:2], new_track_heading, t_now)
             ev_kind = (
                 "TRACK_ANTICIPATED_GAZE"
