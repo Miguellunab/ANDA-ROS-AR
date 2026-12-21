@@ -11,6 +11,7 @@ los apoyos vistos por las cámaras (``research/marcha``, docs/ANDA_GO.md). No us
 from __future__ import annotations
 
 import argparse
+from array import array
 import json
 import os
 from pathlib import Path
@@ -51,17 +52,28 @@ def picos(x: np.ndarray, separacion: int, prominencia: float) -> List[int]:
     """Máximos locales con la prominencia pedida; si dos están demasiado juntos queda el más alto."""
     cand = np.where((x[1:-1] > x[:-2]) & (x[1:-1] >= x[2:]))[0] + 1
     vals = []
+
+    def vecino(i: int, paso: int) -> int:
+        """Muestra más alta que i más cercana, buscando por bloques crecientes; -1 o len(x) si no hay."""
+        j, ancho = i + paso, 256
+        while 0 <= j < len(x):
+            bloque = x[j:j + ancho] if paso > 0 else x[max(0, j - ancho + 1):j + 1][::-1]
+            k = int(np.argmax(bloque > x[i]))
+            if bloque[k] > x[i]:
+                return j + paso * k
+            j, ancho = j + paso * len(bloque), 4 * ancho
+        return len(x) if paso > 0 else -1
+
     for i in cand:
-        izq = np.where(x[:i] > x[i])[0]
-        der = np.where(x[i + 1:] > x[i])[0]
-        a = izq[-1] + 1 if len(izq) else 0
-        b = i + 1 + der[0] if len(der) else len(x)
+        a, b = vecino(int(i), -1) + 1, vecino(int(i), 1)
         if x[i] - max(x[a:i + 1].min(), x[i:b].min()) >= prominencia:
             vals.append((float(x[i]), int(i)))
     ok: List[int] = []
+    libre = np.ones(len(x), bool)
     for _, i in sorted(vals, reverse=True):
-        if all(abs(i - j) >= separacion for j in ok):
+        if libre[i]:
             ok.append(i)
+            libre[max(0, i - separacion + 1):i + separacion] = False
     return sorted(ok)
 
 
@@ -109,7 +121,7 @@ def al_cuello(p: np.ndarray, q: np.ndarray) -> np.ndarray:
 
 def leer_motor(path: Path, cuello: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """t (s), posición del cuello (o de las gafas) en m, época y validez. Las líneas cortadas (apagón) se saltan."""
-    t, p, g, e, ok = [], [], [], [], []
+    t, p, g, e, ok = array("d"), array("d"), array("d"), array("q"), array("b")     # una hora son 700 000 poses: sin listas
     with open(path, encoding="utf-8", errors="replace") as fp:
         for linea in fp:
             if '"k":"p"' not in linea:
@@ -123,10 +135,10 @@ def leer_motor(path: Path, cuello: bool = True) -> Tuple[np.ndarray, np.ndarray,
                 continue
             if len(q) != 3 or len(o) != 4 or not np.all(np.isfinite(q + o)) or not any(o) or (t and fila[0] <= t[-1]):
                 continue
-            t.append(fila[0]); p.append(q); g.append(o); e.append(fila[1]); ok.append(fila[2])
+            t.append(fila[0]); p.extend(q); g.extend(o); e.append(fila[1]); ok.append(fila[2])
     pos = np.array(p).reshape(-1, 3)
     if cuello and len(t):
-        pos = al_cuello(pos, np.array(g))
+        pos = al_cuello(pos, np.array(g).reshape(-1, 4))
     return np.array(t), pos, np.array(e, int), np.array(ok, bool)
 
 
@@ -157,6 +169,14 @@ def leer_lineas(path: Path) -> Tuple[Optional[float], List[Tuple[float, bool]]]:
                 ancla = t
             cambios.append((t, hay))
     return ancla, cambios
+
+
+def leer_fin(path: Path) -> Optional[float]:
+    """Momento de DETENER (s), si el servicio lo dejó escrito: lo que pasa durante la despedida no es marcha."""
+    try:
+        return float(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def _leer_json(path: Path) -> Dict[str, Any]:
@@ -217,6 +237,10 @@ def resumir(carpeta: Path) -> Dict[str, Any]:
     carpeta = Path(carpeta)
     t, p, e, ok = leer_motor(carpeta / "motor.jsonl")
     ancla, cambios = leer_lineas(carpeta / "lines.jsonl")
+    fin = leer_fin(carpeta / "fin.txt")
+    if fin is not None:
+        m = t <= fin
+        t, p, e, ok = t[m], p[m], e[m], ok[m]
     ses = _leer_json(carpeta / "sesion.json")
     hay_datos = len(t) > 0 and ancla is not None
     a = analizar(t, p, e, ok, ancla) if hay_datos else analizar(np.zeros(0), np.zeros((0, 3)), np.zeros(0, int), np.zeros(0, bool))

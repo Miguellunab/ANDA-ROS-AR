@@ -6,10 +6,14 @@ Las órdenes se leen del diario del servicio BLE (anda-ble-gatt), que ya las tra
 
 Canción N = carpeta N del género; la velocidad elige la versión por sus BPM (lenta = menor, rápida = mayor, normal = la más
 cercana al centro), como en ~/ANDA/appaudio.py. Cada canción se repite hasta que llegue otra orden. Sin PLAY hay silencio.
+Con --metro-bpm suena el metrónomo validado (Madera) siempre que no haya música: calla con PLAY y sigue con PAUSE.
+Con --voz DIR lee además por la entrada «decir CLAVE», «andar» y «fin CLAVE»: hasta «andar» no hay metrónomo ni música, mientras habla
+callan los dos, y «fin» dice esa frase y cierra.
 La salida es la validada en anda-audio-dp24 (S24_LE, hw directo): el PCM queda abierto y en pausa se mandan ceros.
 """
 import argparse
 import fcntl
+import math
 import os
 import queue
 import re
@@ -18,6 +22,7 @@ import subprocess as sp
 import sys
 import threading
 import time
+import wave
 from collections import OrderedDict
 from pathlib import Path
 
@@ -30,6 +35,11 @@ BLOQUE = 960            # 20 ms
 FUNDIDO = 960           # entrada y salida de 20 ms: sin chasquidos al pausar o cambiar
 NIVEL_DB = -21.0        # RMS objetivo: el jazz validado el 15-dic a ganancia 0,56
 PICO = 0.60             # tope de pico tras la ganancia
+METRO_NIVEL = 0.68      # metrónomo Madera de anda_audio.py, con el que se ajustó el filtro de vibración
+METRO_RAMPA = (0.3, 0.52, 0.75)     # los primeros golpes entran suaves
+VOZ_DB, VOZ_PICO = -17.0, 0.80      # frases del asistente: algo por encima de la música
+VOZ_GRAVES_HZ = 250     # la voz se entiende igual y hace vibrar menos las gafas
+VOZ_AIRE = 0.25         # s de silencio antes y después de cada frase
 GRAVES_HZ = 100         # fuera lo que las gafas apenas reproducen y sí las hace vibrar
 SERVICIO = "anda-ble-gatt"
 
@@ -42,6 +52,7 @@ POR_DEFECTO = "Basica"  # si llega PLAY sin haber elegido género
 REENVIO_S = 8.0         # tras conectar, la app reenvía género y velocidad: si el género es el mismo no se reinicia la canción
 
 ORDEN = re.compile(r"^#\d+ de \S+: (PLAY|PAUSE|NEXT|PREVIOUS|genero=.+|velocidad=.+)$")
+MONOTONICO = re.compile(r"^\[\s*([\d.]+)\] \S+ [^:]+: (.*)$")      # journalctl -o short-monotonic
 CONEXION = re.compile(r"^\[CONEXION\] \S+ Connected=(si|no)$")
 
 
@@ -114,6 +125,8 @@ class Estado:
         elif orden == "DESCONECTADO":
             self.conectado_en = None     # la música sigue: no se corta a quien camina porque el teléfono se aleje
         elif orden == "PLAY":
+            if not self.biblioteca:
+                return "no hay canciones"
             if self.genero is None:
                 self.genero, self.indice = (POR_DEFECTO if POR_DEFECTO in self.biblioteca else next(iter(self.biblioteca))), 0
             self.sonando = True
@@ -146,18 +159,23 @@ class Estado:
         return self.genero, numero, bpm, archivo
 
 
-def estado_inicial(lineas, biblioteca):
-    """Estado según la app: órdenes desde la última conexión, si el teléfono sigue conectado."""
+def estado_inicial(lineas, biblioteca, desde=0.0):
+    """Estado según la app: órdenes desde la última conexión, si el teléfono sigue conectado.
+
+    Un PLAY anterior a `desde` (reloj monotónico) conserva el género pero no hace sonar la música: era de otra sesión."""
     e = Estado(biblioteca)
     conectado = False
     for linea in lineas:
-        o = interpretar(linea)
+        m = MONOTONICO.match(linea)
+        o = interpretar(m[2] if m else linea)
         if o is None:
             continue
         if o[0] in ("CONECTADO", "DESCONECTADO"):
             e, conectado = Estado(biblioteca), o[0] == "CONECTADO"
         else:
             e.aplicar(*o)
+            if m and float(m[1]) < desde:
+                e.sonando = False
     return (e, True) if conectado else (Estado(biblioteca), False)
 
 
@@ -200,10 +218,73 @@ def decodificar(archivo, bpm, nivel_db=NIVEL_DB):
     return preparar_pcm(x, bpm, nivel_db)
 
 
-class Mezclador:
-    """Entrega bloques sin cortes. poner() y sonar() se llaman desde otro hilo."""
+def golpe(nivel=METRO_NIVEL):
+    """Golpe «madera» de anda_audio.py, muestra a muestra (220 ms)."""
+    n = 10560
+    t = np.arange(n) / RATE
+    envolvente = np.sin(math.pi / 2 * np.minimum(1, np.minimum(t / 0.004, (n - 1 - np.arange(n)) / 960))) ** 2
+    fase = 2 * math.pi * 392 * t
+    x = nivel * envolvente * (0.86 * np.exp(-t / 0.047) * np.sin(fase) + 0.14 * np.exp(-t / 0.022) * np.sin(fase * 2.72))
+    return np.repeat(np.round(x * MAX).astype("<i4")[:, None], 2, axis=1)
 
-    def __init__(self):
+
+class Metronomo:
+    """Pulso continuo contado en muestras. Con música el compás sigue corriendo callado, así que al pausarla vuelve a tiempo."""
+
+    def __init__(self, bpm):
+        self.periodo = 60 * RATE / bpm
+        self.golpes = [golpe(METRO_NIVEL * g) for g in (*METRO_RAMPA, 1.0)]
+        self.pos = self.k = self.dados = 0      # muestra actual, próximo golpe, golpes que han sonado
+        self.cola = np.zeros((0, 2), dtype="<i4")
+
+    def sumar(self, bloque, callado):
+        n = len(bloque)
+        largo = max(n, len(self.cola))
+        while (inicio := round(self.k * self.periodo) - self.pos) < n:
+            self.k += 1
+            if not callado:
+                g = self.golpes[min(self.dados, len(self.golpes) - 1)]
+                self.dados += 1
+                largo = max(largo, inicio + len(g))
+                self.cola = np.concatenate([self.cola, np.zeros((largo - len(self.cola), 2), dtype="<i4")])
+                self.cola[inicio:inicio + len(g)] += g
+        self.pos += n
+        ahora, self.cola = self.cola[:n], self.cola[n:]
+        if not len(ahora):
+            return bloque
+        suma = bloque.copy()
+        suma[:len(ahora)] += ahora              # un golpe ya empezado termina aunque entre la música
+        return np.clip(suma, -MAX, MAX).astype("<i4")
+
+
+def cargar_voz(archivo):
+    """WAV mono de 48 kHz y 16 bits -> int32 mono, sin graves, con el mismo volumen en todas las frases."""
+    with wave.open(str(archivo)) as w:
+        if (w.getnchannels(), w.getframerate(), w.getsampwidth()) != (1, RATE, 2):
+            raise ValueError("la frase debe ser mono, 48 kHz y 16 bits")
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2") / 32768.0
+    largo = 1 << (len(x) + RATE // 10).bit_length()
+    f = np.fft.rfftfreq(largo, 1 / RATE)
+    x = np.fft.irfft(np.fft.rfft(x, largo) / np.sqrt(1 + (VOZ_GRAVES_HZ / np.maximum(f, 1e-3)) ** 8), largo)[:len(x)]
+    pico = float(np.abs(x).max()) if len(x) else 0.0
+    if pico <= 0:
+        raise ValueError("frase en silencio")
+    habla = x[np.abs(x) > 0.05 * pico]           # las pausas no cuentan para el volumen
+    x = x * min(10 ** (VOZ_DB / 20) / float(np.sqrt(np.mean(habla ** 2))), VOZ_PICO / pico)
+    n = min(480, len(x) // 4)
+    x[:n] *= np.linspace(0, 1, n)
+    x[-n:] *= np.linspace(1, 0, n)
+    aire = np.zeros(int(VOZ_AIRE * RATE))
+    return np.round(np.concatenate([aire, x, aire]) * MAX).astype("<i4")
+
+
+class Mezclador:
+    """Entrega bloques sin cortes. poner(), sonar() y decir() se llaman desde otro hilo."""
+
+    def __init__(self, metronomo=None, andando=True):
+        self.metronomo = metronomo
+        self.andando = andando               # False: solo voz, sin metrónomo ni música
+        self.frases, self.frase, self.vpos, self.cortar = [], None, 0, False
         self.cerrojo = threading.Lock()
         self.actual = self.siguiente = None
         self.pos, self.sonando, self.ganancia = 0, False, 0.0
@@ -217,11 +298,49 @@ class Mezclador:
         with self.cerrojo:
             self.sonando = si
 
+    def decir(self, pcm, ya=False):
+        """La frase nueva espera a que acabe la que suena y sustituye a las que esperaban; con ya=True, la corta."""
+        with self.cerrojo:
+            self.frases, self.cortar = [pcm], ya and self.frase is not None
+
+    def andar(self):
+        with self.cerrojo:
+            self.andando = True
+
+    @property
+    def hablando(self):
+        return self.frase is not None or bool(self.frases)
+
     def bloque(self, n=BLOQUE):
+        x = self._musica(n)
+        if self.metronomo is not None:
+            with self.cerrojo:               # mientras se carga la canción sigue el metrónomo
+                callado = (not self.andando or self.hablando or self.ganancia > 0
+                           or (self.sonando and (self.actual is not None or self.siguiente is not None)))
+            x = self.metronomo.sumar(x, callado)
+        return self._voz(x, n)
+
+    def _voz(self, x, n):
+        with self.cerrojo:
+            if self.frase is None:
+                if not self.frases:
+                    return x
+                self.frase, self.vpos = self.frases.pop(0), 0
+            trozo = self.frase[self.vpos:self.vpos + n]
+            self.vpos += n
+            if self.cortar:
+                trozo = trozo * np.linspace(1, 0, len(trozo))
+            if self.cortar or self.vpos >= len(self.frase):
+                self.frase, self.cortar = None, False
+        suma = x.astype("<i8")
+        suma[:len(trozo)] += np.round(trozo).astype("<i8")[:, None]
+        return np.clip(suma, -MAX, MAX).astype("<i4")
+
+    def _musica(self, n):
         with self.cerrojo:
             if self.siguiente is not None and (self.ganancia == 0 or self.actual is None):
                 self.actual, self.siguiente, self.pos = self.siguiente, None, 0
-            meta = 1.0 if self.sonando and self.actual is not None and self.siguiente is None else 0.0
+            meta = 1.0 if self.sonando and self.andando and not self.hablando and self.actual is not None and self.siguiente is None else 0.0
             g0, pcm, pos = self.ganancia, self.actual, self.pos
             if pcm is None or (g0 == 0 and meta == 0):
                 return np.zeros((n, 2), dtype="<i4")
@@ -237,9 +356,9 @@ class Mezclador:
 class Reproductor:
     """Aplica órdenes en un hilo propio (decodificar tarda) mientras el mezclador sigue sonando."""
 
-    def __init__(self, estado, nivel_db=NIVEL_DB, decodifica=decodificar):
+    def __init__(self, estado, nivel_db=NIVEL_DB, decodifica=decodificar, metronomo=None, andando=True):
         self.estado, self.nivel_db, self.decodifica = estado, nivel_db, decodifica
-        self.mezclador, self.cache, self.cola, self.ultima = Mezclador(), OrderedDict(), queue.Queue(), None
+        self.mezclador, self.cache, self.cola, self.ultima = Mezclador(metronomo, andando), OrderedDict(), queue.Queue(), None
 
     def pcm(self, pista):
         _, _, bpm, archivo = pista
@@ -294,8 +413,8 @@ class Reproductor:
 
 # ------------------------------------------------------------------ entrada y salida
 
-def diario(*extra):
-    return ["journalctl", "--user", "-u", SERVICIO, "-o", "cat", "--no-pager", *extra]
+def diario(*extra, formato="cat"):
+    return ["journalctl", "--user", "-u", SERVICIO, "-o", formato, "--no-pager", *extra]
 
 
 def seguir(reproductor, proc, al_cerrar):
@@ -304,6 +423,25 @@ def seguir(reproductor, proc, al_cerrar):
         if o:
             reproductor.cola.put((*o, time.monotonic()))
     al_cerrar()
+
+
+def asistente(lineas, mezclador, carpeta, al_terminar):
+    """Órdenes del servicio: «decir CLAVE», «andar» y «fin CLAVE». Una frase que falta se registra y no detiene nada."""
+    for linea in lineas:
+        orden, _, clave = linea.strip().partition(" ")
+        if orden == "andar":
+            mezclador.andar()
+        elif orden in ("decir", "fin"):
+            try:
+                mezclador.decir(cargar_voz(Path(carpeta) / f"{clave}.wav"), ya=orden == "fin")
+                log(f"voz: {clave}")
+            except (OSError, ValueError, EOFError, wave.Error) as e:
+                log(f"AVISO: no se pudo decir «{clave}»: {e}")
+            if orden == "fin":
+                while mezclador.hablando:
+                    time.sleep(0.02)
+                al_terminar()
+                return
 
 
 def comprobar_salida():
@@ -320,14 +458,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--canciones", type=Path, default=Path.home() / "ANDA/Canciones")
     p.add_argument("--nivel-db", type=float, default=NIVEL_DB, help="RMS objetivo, -40 a -12 (%(default)s)")
+    p.add_argument("--metro-bpm", type=float, default=0, help="metrónomo cuando no hay música, 30 a 240 (0: sin metrónomo)")
+    p.add_argument("--desde", type=float, default=0, help="segundos monotónicos: un PLAY anterior no hace sonar la música")
+    p.add_argument("--voz", type=Path, help="carpeta con las frases del asistente; las órdenes llegan por la entrada")
     p.add_argument("--seco", action="store_true", help="ensayo: sin abrir la salida de audio")
     p.add_argument("--ordenes", type=Path, help="leer las órdenes de un archivo o tubería en vez del diario BLE")
     p.add_argument("--lista", action="store_true", help="mostrar la biblioteca y salir")
     a = p.parse_args()
     if not -40 <= a.nivel_db <= -12:
         p.error("--nivel-db entre -40 y -12")
+    if a.metro_bpm and not 30 <= a.metro_bpm <= 240:
+        p.error("--metro-bpm entre 30 y 240")
     biblioteca = cargar_biblioteca(a.canciones)
-    if not biblioteca:
+    if not biblioteca and not a.metro_bpm:
         sys.exit(f"No hay canciones en {a.canciones}")
     if a.lista:
         for g, canciones in biblioteca.items():
@@ -345,12 +488,19 @@ def main():
         fuente = sp.Popen(["cat", str(a.ordenes)], stdout=sp.PIPE, text=True)
     else:
         # Primero se abre el seguimiento y luego se lee lo anterior; el cursor evita perder o repetir órdenes entre ambos.
-        previo = sp.run(diario("-b", "--show-cursor"), capture_output=True, text=True, timeout=20).stdout.splitlines()
+        previo = sp.run(diario("-b", "--show-cursor", formato="short-monotonic"), capture_output=True, text=True, timeout=20).stdout.splitlines()
         cursor = previo.pop().removeprefix("-- cursor: ") if previo and previo[-1].startswith("-- cursor: ") else None
-        estado, conectado = estado_inicial(previo, biblioteca)
+        estado, conectado = estado_inicial(previo, biblioteca, a.desde)
         fuente = sp.Popen(diario("-f", *(["--after-cursor", cursor, "-n", "all"] if cursor else ["-n", "0"])), stdout=sp.PIPE, text=True)
-    r = Reproductor(estado, a.nivel_db)
-    r.actualizar()
+    r = Reproductor(estado, a.nivel_db, metronomo=Metronomo(a.metro_bpm) if a.metro_bpm else None, andando=a.voz is None)
+    if a.voz:
+        threading.Thread(target=asistente, args=(sys.stdin, r.mezclador, a.voz, fin.set), daemon=True).start()
+    if not a.metro_bpm:
+        r.actualizar()
+    else:
+        if estado.sonando:               # la carga el hilo de órdenes: no retrasa el metrónomo
+            r.cola.put(("PLAY", None, time.monotonic()))
+        log(f"metrónomo a {a.metro_bpm:g} BPM cuando no hay música")
     log(f"listo: {sum(len(c) for c in biblioteca.values())} canciones, teléfono {'conectado' if conectado else 'sin conectar'}; {r.describir()}")
     threading.Thread(target=r.hilo, daemon=True).start()
 

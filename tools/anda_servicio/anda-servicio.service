@@ -1,0 +1,15 @@
+[Unit]
+Description=ANDA - servicio de la app (BLE, sesiones y resúmenes)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/anda-servicio
+ExecStart=/usr/bin/python3 -u %h/anda-servicio/servicio.py
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Servicio ANDA de la placa, desde el Mac. Hace de app con los mismos mensajes que irán por BLE (docs/ANDA_SERVICIO.md).
+#
+#   anda-app instalar | quitar        copia o quita ~/anda-servicio en la placa (no toca nada más)
+#   anda-app reiniciar                reinicia la placa: así se estrena lo instalado sin confundir al teléfono
+#   anda-app arrancar | apagar        enciende o apaga el servicio
+#   anda-app al-encender si|no        que arranque solo al encender la placa
+#   anda-app iniciar ESTATURA_CM [PERFIL] | parar | recentrar | estado | ver
+#   anda-app registro                 lo que va pasando, en directo
+set -euo pipefail
+HOST="${ANDA_LAB_HOST:-anda-unoq}"
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+U='export XDG_RUNTIME_DIR=/run/user/$(id -u);'
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$U $*"; }
+case "${1:-ayuda}" in
+  instalar)
+    remote 'case "$(python3 ~/anda-servicio/orden.py estado 2>/dev/null)" in *INICIANDO*|*ANCLANDO*|*CAMINANDO*|*GUARDANDO*) echo "Hay una sesión en marcha: párala antes" >&2; exit 1 ;; esac'
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    cp "$AQUI"/tools/anda_servicio/{protocolo,nucleo,ble,servicio,trabajador,orden,pantalla}.py "$AQUI"/tools/anda_servicio/{native.sh,pantalla_arranque.sh,arranque_rapido.sh,anda-servicio.service,cta.c} \
+       "$AQUI/src/anda_ar_v03/anda_ar_v03/gait_session.py" "$AQUI/tools/musica_ble/musica_ble.py" "$tmp/"
+    python3 "$AQUI/tools/anda_servicio/voz.py" "$tmp/voz"
+    git -C "$AQUI" describe --tags --always --dirty > "$tmp/VERSION"
+    ( cd "$tmp" && shasum -a 256 ./*.py ./*.sh anda-servicio.service cta.c voz/*.wav VERSION > SHA256SUMS )
+    COPYFILE_DISABLE=1 tar --no-xattrs -C "$tmp" -cf - . | ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" \
+      'set -e; mkdir -p ~/anda-servicio ~/.config/systemd/user; tar -C ~/anda-servicio -xf -; cd ~/anda-servicio; sha256sum -c --quiet SHA256SUMS; chmod +x ./*.sh; gcc -O2 -Wall -Wextra -Werror -shared -fPIC cta.c -o .cta.so -ldl; mv .cta.so cta.so; cp anda-servicio.service ~/.config/systemd/user/'
+    # No se reinicia solo el servicio: cambiaría sus direcciones GATT, que Android recuerda, y la app se queda sin INICIAR (17-dic).
+    remote 'systemctl --user daemon-reload'
+    echo "Instalado $(cat "$tmp/VERSION"). Para usarlo: anda-app reiniciar" ;;
+  reiniciar)
+    remote 'case "$(python3 ~/anda-servicio/orden.py estado 2>/dev/null)" in *INICIANDO*|*ANCLANDO*|*CAMINANDO*|*GUARDANDO*) echo "Hay una sesión en marcha: párala antes" >&2; exit 1 ;; esac
+      sync; sudo -n systemctl reboot' || [ $? -eq 255 ]
+    echo "La placa se está reiniciando (unos 25 s)" ;;
+  quitar)
+    remote 'systemctl --user disable --now anda-servicio 2>/dev/null; rm -f ~/.config/systemd/user/anda-servicio.service; systemctl --user daemon-reload
+      n=$(find ~/anda-servicio/datos/sesiones ~/anda-servicio/datos/salida/pendientes -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+      if [ "$n" -gt 0 ]; then echo "Quedan datos sin subir en ~/anda-servicio/datos: no se borra la carpeta"; else rm -rf ~/anda-servicio; echo Quitado; fi' ;;
+  arrancar) remote 'systemctl --user start anda-servicio; sleep 3; python3 ~/anda-servicio/orden.py estado' ;;
+  apagar) remote 'systemctl --user stop anda-servicio'; echo Apagado ;;
+  al-encender)
+    case "${2:-}" in si) remote 'systemctl --user enable anda-servicio' ;; no) remote 'systemctl --user disable anda-servicio' ;; *) echo "al-encender si|no" >&2; exit 2 ;; esac ;;
+  iniciar|parar|recentrar|estado|ver) remote "python3 -u ~/anda-servicio/orden.py $(printf '%q ' "$@")" ;;
+  registro) remote 'journalctl --user -u anda-servicio -n 30 -f -o short-precise' ;;
+  *) sed -n '2,10p' "$(readlink -f "$0")" ;;
+esac

@@ -121,6 +121,18 @@ def test_resumen_de_carpeta(tmp_path):
     assert len(json.dumps(r)) < 4000
 
 
+def test_la_despedida_no_cuenta(tmp_path):
+    """El servicio deja en fin.txt el momento de DETENER; las gafas siguen abiertas unos segundos mientras se despide."""
+    t, p = caminata()
+    escribir(tmp_path, t, p)
+    entero = G.resumir(tmp_path)
+    (tmp_path / "fin.txt").write_text(f"{t[-1] - 10:.3f}\n")
+    corto = G.resumir(tmp_path)
+    assert corto["duracion_s"] == pytest.approx(entero["duracion_s"] - 10, abs=0.1) and corto["pasos"] < entero["pasos"]
+    (tmp_path / "fin.txt").write_text("")
+    assert G.resumir(tmp_path) == entero
+
+
 @pytest.mark.parametrize("contenido", [None, "", "basura\n"])
 def test_sin_datos_no_falla(tmp_path, contenido):
     if contenido is None:
