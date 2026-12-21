@@ -21,7 +21,7 @@ Desde `/Volumes/HumanDev/ANDA`, en el Terminal del Mac. Uno cada vez; salir siem
 El código está en `tools/anda_sbs/laboratorio/dsc/cambio/` y se instala con `anda-presentar instalar` en `~/anda-menu-prueba`. No cambia `~/ANDA-LAB`, `~/anda-servicio` ni `~/anda-voz`.
 
 El audio solo se abre con la señal de 148,5 MHz (`cambio.timing2d`), que las gafas aceptan también sin salir del modo por ojo. Con la de 135,6 MHz la IMU se corta cada
-12 s y se pierden las líneas (`docs/ANDA_SERVICIO.md`, rama `agent/claude/anda-servicio`). La voz usa las reglas y el reproductor de la app (`sonido.py`).
+12 s y se pierden las líneas (`docs/ANDA_SERVICIO.md`). La voz usa las reglas y el reproductor de la app (`sonido.py`).
 
 ## Medido en la mesa
 

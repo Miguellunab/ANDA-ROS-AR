@@ -12,10 +12,16 @@ HOST="${ANDA_LAB_HOST:-anda-unoq}"
 AQUI="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 D="$AQUI/tools/anda_sbs/laboratorio/dsc/cambio"
 B=anda-menu-prueba/anda_viture_hw.sh
-placa() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$@"; }
+RED=(-o ConnectTimeout=8)      # hay() añade el nombre de la placa si no está en la dirección de siempre
+placa() { ssh -n "${RED[@]}" -o BatchMode=yes "$HOST" "$@"; }
 # shellcheck disable=SC2029
-dentro() { exec ssh -t -o ConnectTimeout=8 -o ServerAliveInterval=5 "$HOST" "$B $(printf '%q ' "$@")"; }
-hay() { placa true 2>/dev/null || { echo "La placa no responde. Enciéndela, espera medio minuto y mira que esté en la misma red que el Mac."; exit 1; }; }
+dentro() { exec ssh -t "${RED[@]}" -o ServerAliveInterval=5 "$HOST" "$B $(printf '%q ' "$@")"; }
+hay() {
+  RED=(-o ConnectTimeout=4); placa true 2>/dev/null && return
+  RED=(-o ConnectTimeout=5 -o HostName=arduino.local -o HostKeyAlias=192.168.0.108); placa true 2>/dev/null && return      # otra red: la huella debe ser la misma
+  echo "No encuentro la placa en esta red. El Mac está en $(ipconfig getifaddr en0 2>/dev/null || echo 'ninguna red Wi-Fi')."
+  echo "Conecta el Mac a la misma Wi-Fi que la placa, o activa el punto de acceso del iPhone, conecta el Mac a él y reinicia la placa."; exit 1
+}
 estado() { placa 'python3 ~/anda-servicio/orden.py estado' 2>/dev/null | tail -1; }
 que="$(basename "$0")"; que="${que#anda-}"
 if [ "$que" = presentar ]; then que="${1:-ayuda}"; [ $# -eq 0 ] || shift; fi
@@ -41,7 +47,8 @@ case "$que" in
     echo "ANDA: $(estado)"; placa "$B perfiles" ;;
   instalar)
     hay; placa 'pgrep -f "programa[.]py|asistente[.]py|calibrador[.]py|anda_ar_linux"' >/dev/null && { echo "Las gafas están en uso: ciérralo antes."; exit 1; }
-    ( cd "$D" && scp -q cambio.py programa.py sonido.py poner_perfil.py test_programa.py test_sonido.py pantalla_sbs.sh anda_viture_hw.sh README.md "$HOST:anda-menu-prueba/" ) &&
-      placa 'chmod +x anda-menu-prueba/*.sh' && echo "Instalado." ;;
+    ( cd "$D" && scp -q "${RED[@]}" cambio.py programa.py consumo.py sonido.py presentador.c instalar.sh poner_perfil.py test_programa.py test_sonido.py pantalla_sbs.sh anda_viture_hw.sh README.md "$HOST:anda-menu-prueba/" ) &&
+      scp -q "${RED[@]}" "$D"/../rapido/*.{c,h} "$HOST:anda-menu-prueba/rapido/" &&
+      placa 'cd anda-menu-prueba && chmod +x *.sh && ./instalar.sh' && echo "Instalado." ;;
   *) sed -n '2,9p' "$(readlink -f "$0")" ;;
 esac
