@@ -1,0 +1,2 @@
+#!/bin/bash
+exec "$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/anda-oficina" libre "$@"

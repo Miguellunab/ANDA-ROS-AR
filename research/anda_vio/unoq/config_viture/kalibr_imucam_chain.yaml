@@ -1,0 +1,23 @@
+%YAML:1.0
+# PLANTILLA: sustituir cada REEMPLAZAR con la salida de Kalibr de ESTA unidad VITURE y este modo de cámara.
+# cam0 = L0, cam1 = R0. T_cam_imu usa los ejes IMU tal como llegan del SDK (ver ../viture_stream.h).
+cam0:
+  T_cam_imu:
+    - REEMPLAZAR
+  cam_overlaps: [1]
+  camera_model: pinhole
+  distortion_coeffs: REEMPLAZAR
+  distortion_model: equidistant
+  intrinsics: REEMPLAZAR
+  resolution: [640, 480]
+  rostopic: /cam0/image_raw
+cam1:
+  T_cam_imu:
+    - REEMPLAZAR
+  cam_overlaps: [0]
+  camera_model: pinhole
+  distortion_coeffs: REEMPLAZAR
+  distortion_model: equidistant
+  intrinsics: REEMPLAZAR
+  resolution: [640, 480]
+  rostopic: /cam1/image_raw

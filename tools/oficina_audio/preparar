@@ -1,0 +1,26 @@
+#!/bin/bash
+# Genera anda-lab-audio: copia EXACTA de ~/ANDA-LAB/anda-lab cambiando solo la app nativa por la del modo con audio.
+# Se vuelve a generar sola si ~/ANDA-LAB/anda-lab cambia. No modifica nada de ~/ANDA-LAB.
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+SRC="$HOME/ANDA-LAB/anda-lab"
+want="$(sha256sum "$SRC" | cut -d' ' -f1)"
+if [ -x "$HERE/anda-lab-audio" ] && [ "$(cat "$HERE/ORIGEN.sha" 2>/dev/null)" = "$want" ]; then echo "anda-lab-audio al día"; exit 0; fi
+python3 - "$SRC" "$HERE" <<'PY'
+import sys, pathlib
+src, here = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+t = src.read_text()
+pares = [
+  ('LAB="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"', 'LAB="$HOME/ANDA-LAB"'),
+  ('--native "$LAB/bin/anda_ar_linux"', '--native "$HOME/anda-oficina-audio/native.sh"'),
+]
+for a, b in pares:
+    if t.count(a) != 1:
+        sys.exit(f"anda-lab cambió: no encuentro exactamente una vez {a!r}")
+    t = t.replace(a, b)
+out = here / "anda-lab-audio"
+out.write_text(t)
+out.chmod(0o755)
+PY
+echo "$want" > "$HERE/ORIGEN.sha"
+echo "anda-lab-audio generado"

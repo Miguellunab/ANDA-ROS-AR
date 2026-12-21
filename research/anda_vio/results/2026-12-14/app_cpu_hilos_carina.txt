@@ -1,0 +1,13 @@
+-- app
+TOTAL 205.9 % de un núcleo
+  MsckfVio          3745  97.6% (usr 97.3 sys 0.2) wakeups/s 55
+  anda_ar_linux     3735  21.1% (usr 7.7 sys 13.4) wakeups/s 1613
+  System            3741  17.0% (usr 15.5 sys 1.5) wakeups/s 313
+  CommandMonitor    3740  12.4% (usr 4.3 sys 8.1) wakeups/s 1541
+  anda_ar_linux     3736  12.1% (usr 10.4 sys 1.8) wakeups/s 1158
+  System            3742  11.4% (usr 8.2 sys 3.2) wakeups/s 6988
+  System            3743  10.6% (usr 7.2 sys 3.3) wakeups/s 8639
+  System            3744   8.7% (usr 5.2 sys 3.5) wakeups/s 12938
+  anda_ar_linux     3727   8.3% (usr 5.0 sys 3.3) wakeups/s 75
+  anda_ar_linux     3751   4.7% (usr 3.5 sys 1.2) wakeups/s 71
+  LocalMapping      3747   0.7% (usr 0.2 sys 0.5) wakeups/s 305

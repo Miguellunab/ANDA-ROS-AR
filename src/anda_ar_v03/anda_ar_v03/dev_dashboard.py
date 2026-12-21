@@ -10,8 +10,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
-from anda_ar_v02.v02_renderer import render_memory_map_bgr
+try:
+    from anda_ar_perception.taxonomy import CLASS_COLORS_BGR
+except ImportError:
+    CLASS_COLORS_BGR = None  # type: ignore[assignment]
 
 from anda_ar_v03.audio_metronome import (
     MODALITY_AUDIO_ONLY,
@@ -21,13 +23,23 @@ from anda_ar_v03.audio_metronome import (
     AudioCueStatus,
     modality_label_es,
 )
-from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+try:
+    from anda_ar_v02.v02_renderer import render_memory_map_bgr
+except ImportError:
+    render_memory_map_bgr = None  # type: ignore[assignment]
+
+try:
+    from anda_ar_v03.gait_engine import EngineStatus, GaitEngine
+except ImportError:
+    EngineStatus = Any  # type: ignore[assignment,misc]
+    GaitEngine = Any  # type: ignore[assignment,misc]
 from anda_ar_v03.pose_buffer import (
     project_display_floor_footprint_world,
     project_display_fov_to_rgb,
     project_rgb_floor_footprint_world,
     project_world_points_to_rgb,
 )
+from anda_ar_v03.preview_layout import CAMERA_RECT, MOVEMENT_MAP_RECT
 from anda_ar_v03.spatial_core import SpatialFloorCore, SpatialStatus
 
 
@@ -38,6 +50,8 @@ def compose_dev_dashboard(
     recording: bool = False,
 ) -> np.ndarray:
     """Compone panel 1240x540 para desarrollo en la pantalla del Mac."""
+    if render_memory_map_bgr is None or CLASS_COLORS_BGR is None:
+        raise RuntimeError("compose_dev_dashboard requiere anda_ar_perception y anda_ar_v02 (modo ai_v030).")
     cam_w, cam_h = 768, 432
     panel_w, panel_h = 1240, 540
     canvas = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
@@ -571,7 +585,7 @@ def compose_preview_dashboard(
     highlight_projection_area: bool = False,
 ) -> np.ndarray:
     """Compone panel interactivo 1280x680 para ANDA V0.3.2 Preview en la pantalla del Mac."""
-    cam_w, cam_h = 768, 432
+    cam_x, y_cam0, cam_w, cam_h = CAMERA_RECT
     panel_w, panel_h = 1280, 680
     canvas = np.empty((panel_h, panel_w, 3), dtype=np.uint8)
     cv2.rectangle(canvas, (0, 0), (panel_w, panel_h), (16, 18, 22), -1)
@@ -815,8 +829,7 @@ def compose_preview_dashboard(
         cv2.circle(rgb_view, (cam_w - 196, 24), 7, (40, 40, 245), -1)
         cv2.putText(rgb_view, "REC", (cam_w - 183, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (70, 70, 255), 2)
 
-    y_cam0 = 42
-    canvas[y_cam0 : y_cam0 + cam_h, 12 : 12 + cam_w] = rgb_view
+    canvas[y_cam0 : y_cam0 + cam_h, cam_x : cam_x + cam_w] = rgb_view
 
     # Info bajo cámara
     warns = core.calib.uncalibrated_warnings()
@@ -845,8 +858,7 @@ def compose_preview_dashboard(
     )
 
     # 2. Mapa BEV derecha arriba
-    bx = cam_w + 24
-    bev_w, bev_h = 468, 276
+    bx, bev_y, bev_w, bev_h = MOVEMENT_MAP_RECT
     bev = np.full((bev_h, bev_w, 3), 22, dtype=np.uint8)
     span_m = 6.0
     px_per_m = 42.0
@@ -945,10 +957,10 @@ def compose_preview_dashboard(
     )
     cv2.putText(bev, bev_title, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (215, 225, 235), 1, cv2.LINE_AA)
     cv2.rectangle(bev, (0, 0), (bev_w - 1, bev_h - 1), (55, 62, 72), 1)
-    canvas[y_cam0 : y_cam0 + bev_h, bx : bx + bev_w] = bev
+    canvas[bev_y : bev_y + bev_h, bx : bx + bev_w] = bev
 
     # 3. Telemetría derecha medio
-    ty = y_cam0 + bev_h + 22
+    ty = bev_y + bev_h + 22
     h_cur = f"{status.current_height_above_floor_m:.2f}m" if status.current_height_above_floor_m is not None else "N/A"
     sync_str = f"{sync_ms_val:.1f}ms" if sync_ms_val is not None else "N/A"
     if highlight_projection_area or status.near_proximity_enabled:

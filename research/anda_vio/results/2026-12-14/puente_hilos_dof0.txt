@@ -1,0 +1,7 @@
+TOTAL 89.3 % de un núcleo
+  anda_viture_hw    2345  27.9% (usr 10.8 sys 17.1) wakeups/s 1306
+  anda_viture_hw    2346  26.6% (usr 21.0 sys 5.5) wakeups/s 896
+  CommandMonitor    2348  13.4% (usr 4.7 sys 8.6) wakeups/s 1287
+  anda_viture_hw    2339   9.7% (usr 1.0 sys 8.7) wakeups/s 967
+  System            2349   7.5% (usr 5.2 sys 2.2) wakeups/s 993
+  anda_viture_hw    2344   4.1% (usr 1.4 sys 2.7) wakeups/s 458
