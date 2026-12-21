@@ -21,5 +21,5 @@ Perfiles: `cambio.py --banco-sin-usuario perfil1` usa `~/anda-perfiles` y `calib
 - La app instalada (`~/ANDA-LAB/bin/anda_ar_linux`) corre sin cambios con `libpantalla.so` (LD_PRELOAD), que entrega sus polígonos por memoria compartida. `presentador.c` los dibuja en 2D o por ojo con el perfil, y codifica en DSC sólo las franjas que cambian.
 - Marcha simulada en la placa, sin vídeo: 3D con 2 hilos 60 fps, 11 ms de dibujo y codificación, 17 ms de retardo, ~120 % de CPU. Bits iguales a la codificación completa.
 - Perfiles leídos de `~/anda-perfiles` cada vez; sin argumento usa el último calibrado.
-- Sin probar con gafas: el algoritmo real con Carina y la CPU compartida, la imagen en vivo en las lentes y el cierre. No hay sonido.
+- 18-dic: probado en la mesa con las gafas, el algoritmo real y sonido (voz y metrónomo, sólo en 2D). Comandos y medidas: `docs/ANDA_PRESENTAR.md`.
 - `programa.py --comprobar` mide y compara bits; `test_programa.py` recorre las teclas. Ninguno toca el vídeo.

@@ -37,7 +37,8 @@ def codificar(im):
     return Image.frombytes('RGB',(1280,1080),sal.raw),tuple(crc)
 
 def timing2d():
-    m=timing(1920,1080,2000,1130); m.timing[1:3]=1952,1957; m.timing[6:8]=1089,1094
+    """1080p60 a 148,5 MHz, 88/44/148: la señal con la que el audio no corta la IMU. La de las gafas (135,6 MHz) sí la corta."""
+    m=timing(1920,1080,2200,1125,flags=0); m.timing[1:3]=2008,2052
     return m
 
 def crc2d(im):

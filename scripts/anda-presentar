@@ -1,0 +1,53 @@
+#!/bin/bash
+# Las versiones de ANDA para enseñar, desde el Mac. Guía: docs/ANDA_PRESENTAR.md
+#
+#   anda-2d [CM]                  solo 2D, con la app del teléfono. Con CM arranca sin teléfono
+#   anda-menu3d [PERSONA]         solo el menú, en 3D con el perfil de esa persona
+#   anda-3d2d [PERSONA] [CM]      menú en 3D y, con Enter, las líneas en 2D con voz
+#   anda-calibrar-voz [PERSONA]   calibración guiada por voz; guarda en ese perfil
+#   anda-calibrar [PERSONA]       calibración con las flechas del teclado
+#   anda-presentar revisar | perfiles | instalar
+set -uo pipefail
+HOST="${ANDA_LAB_HOST:-anda-unoq}"
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+D="$AQUI/tools/anda_sbs/laboratorio/dsc/cambio"
+B=anda-menu-prueba/anda_viture_hw.sh
+RED=(-o ConnectTimeout=8)      # hay() añade el nombre de la placa si no está en la dirección de siempre
+placa() { ssh -n "${RED[@]}" -o BatchMode=yes "$HOST" "$@"; }
+# shellcheck disable=SC2029
+dentro() { exec ssh -t "${RED[@]}" -o ServerAliveInterval=5 "$HOST" "$B $(printf '%q ' "$@")"; }
+hay() {
+  RED=(-o ConnectTimeout=4); placa true 2>/dev/null && return
+  RED=(-o ConnectTimeout=5 -o HostName=arduino.local -o HostKeyAlias=192.168.0.108); placa true 2>/dev/null && return      # otra red: la huella debe ser la misma
+  echo "No encuentro la placa en esta red. El Mac está en $(ipconfig getifaddr en0 2>/dev/null || echo 'ninguna red Wi-Fi')."
+  echo "Conecta el Mac a la misma Wi-Fi que la placa, o activa el punto de acceso del iPhone, conecta el Mac a él y reinicia la placa."; exit 1
+}
+estado() { placa 'python3 ~/anda-servicio/orden.py estado' 2>/dev/null | tail -1; }
+que="$(basename "$0")"; que="${que#anda-}"
+if [ "$que" = presentar ]; then que="${1:-ayuda}"; [ $# -eq 0 ] || shift; fi
+case "$que" in
+  2d)
+    cm="${1:-}"; [ -z "$cm" ] || { [[ "$cm" =~ ^[0-9]{3}$ ]] && [ "$cm" -ge 120 ] && [ "$cm" -le 220 ]; } || { echo "La estatura va en centímetros, entre 120 y 220."; exit 1; }
+    hay; placa "$B preparar2d" || exit 1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do e="$(estado)"; case "$e" in *LISTO*) break ;; esac; sleep 1; done
+    case "$e" in *LISTO*) ;; *) echo "ANDA no está lista: ${e:-sin respuesta}. Reinicia la placa."; exit 1 ;; esac
+    if [ -z "$cm" ]; then echo "Lista en 2D. Ponte las gafas y pulsa iniciar en la app del teléfono."; exit; fi
+    placa "python3 ~/anda-servicio/orden.py iniciar $cm" | tail -1
+    trap 'placa "python3 ~/anda-servicio/orden.py parar" >/dev/null; echo "Detenida."' EXIT
+    read -r -p "Caminando. Pulsa Enter para terminar. " _ ;;
+  menu3d|menu) hay; dentro menu "$@" ;;
+  3d2d|todo) hay; dentro todo "$@" ;;
+  calibrar-voz|voz) hay; dentro voz "$@" ;;
+  calibrar) hay; dentro calibrar "$@" ;;
+  perfiles) hay; placa "$B perfiles" ;;
+  revisar)
+    hay; echo "Placa: responde"
+    placa 'grep -lq VITURE /sys/class/drm/card*-DP-*/edid 2>/dev/null && echo "Gafas: conectadas" || echo "Gafas: NO se detectan, revisa el cable"
+      grep -q ArduinoImolaHPH /proc/asound/cards && echo "Sonido: listo" || echo "Sonido: NO está listo, reinicia la placa"'
+    echo "ANDA: $(estado)"; placa "$B perfiles" ;;
+  instalar)
+    hay; placa 'pgrep -f "programa[.]py|asistente[.]py|calibrador[.]py|anda_ar_linux"' >/dev/null && { echo "Las gafas están en uso: ciérralo antes."; exit 1; }
+    ( cd "$D" && scp -q "${RED[@]}" cambio.py programa.py sonido.py poner_perfil.py test_programa.py test_sonido.py pantalla_sbs.sh anda_viture_hw.sh README.md "$HOST:anda-menu-prueba/" ) &&
+      placa 'chmod +x anda-menu-prueba/*.sh' && echo "Instalado." ;;
+  *) sed -n '2,9p' "$(readlink -f "$0")" ;;
+esac
