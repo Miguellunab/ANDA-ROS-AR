@@ -65,6 +65,9 @@ MEJORAS: Dict[str, Dict[str, Tuple[Any, Any]]] = {  # campo de spatial_dev: (apa
     "mirada": {"gaze_small_turn_deg": (0.0, 50.0)},
     "quieto": {"gaze_body_turn_deg": (0.0, 75.0)},
     "firme": {"heading_confirm_s": (0.25, 0.6)},
+    "giro": {"turn_fast_enabled": (False, True), "turn_lead_s": (0.0, 0.5), "turn_settle_omega_rads": (0.35, 0.6), "turn_settle_hold_s": (0.25, 0.15), "turn_wait_max_s": (0.0, 0.6)},   # 18-dic, experimental: la pista sigue antes los giros del cuerpo
+    "centrado": {"lane_recenter_enabled": (False, True)},   # 18-dic, experimental: las líneas se recentran de lado con la persona
+    "recuperacion": {"health_recover_after_s": (1.2, 0.9), "health_recover_same_frame_s": (1.2, 0.6)},   # 18-dic, experimental: menos espera con líneas ocultas tras recuperar el seguimiento
     "escala": {"floor_vio_scale": (1.0, 0.967)},
     "vibracion": {"vibration_filter_enabled": (False, True)},   # 16-dic: el metrónomo no cuenta como tocar las gafas
 }
