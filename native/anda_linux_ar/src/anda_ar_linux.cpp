@@ -497,6 +497,8 @@ static void sig_handler(int) {
 }
 
 static anda_lite::PoseSource* g_lite = nullptr;
+// Marco de prueba: {"cmd":"frame","on":true|false}. Lo escribe el hilo UDP y lo lee el de dibujo.
+static std::atomic<bool> g_frame_on{false};
 // Con Lite, el render toma la pose justo antes de dibujar y la predice este horizonte (ms) desde ese instante hasta
 // que la luz sale de la pantalla. <0: desactivado (el render usa la pose del hilo de 60 Hz, como hasta el 14-dic).
 // Ajustable en marcha con {"cmd":"predict","ms":X}.
@@ -870,6 +872,12 @@ static bool parse_scene_or_cmd_json(
         if (std::strstr(buf, "\"recenter\"")) {
             out_is_cmd = true;
             out_cmd = "recenter";
+            return true;
+        }
+        if (std::strstr(buf, "\"frame\"")) {
+            out_is_cmd = true;
+            out_cmd = "frame";
+            out_flag_val = (std::strstr(buf, "true") != nullptr);
             return true;
         }
         if (std::strstr(buf, "\"hud\"")) {
@@ -1458,6 +1466,9 @@ static void sdk_and_udp_worker(XRDeviceProviderHandle* handle_ptr, int selected_
                             g_state.reset_vio_req = true;
                         } else if (cmd == "hud") {
                             g_cfg.show_hud = flag_val;
+                        } else if (cmd == "frame") {
+                            g_frame_on = flag_val;
+                            ar_log("Marco del area proyectable: %s", flag_val ? "ON" : "OFF");
                         } else if (cmd == "diag_anchor") {
                             g_cfg.diag_anchor = flag_val;
                         } else if (cmd == "spatial_fusion") {
@@ -2583,6 +2594,7 @@ static int run_gles2_render_loop() {
     printf("GLES2 active | driver=%s | %dx%d | vendor=\"%s\" | renderer=\"%s\" | version=\"%s\" | swap=%d\n",
            vid_drv, draw_w, draw_h, gl_vendor, gl_renderer, gl_version, SDL_GL_GetSwapInterval());
 
+    const float kFramePx = 8.0f;   // grosor del marco de prueba
     const double target_period_ms = 1000.0 / (g_cfg.render_hz > 0 ? g_cfg.render_hz : 60);
     const auto target_period_ns = std::chrono::microseconds(1000000 / (g_cfg.render_hz > 0 ? g_cfg.render_hz : 60));
     std::deque<double> frame_ms_win;
@@ -2711,7 +2723,8 @@ static int run_gles2_render_loop() {
             }
         }
 
-        if (!has_content && !g_cfg.always_swap && blank_swaps >= 3 && !size_changed) {
+        const bool frame_on = g_frame_on.load();
+        if (!has_content && !frame_on && !g_cfg.always_swap && blank_swaps >= 3 && !size_changed) {
             // Blank screen already flushed to OLED; sleep to save CPU/GPU work
             auto next_frame = f_start + target_period_ns;
             auto f_now = std::chrono::steady_clock::now();
@@ -2811,8 +2824,24 @@ static int run_gles2_render_loop() {
                     glVertexAttribPointer(static_cast<GLuint>(a_pos), 2, GL_FLOAT, GL_FALSE, 0, vtx_buf.data());
                     glDrawArrays(GL_TRIANGLE_FAN, 0, static_cast<GLsizei>(clipped.size()));
                 }
-            } else {
+            } else if (!frame_on) {
                 blank_swaps++;
+            }
+
+            if (frame_on) {
+                // Pegado al último píxel de cada lado y fijo a la cabeza: no depende de la pose ni de que haya líneas.
+                blank_swaps = 0;
+                const float bx = 2.0f * kFramePx / W, by = 2.0f * kFramePx / H;
+                const float bars[4][8] = {
+                    {-1, -1, 1, -1, 1, -1 + by, -1, -1 + by},
+                    {-1, 1 - by, 1, 1 - by, 1, 1, -1, 1},
+                    {-1, -1 + by, -1 + bx, -1 + by, -1 + bx, 1 - by, -1, 1 - by},
+                    {1 - bx, -1 + by, 1, -1 + by, 1, 1 - by, 1 - bx, 1 - by}};
+                glUniform4f(u_color, 1.0f, 0.55f, 0.0f, 1.0f);   // naranja: no se confunde con las líneas
+                for (const auto& bar : bars) {
+                    glVertexAttribPointer(static_cast<GLuint>(a_pos), 2, GL_FLOAT, GL_FALSE, 0, bar);
+                    glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+                }
             }
 
             SDL_GL_SwapWindow(win);
@@ -3000,6 +3029,8 @@ int main(int argc, const char* argv[]) {
             g_cfg.diag_burst_s = std::atof(argv[++i]);
         } else if (std::strcmp(argv[i], "--diag-label") == 0 && i + 1 < argc) {
             g_cfg.diag_label = argv[++i];
+        } else if (std::strcmp(argv[i], "--frame") == 0) {
+            g_frame_on = true;
         } else if (std::strcmp(argv[i], "--hud") == 0) {
             g_cfg.show_hud = true;
         } else if (std::strcmp(argv[i], "--pose-source") == 0 && i + 1 < argc) {

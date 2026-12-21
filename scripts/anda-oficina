@@ -5,9 +5,11 @@
 #   anda-libre  [CODIGO]   uso libre / caminata CON toma de datos (sin duración fija: Enter para terminar)
 #   anda-demo   [CODIGO]   usar ANDA SIN guardar nada (solo probar las líneas)
 #   anda-go     [CODIGO]   usar ANDA y guardar solo el RESUMEN de la marcha (pasos, distancia, cadencia…) para la app
+#   anda-estatura [CODIGO] prueba CON toma de datos y un marco naranja en el borde del área proyectable; al final
+#                          pregunta qué vio la persona y resume a qué distancia salieron las líneas (docs/PRUEBA_ESTATURA.md)
 #
 # Apoyo (solo anda-probar):  anda-probar perfiles | estado | subir
-# Metrónomo: fijo, timbre Madera, 50 BPM en los cuatro comandos. Cambiar: --bpm N   Sin sonido: --sin-audio
+# Metrónomo: fijo, timbre Madera, 50 BPM en los cinco comandos. Cambiar: --bpm N   Sin sonido: --sin-audio
 # Opciones:  --estatura CM  --prueba NOMBRE  --duracion S   (anda-demo y anda-go: --estatura CM  --minutos N)
 # Apoyo (solo anda-go):  anda-go pendientes   recoge los resúmenes de sesiones que se cortaron;  --revisar   guarda también el recorrido
 #
@@ -169,6 +171,7 @@ preparar() {   # comprobaciones comunes antes de arrancar
   VERSION_PLACA="$(remote 'cat ~/ANDA-LAB/VERSION')"
   VER="$(version_label "$VERSION_PLACA")"
   preparar_audio
+  [ "$MARCO" = 0 ] || preparar_marco
 }
 
 comprobar_version() {   # avisa si la placa no tiene la versión base (pruebas-oficina/VERSION-FINAL)
@@ -265,6 +268,74 @@ iniciar_metronomo() {   # tras anclar; registra en la sesión qué sonó
 
 parar_metronomo() { [ "$SONIDO" = 1 ] && { remote "$AUDIO_DIR/metronomo parar" >/dev/null || true; }; return 0; }
 
+# ---------------------------------------------------------------- anda-estatura (marco del área proyectable)
+
+MARCO_DIR='~/anda-estatura'    # en la placa; no toca ~/ANDA-LAB
+PY_NUMPY="${ANDA_PYTHON:-/Volumes/HumanDev/ANDA/anda_env/ros2_ws/.pixi/envs/default/bin/python3}"
+
+preparar_marco() {   # app nativa con marco, en carpeta propia; el resto es lo instalado
+  local rep want have compilar=""
+  rep="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+  want="$(cd "$rep" && find native/anda_linux_ar native/viture_bridge native/carina_lab research/anda_vio/stream.h research/anda_vio/unoq/viture_stream.h \
+    tools/prueba_estatura -type f ! -name '*.py' ! -name '*.pyc' ! -path '*/build/*' | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done | shasum -a 256 | cut -d' ' -f1)"
+  have="$(remote "cat $MARCO_DIR/TOOLS.sha 2>/dev/null || true")"
+  if [ "$want" != "$have" ]; then
+    echo "Instalando la app con marco en la placa (~/anda-estatura, solo la primera vez; tarda un par de minutos)..."
+    (cd "$rep" && COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ --exclude=build -cf - native/anda_linux_ar native/viture_bridge native/carina_lab \
+      research/anda_vio/stream.h research/anda_vio/unoq/viture_stream.h tools/prueba_estatura) \
+      | ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "rm -rf $MARCO_DIR && mkdir -p $MARCO_DIR/src $MARCO_DIR/bin && tar -C $MARCO_DIR/src -xf - \
+        && cp $MARCO_DIR/src/tools/prueba_estatura/{native.sh,marco,preparar,BASE.sha} $MARCO_DIR/" || die "no pude copiar la app con marco"
+    compilar=compilar
+  fi
+  remote "$MARCO_DIR/preparar $compilar" || die "no pude preparar la app con marco"
+  [ -z "$compilar" ] || remote "echo $want > $MARCO_DIR/TOOLS.sha"
+  STARTCMD="$MARCO_DIR/anda-lab-marco"
+  [ "$MODOC" = 1 ] || STARTCMD="$MARCO_DIR/anda-lab-marco-mudo"
+}
+
+marco_tecla() {   # c = marco sí/no;  + / - = separación de las líneas
+  case "$1" in
+    c) if [ "$MARCO_ON" = 1 ]; then MARCO_ON=0; remote "$MARCO_DIR/marco off" && echo "  marco apagado"
+       else MARCO_ON=1; remote "$MARCO_DIR/marco on" && echo "  marco encendido"; fi || echo "No se pudo cambiar el marco" ;;
+    +|=) [ "$SEP" -ge 80 ] || SEP=$((SEP + 3)); board separacion "$SEP" || echo "No se pudo cambiar" ;;
+    -) [ "$SEP" -le 23 ] || SEP=$((SEP - 3)); board separacion "$SEP" || echo "No se pudo cambiar" ;;
+  esac
+}
+
+opcion() {   # PREGUNTA CLAVE opción... -> añade «clave=opción» a FEEDBACK (Enter = sin respuesta)
+  local q="$1" k="$2" r i=0 o; shift 2
+  echo; echo "$q"
+  for o in "$@"; do i=$((i + 1)); echo "   $i) $o"; done
+  while :; do
+    read -r -p "   Número (Enter = saltar): " r || r=""
+    [ -n "$r" ] || { o="sin respuesta"; break; }
+    if [[ "$r" =~ ^[1-9]$ ]] && [ "$r" -le $# ]; then o="${!r}"; break; fi
+  done
+  FEEDBACK="$FEEDBACK$k=$o"$'\n'
+}
+
+preguntar_feedback() {
+  local r
+  FEEDBACK="codigo=$CODIGO"$'\n'"estatura_cm=$ESTATURA"$'\n'"ojos_m=$OJOS"$'\n'"separacion_final_cm=$SEP"$'\n'
+  [ -t 0 ] || return 0
+  echo; echo "=== Preguntas para $CODIGO ==="
+  opcion "¿Veía el marco naranja completo?" marco "sí, los cuatro lados" "faltaba abajo" "faltaba arriba" "faltaba un lado o varios"
+  opcion "Mirando al piso, ¿dónde estaba la primera línea dentro del marco?" primera_linea "pegada al borde de abajo" "separada del borde de abajo" "no salían líneas"
+  opcion "¿Cómo de lejos de los pies se veía la primera línea?" distancia "muy lejos" "un poco lejos" "bien" "muy cerca"
+  opcion "Y el borde de abajo del marco, ¿le parecía lejos de los pies?" borde "sí, lejos" "no, bien"
+  opcion "¿Separación entre líneas?" separacion "muy separadas" "un poco separadas" "bien" "muy juntas"
+  opcion "Al caminar, ¿las líneas se quedaban quietas en el piso?" quietas "sí" "se iban hacia delante" "se venían hacia la persona" "no está seguro"
+  echo; read -r -p "Comentario con sus palabras (Enter = nada): " r || r=""
+  FEEDBACK="${FEEDBACK}comentario=$(printf '%s' "$r" | tr -d '\t\r')"$'\n'
+}
+
+guardar_feedback() {   # SESION: junto a los datos de la toma, con el resumen de lo que se vio
+  local dir="$RAIZ/$CODIGO/version-$VER/$1"
+  [ -d "$dir" ] || { dir="$RAIZ/$CODIGO"; echo "AVISO: la toma no se copió; las respuestas van a $dir" >&2; }
+  printf '%s' "$FEEDBACK" > "$dir/feedback-$1.txt"
+  echo; "$PY_NUMPY" "$(dirname "$(readlink -f "$0")")/../tools/prueba_estatura/vista.py" "$dir" || echo "AVISO: no pude calcular el resumen; los datos están guardados." >&2
+}
+
 # ---------------------------------------------------------------- datos en el Mac
 
 campo_sesion() {   # SESION CLAVE -> valor en sesion.json de la placa
@@ -325,8 +396,10 @@ finish_probar() {
   local name; name="$(remote 'cat ~/ANDA-LAB/ultima')"
   board informe "$name" || true
   is_running && die "ANDA LAB sigue en marcha. Ejecuta: ./anda-probar stop"
+  [ "$MARCO" = 0 ] || preguntar_feedback
   echo; echo "Guardando los datos de $CODIGO en el Mac..."
   copiar_sesion "$name" || echo "AVISO: la sesión queda en la placa; se copiará con: ./anda-probar subir" >&2
+  [ "$MARCO" = 0 ] || guardar_feedback "$name"
   [ -n "${ANDA_SIN_SUBIDA:-}" ] || subida_en_segundo_plano
   voz "Datos guardados"
   echo; echo "Listo. Datos en: $RAIZ/$CODIGO/"
@@ -339,6 +412,9 @@ probar() {
   cargar_perfil
   if [ "$LIBRE" = 1 ]; then
     name="${PRUEBA_ARG:-uso-libre}"; secs=$(( MINUTOS * 60 ))
+  elif [ "$MARCO" = 1 ]; then
+    name="${PRUEBA_ARG:-estatura}"; secs="${DURACION_ARG:-90}"
+    [[ "$secs" =~ ^[0-9]+$ ]] && [ "$secs" -ge 10 ] && [ "$secs" -le 600 ] || die "duración entre 10 y 600 segundos"
   else
     if [ -t 0 ]; then
       [ -n "$PRUEBA_ARG" ] || { read -r -p "Nombre de la prueba [marcha-pasillo]: " name || name=""; }
@@ -372,6 +448,7 @@ probar() {
   echo
   if [ "$LIBRE" = 1 ]; then echo ">>> GRABANDO, uso libre.   m = incidente   r = recentrar   Enter o q = terminar"
   else echo ">>> TOMA EN CURSO: $secs s.   m = incidente   r = recentrar   q = terminar ya"; fi
+  [ "$MARCO" = 0 ] || echo "    c = marco sí/no   + / - = líneas más separadas / más juntas"
   voz "Anclado. Comienza"
   local end=$(( $(date +%s) + secs )) last=0 now key t0 pasa
   t0=$(date +%s)
@@ -384,6 +461,7 @@ probar() {
       m) board marca || echo "No se pudo marcar" ;;
       r) board recentrar || echo "No se pudo recentrar" ;;
       q) break ;;
+      c|+|=|-) [ "$MARCO" = 0 ] || marco_tecla "$key" ;;
     esac
     if [ $(( now - last )) -ge 10 ]; then
       last=$now
@@ -607,8 +685,8 @@ auditoria() {
 # ---------------------------------------------------------------- entrada
 
 modo="${1:-}"; shift || true
-AUDITORIA_COMPLETA=0 AUDIO=1 REVISAR=0 VOL=1 MODOC=1 SONIDO=1 COND=completo BPM=$BPM_FIJO STARTCMD="" CODIGO_ARG="" NOMBRE_ARG="" ESTATURA_ARG="" PRUEBA_ARG="" DURACION_ARG="" MINUTOS=15 DURACION=60 PRUEBA=marcha-pasillo LIBRE=0
-case "$modo" in probar|demo|go) ;; libre) modo=probar; LIBRE=1; MINUTOS=10 ;; *) die "uso interno: anda-oficina probar|demo|libre|go ..." ;; esac
+AUDITORIA_COMPLETA=0 AUDIO=1 REVISAR=0 VOL=1 MODOC=1 SONIDO=1 COND=completo BPM=$BPM_FIJO STARTCMD="" CODIGO_ARG="" NOMBRE_ARG="" ESTATURA_ARG="" PRUEBA_ARG="" DURACION_ARG="" MINUTOS=15 DURACION=60 PRUEBA=marcha-pasillo LIBRE=0 MARCO=0 MARCO_ON=1 SEP=33 FEEDBACK=""
+case "$modo" in probar|demo|go) ;; estatura) modo=probar; MARCO=1 ;; libre) modo=probar; LIBRE=1; MINUTOS=10 ;; *) die "uso interno: anda-oficina probar|demo|libre|go|estatura ..." ;; esac
 
 sub=""
 if [ "$modo" = probar ]; then
