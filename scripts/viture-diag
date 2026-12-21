@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Diagnostico rapido no intrusivo para VITURE Luma Ultra (Carina) y SDK en Linux."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+CARINA_PIDS = {"1104", "1101"}
+VITURE_VID = "35ca"
+UVC_CAMERA_VID_PID = ("0c45", "636b")
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _usb_dev_node(dev_dir: Path) -> str | None:
+    bus = _read_text(dev_dir / "busnum")
+    dev = _read_text(dev_dir / "devnum")
+    if not bus or not dev:
+        return None
+    try:
+        return f"/dev/bus/usb/{int(bus):03d}/{int(dev):03d}"
+    except ValueError:
+        return None
+
+
+def _scan_usb_devices() -> dict:
+    usb_root = Path("/sys/bus/usb/devices")
+    carina_devices = []
+    companion_devices = []
+    uvc_cameras = []
+
+    if not usb_root.exists():
+        return {"carina": [], "companion": [], "uvc_camera": []}
+
+    for entry in sorted(usb_root.iterdir()):
+        name = entry.name
+        if name.startswith(".") or ":" in name:
+            continue
+        vid = (_read_text(entry / "idVendor") or "").lower()
+        pid = (_read_text(entry / "idProduct") or "").lower()
+        if not vid or not pid:
+            continue
+
+        if vid == VITURE_VID:
+            node = _usb_dev_node(entry)
+            rw = bool(node and os.access(node, os.R_OK | os.W_OK))
+            interfaces = []
+            for iface in sorted(usb_root.glob(f"{name}:*")):
+                driver_link = iface / "driver"
+                driver = driver_link.resolve().name if driver_link.is_symlink() else "none"
+                interfaces.append({
+                    "interface": iface.name,
+                    "class": _read_text(iface / "bInterfaceClass"),
+                    "subclass": _read_text(iface / "bInterfaceSubClass"),
+                    "driver": driver,
+                })
+            info = {
+                "sysfs_id": name,
+                "vid": vid,
+                "pid": pid,
+                "manufacturer": _read_text(entry / "manufacturer"),
+                "product": _read_text(entry / "product"),
+                "usb_version": _read_text(entry / "version"),
+                "speed_mbps": _read_text(entry / "speed"),
+                "bcd_device": _read_text(entry / "bcdDevice"),
+                "dev_node": node,
+                "rw_access": rw,
+                "interfaces": interfaces,
+            }
+            if pid in CARINA_PIDS:
+                carina_devices.append(info)
+            else:
+                companion_devices.append(info)
+        elif (vid, pid) == UVC_CAMERA_VID_PID:
+            # Solo enumeracion en sysfs; NUNCA abrir /dev/video* (reservado a Codex).
+            drivers = []
+            for iface in sorted(usb_root.glob(f"{name}:*")):
+                driver_link = iface / "driver"
+                drivers.append(driver_link.resolve().name if driver_link.is_symlink() else "none")
+            uvc_cameras.append({
+                "sysfs_id": name,
+                "vid": vid,
+                "pid": pid,
+                "product": _read_text(entry / "product"),
+                "speed_mbps": _read_text(entry / "speed"),
+                "drivers": sorted(set(drivers)),
+                "note": "Enumeracion sysfs unicamente (no abierta; reservada a Codex)",
+            })
+
+    return {
+        "carina": carina_devices,
+        "companion": companion_devices,
+        "uvc_camera": uvc_cameras,
+    }
+
+
+def _detect_sdk(repo_root: Path) -> dict:
+    arch = platform.machine()
+    default_sub = "viture_arm64" if arch == "aarch64" else "viture_x86_64"
+    lib_sub = "aarch64" if arch == "aarch64" else "x86_64"
+    env_dir = os.environ.get("VITURE_SDK_DIR")
+    sdk_dir = Path(env_dir) if env_dir else (Path.home() / "opt" / "viture-sdk" / default_sub)
+    lib_dir = sdk_dir / lib_sub
+    inc_dir = sdk_dir / "include"
+
+    version = None
+    ver_h = inc_dir / "viture_version.h"
+    if ver_h.exists():
+        text = ver_h.read_text(encoding="utf-8", errors="replace")
+        maj = re.search(r"#define\s+VITURE_VERSION_MAJOR\s+(\d+)", text)
+        min_ = re.search(r"#define\s+VITURE_VERSION_MINOR\s+(\d+)", text)
+        pat = re.search(r"#define\s+VITURE_VERSION_PATCH\s+(\d+)", text)
+        if maj and min_ and pat:
+            version = f"{maj.group(1)}.{min_.group(1)}.{pat.group(1)}"
+
+    libglasses = lib_dir / "libglasses.so"
+    libcarina = lib_dir / "libcarina_vio.so"
+    missing_deps: list[str] = []
+    if libglasses.exists():
+        env = os.environ.copy()
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env.get('LD_LIBRARY_PATH', '')}".rstrip(":")
+        for so_path in (libglasses, libcarina):
+            if not so_path.exists():
+                continue
+            res = subprocess.run(["ldd", str(so_path)], env=env, capture_output=True, text=True, check=False)
+            for line in res.stdout.splitlines():
+                if "not found" in line:
+                    missing_deps.append(f"{so_path.name}: {line.strip()}")
+
+    native_bin = repo_root / "native" / "viture_bridge" / "bin" / "viture_carina_bridge"
+    return {
+        "arch": arch,
+        "sdk_dir": str(sdk_dir),
+        "sdk_present": libglasses.exists() and (inc_dir / "viture_device_carina.h").exists(),
+        "sdk_version": version,
+        "libglasses_present": libglasses.exists(),
+        "libcarina_vio_present": libcarina.exists(),
+        "missing_dynamic_deps": missing_deps,
+        "udev_rule_installed": Path("/etc/udev/rules.d/70-viture.rules").exists(),
+        "native_binary_present": native_bin.exists(),
+        "native_binary_path": str(native_bin),
+    }
+
+
+def _run_native_probe(sdk_info: dict) -> dict | None:
+    bin_path = Path(sdk_info["native_binary_path"])
+    if not bin_path.exists():
+        return None
+    arch = platform.machine()
+    lib_sub = "aarch64" if arch == "aarch64" else "x86_64"
+    lib_dir = Path(sdk_info["sdk_dir"]) / lib_sub
+    env = os.environ.copy()
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env.get('LD_LIBRARY_PATH', '')}".rstrip(":")
+    res = subprocess.run([str(bin_path), "--probe"], env=env, capture_output=True, text=True, timeout=20, check=False)
+    out = res.stdout.strip()
+    try:
+        parsed = json.loads(out) if out else {}
+    except json.JSONDecodeError:
+        parsed = {"raw_stdout": out}
+    parsed["returncode"] = res.returncode
+    if res.stderr.strip():
+        parsed["stderr_tail"] = res.stderr.strip().splitlines()[-8:]
+    return parsed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Diagnostico hardware/SDK VITURE Luma Ultra (Carina)")
+    parser.add_argument("--json", action="store_true", help="Imprimir salida estructurada en JSON")
+    parser.add_argument("--no-probe", action="store_true", help="Omitir inicializacion nativa SDK --probe")
+    args = parser.parse_args()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    usb = _scan_usb_devices()
+    sdk = _detect_sdk(repo_root)
+    probe = None
+    if not args.no_probe and sdk["native_binary_present"] and usb["carina"] and usb["carina"][0]["rw_access"]:
+        probe = _run_native_probe(sdk)
+
+    report = {"usb": usb, "sdk": sdk, "probe": probe}
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print("=== ANDA VITURE Luma Ultra - Diagnostico ===")
+        if usb["carina"]:
+            for dev in usb["carina"]:
+                perm = "OK (R/W)" if dev["rw_access"] else "DENEGADO (revisar udev 70-viture.rules)"
+                print(
+                    f"[Carina]    {dev['vid']}:{dev['pid']} ({dev['product']}) | "
+                    f"USB {dev['usb_version']} @ {dev['speed_mbps']} Mbps | "
+                    f"nodo={dev['dev_node']} | permisos={perm}"
+                )
+        else:
+            print("[Carina]    NO DETECTADA (esperado 35ca:1104 o 35ca:1101)")
+
+        for dev in usb["companion"]:
+            print(
+                f"[Audio/HID] {dev['vid']}:{dev['pid']} ({dev['product']}) | "
+                f"USB {dev['usb_version']} @ {dev['speed_mbps']} Mbps"
+            )
+
+        if usb["uvc_camera"]:
+            for cam in usb["uvc_camera"]:
+                print(
+                    f"[RGB UVC]   {cam['vid']}:{cam['pid']} ({cam['product']}) | "
+                    f"{cam['speed_mbps']} Mbps | drivers={','.join(cam['drivers'])} | {cam['note']}"
+                )
+        else:
+            print("[RGB UVC]   No enumerada en sysfs (0c45:636b)")
+
+        print(
+            f"[SDK]       dir={sdk['sdk_dir']} | presente={sdk['sdk_present']} | "
+            f"version={sdk['sdk_version']} | arch={sdk['arch']} | "
+            f"udev_rule={sdk['udev_rule_installed']}"
+        )
+        if sdk["missing_dynamic_deps"]:
+            print("[SDK ldd]   FALTAN DEPENDENCIAS:", "; ".join(sdk["missing_dynamic_deps"]))
+        else:
+            print("[SDK ldd]   Dependencias dinamicas OK (0 faltantes)")
+
+        if probe is not None:
+            print(
+                f"[Init SDK]  rc={probe.get('returncode')} | init_ok={probe.get('initialized')} | "
+                f"market={probe.get('market_name')} | fw={probe.get('firmware_version')} | "
+                f"6DoF_ok={probe.get('pose_received')} | imu_hz={probe.get('imu_hz')} | "
+                f"stereo_hz={probe.get('stereo_hz')}"
+            )
+        elif sdk["native_binary_present"]:
+            print("[Init SDK]  Omitido (sin dispositivo Carina con permisos R/W o --no-probe)")
+        else:
+            print("[Init SDK]  Binario nativo aun no compilado (make -C native/viture_bridge)")
+
+    has_carina = bool(usb["carina"]) and all(d["rw_access"] for d in usb["carina"])
+    return 0 if (sdk["sdk_present"] and not sdk["missing_dynamic_deps"] and has_carina) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

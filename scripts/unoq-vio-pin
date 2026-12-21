@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Reserva un nucleo para el hilo MsckfVio de Carina (UNO Q, 4x A53).
+# MsckfVio usa ~100 % de un nucleo y en S1 (2026-12-11) compartia CPU con el nucleo python
+# (~60 %) y el render. Este vigilante, sin root y reversible (afinidad de hilos propios):
+#   MsckfVio -> CPU $VIO_CPU (3 por defecto); resto de hilos de ANDA -> los demas nucleos;
+#   nucleo python (direct_runtime) con nice +$CORE_NICE.
+# Se repite cada 0.5 s porque un reinicio L2 del SDK crea hilos nuevos.
+# Uso: unoq-vio-pin [LOG]   (termina solo cuando ANDA lleva 5 s sin procesos)
+set -u
+LOG="${1:-/dev/null}"
+VIO_CPU="${VIO_CPU:-3}"
+OTHER_CPUS="${OTHER_CPUS:-0-2}"
+CORE_NICE="${CORE_NICE:-4}"
+declare -A done_tid
+seen=0; idle=0
+log() { echo "$(date +%s.%N | cut -c1-14) $*" >> "$LOG"; }
+log "inicio VIO_CPU=$VIO_CPU OTHER_CPUS=$OTHER_CPUS CORE_NICE=$CORE_NICE"
+while :; do
+  pids="$(pgrep -u "$(id -u)" -f 'anda_ar_linux|anda_ar_v03.direct_runtime' || true)"
+  if [[ -z "$pids" ]]; then
+    if [[ $seen -eq 1 ]]; then idle=$((idle+1)); [[ $idle -ge 10 ]] && { log "fin"; exit 0; }; fi
+    sleep 0.5; continue
+  fi
+  seen=1; idle=0
+  for pid in $pids; do
+    [[ -d /proc/$pid/task ]] || continue
+    is_core=0; grep -q direct_runtime /proc/$pid/cmdline 2>/dev/null && is_core=1
+    for t in /proc/$pid/task/*; do
+      tid="${t##*/}"
+      comm="$(cat "$t/comm" 2>/dev/null)" || continue
+      key="$tid:$comm"
+      [[ -n "${done_tid[$key]:-}" ]] && continue
+      if [[ "$comm" == MsckfVio* ]]; then
+        taskset -p -c "$VIO_CPU" "$tid" >/dev/null 2>&1 && log "pin $tid $comm -> $VIO_CPU"
+      else
+        taskset -p -c "$OTHER_CPUS" "$tid" >/dev/null 2>&1
+        [[ $is_core -eq 1 ]] && renice -n "$CORE_NICE" -p "$tid" >/dev/null 2>&1
+      fi
+      done_tid[$key]=1
+    done
+  done
+  sleep 0.5
+done

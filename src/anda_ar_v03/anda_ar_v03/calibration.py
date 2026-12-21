@@ -181,6 +181,9 @@ class SpatialDevConfig:
     down_gaze_fade_s: float = 0.16
     neck_lever_arm_m: float = 0.13
     handling_jerk_thresh: float = 850.0
+    # Con metrónomo en las gafas: usar la sacudida filtrada a 40 Hz que manda la app nativa, con su propio umbral.
+    vibration_filter_enabled: bool = False
+    handling_jerk_lp_thresh: float = 300.0
     gaze_anticipate_deg: float = 28.0
     gaze_anticipate_hold_s: float = 0.65
     gaze_anticipate_max_omega_rads: float = 0.35
@@ -210,7 +213,76 @@ class SpatialDevConfig:
     health_keep_heading_max_s: float = 2.0
     health_keep_heading_agree_deg: float = 30.0
     health_post_recover_hold_s: float = 1.5
+    # Espera tras una pérdida sin cambio de marco antes de volver a dibujar (1.2 = como antes; el marco nuevo siempre espera 1.2).
+    health_recover_same_frame_s: float = 1.2
+    health_recover_after_s: float = 1.2   # con marco nuevo (el motor reinició el mundo)
     floor_follow_enabled: bool = True
+    # --- Mejoras geométricas del 15-dic-2026 (docs/ANDA_LAB_GEOMETRIA.md). Todas apagadas: se conserva d2ee535. ---
+    # Suelo según postura: al mirar abajo los ojos bajan f·sen(p) + u·(1-cos p); sin descontarlo, el suelo se hunde.
+    posture_comp_enabled: bool = False
+    posture_f_m: float = 0.08
+    posture_u_m: float = 0.19
+    # Escala del posicionamiento (metros del motor por metro real) aplicada solo a la altura del suelo.
+    floor_vio_scale: float = 1.0
+    # Fase de la rejilla: se recalcula al encenderse las líneas (nunca con líneas a la vista), no solo al anclar.
+    gaze_rephase_enabled: bool = False
+    # Parado: por debajo de gaze_small_turn_deg puede ser solo el cuello; se pide mirar gaze_small_hold_s (0 = como antes).
+    gaze_small_turn_deg: float = 0.0
+    gaze_small_hold_s: float = 1.2
+    # Andando, la cabeza (media de heading_head_window_s) avala las realineaciones por marcha: si el rumbo nuevo se
+    # aleja de ella se exige heading_head_doubt_s de evidencia; nunca se realinea solo por girar la cabeza.
+    heading_head_support: bool = False
+    heading_head_window_s: float = 1.0
+    heading_head_doubt_s: float = 0.8
+    heading_head_doubt_max_deg: float = 180.0  # desvíos mayores son giros de verdad: no se retrasan
+    heading_head_joint_dev_deg: float = 18.0
+    # Recentrado lateral (18-dic): las filas siguen de lado a la persona mientras camina (lejos rápido, cerca despacio).
+    lane_recenter_enabled: bool = False
+    lane_recenter_tau_s: float = 0.5
+    lane_recenter_deadband_m: float = 0.07
+    lane_recenter_near_mps: float = 0.2
+    lane_recenter_far_mps: float = 0.6
+    # Giro rápido (18-dic). El cuello no llega a turn_body_deg: con la cabeza tan lejos de la pista y ya frenando, giró el
+    # cuerpo y no se espera la pausa. Andando, cabeza y avance de los últimos turn_path_window_s hacia el mismo lado bastan.
+    turn_fast_enabled: bool = False
+    turn_body_deg: float = 100.0
+    turn_body_hold_s: float = 0.12
+    turn_body_max_omega_rads: float = 0.9
+    turn_head_deg: float = 30.0
+    turn_path_window_s: float = 0.5
+    turn_path_min_m: float = 0.15
+    turn_path_ratio: float = 0.4
+    turn_path_hold_s: float = 0.15
+    turn_path_max_omega_rads: float = 1.2
+    turn_cooldown_s: float = 0.5
+    # Tras reorientar, un solo ajuste cuando la cabeza se asienta: el giro suele dispararse 15-20° antes de terminar.
+    # En pleno giro se apunta a donde va a acabar la cabeza (velocidad x turn_lead_s, con tope), no a donde está: si no, las
+    # líneas quedan en diagonal hasta el ajuste. 0 = a donde está.
+    turn_lead_s: float = 0.0
+    turn_lead_max_deg: float = 45.0
+    # La realineación de marcha espera a que la cabeza deje de girar hacia ese lado, como mucho turn_wait_max_s (0 = no espera).
+    turn_wait_max_s: float = 0.0
+    turn_wait_rate_dps: float = 25.0
+    turn_wait_recent_s: float = 1.5
+    turn_settle_s: float = 2.5          # 0 = sin ajuste
+    turn_settle_min_deg: float = 8.0
+    turn_settle_max_deg: float = 60.0
+    turn_settle_omega_rads: float = 0.35
+    turn_settle_hold_s: float = 0.25
+    turn_settle_agree_deg: float = 25.0
+    # Quieto: parado, un giro de cabeza menor que esto no reorienta las líneas. Queda pendiente y solo se aplica si la
+    # persona avanza gaze_pending_step_m hacia ese lado. 0 = como antes (reorienta tras sostener la mirada).
+    gaze_body_turn_deg: float = 0.0
+    gaze_pending_step_m: float = 0.15
+    gaze_pending_cone_deg: float = 35.0
+    gaze_rephase_min_hidden_s: float = 1.5
+    # Parado, espera como mucho esto a que la cabeza deje de bajar para colocar la primera fila donde de verdad se mira.
+    gaze_settle_max_s: float = 0.5
+    # Fracción de imagen por encima del borde donde cae la primera fila: la cabeza rebota unos grados al asentarse.
+    gaze_rephase_margin_frac: float = 0.05
+    gaze_settle_rate_dps: float = 12.0
+    # Alto real del lienzo de las gafas para el borde inferior visible (la app dibuja en 1920x1080, no x1200).
+    display_height_px: int = 1200
 
 
 @dataclass
@@ -341,6 +413,8 @@ class AndaCalibrationConfig:
                 "down_gaze_fade_s": self.spatial_dev.down_gaze_fade_s,
                 "neck_lever_arm_m": self.spatial_dev.neck_lever_arm_m,
                 "handling_jerk_thresh": self.spatial_dev.handling_jerk_thresh,
+                "vibration_filter_enabled": self.spatial_dev.vibration_filter_enabled,
+                "handling_jerk_lp_thresh": self.spatial_dev.handling_jerk_lp_thresh,
                 "gaze_anticipate_deg": self.spatial_dev.gaze_anticipate_deg,
                 "gaze_anticipate_hold_s": self.spatial_dev.gaze_anticipate_hold_s,
                 "gaze_anticipate_max_omega_rads": self.spatial_dev.gaze_anticipate_max_omega_rads,
@@ -369,7 +443,56 @@ class AndaCalibrationConfig:
                 "health_keep_heading_max_s": self.spatial_dev.health_keep_heading_max_s,
                 "health_keep_heading_agree_deg": self.spatial_dev.health_keep_heading_agree_deg,
                 "health_post_recover_hold_s": self.spatial_dev.health_post_recover_hold_s,
+                "health_recover_same_frame_s": self.spatial_dev.health_recover_same_frame_s,
+                "health_recover_after_s": self.spatial_dev.health_recover_after_s,
                 "floor_follow_enabled": self.spatial_dev.floor_follow_enabled,
+                "posture_comp_enabled": self.spatial_dev.posture_comp_enabled,
+                "posture_f_m": self.spatial_dev.posture_f_m,
+                "posture_u_m": self.spatial_dev.posture_u_m,
+                "floor_vio_scale": self.spatial_dev.floor_vio_scale,
+                "gaze_small_turn_deg": self.spatial_dev.gaze_small_turn_deg,
+                "gaze_small_hold_s": self.spatial_dev.gaze_small_hold_s,
+                "heading_head_support": self.spatial_dev.heading_head_support,
+                "heading_head_window_s": self.spatial_dev.heading_head_window_s,
+                "heading_head_doubt_s": self.spatial_dev.heading_head_doubt_s,
+                "heading_head_doubt_max_deg": self.spatial_dev.heading_head_doubt_max_deg,
+                "heading_head_joint_dev_deg": self.spatial_dev.heading_head_joint_dev_deg,
+                "lane_recenter_enabled": self.spatial_dev.lane_recenter_enabled,
+                "lane_recenter_tau_s": self.spatial_dev.lane_recenter_tau_s,
+                "lane_recenter_deadband_m": self.spatial_dev.lane_recenter_deadband_m,
+                "lane_recenter_near_mps": self.spatial_dev.lane_recenter_near_mps,
+                "lane_recenter_far_mps": self.spatial_dev.lane_recenter_far_mps,
+                "turn_fast_enabled": self.spatial_dev.turn_fast_enabled,
+                "turn_body_deg": self.spatial_dev.turn_body_deg,
+                "turn_body_hold_s": self.spatial_dev.turn_body_hold_s,
+                "turn_body_max_omega_rads": self.spatial_dev.turn_body_max_omega_rads,
+                "turn_head_deg": self.spatial_dev.turn_head_deg,
+                "turn_path_window_s": self.spatial_dev.turn_path_window_s,
+                "turn_path_min_m": self.spatial_dev.turn_path_min_m,
+                "turn_path_ratio": self.spatial_dev.turn_path_ratio,
+                "turn_path_hold_s": self.spatial_dev.turn_path_hold_s,
+                "turn_path_max_omega_rads": self.spatial_dev.turn_path_max_omega_rads,
+                "turn_cooldown_s": self.spatial_dev.turn_cooldown_s,
+                "turn_lead_s": self.spatial_dev.turn_lead_s,
+                "turn_lead_max_deg": self.spatial_dev.turn_lead_max_deg,
+                "turn_wait_max_s": self.spatial_dev.turn_wait_max_s,
+                "turn_wait_rate_dps": self.spatial_dev.turn_wait_rate_dps,
+                "turn_wait_recent_s": self.spatial_dev.turn_wait_recent_s,
+                "turn_settle_s": self.spatial_dev.turn_settle_s,
+                "turn_settle_min_deg": self.spatial_dev.turn_settle_min_deg,
+                "turn_settle_max_deg": self.spatial_dev.turn_settle_max_deg,
+                "turn_settle_omega_rads": self.spatial_dev.turn_settle_omega_rads,
+                "turn_settle_hold_s": self.spatial_dev.turn_settle_hold_s,
+                "turn_settle_agree_deg": self.spatial_dev.turn_settle_agree_deg,
+                "gaze_body_turn_deg": self.spatial_dev.gaze_body_turn_deg,
+                "gaze_pending_step_m": self.spatial_dev.gaze_pending_step_m,
+                "gaze_pending_cone_deg": self.spatial_dev.gaze_pending_cone_deg,
+                "gaze_rephase_enabled": self.spatial_dev.gaze_rephase_enabled,
+                "gaze_rephase_min_hidden_s": self.spatial_dev.gaze_rephase_min_hidden_s,
+                "gaze_rephase_margin_frac": self.spatial_dev.gaze_rephase_margin_frac,
+                "gaze_settle_max_s": self.spatial_dev.gaze_settle_max_s,
+                "gaze_settle_rate_dps": self.spatial_dev.gaze_settle_rate_dps,
+                "display_height_px": self.spatial_dev.display_height_px,
             },
             "audio_cueing": {
                 "enabled_on_start": bool(self.audio_cueing.enabled_on_start),
@@ -508,6 +631,8 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         down_gaze_fade_s=float(sdev_raw.get("down_gaze_fade_s", 0.16)),
         neck_lever_arm_m=float(sdev_raw.get("neck_lever_arm_m", 0.13)),
         handling_jerk_thresh=float(sdev_raw.get("handling_jerk_thresh", 850.0)),
+        vibration_filter_enabled=bool(sdev_raw.get("vibration_filter_enabled", False)),
+        handling_jerk_lp_thresh=float(sdev_raw.get("handling_jerk_lp_thresh", 300.0)),
         gaze_anticipate_deg=float(sdev_raw.get("gaze_anticipate_deg", 28.0)),
         gaze_anticipate_hold_s=float(sdev_raw.get("gaze_anticipate_hold_s", 0.65)),
         gaze_anticipate_max_omega_rads=float(sdev_raw.get("gaze_anticipate_max_omega_rads", 0.35)),
@@ -536,7 +661,56 @@ def calibration_from_dict(raw: Dict[str, Any], source_path: Optional[str] = None
         health_keep_heading_max_s=float(sdev_raw.get("health_keep_heading_max_s", 2.0)),
         health_keep_heading_agree_deg=float(sdev_raw.get("health_keep_heading_agree_deg", 30.0)),
         health_post_recover_hold_s=float(sdev_raw.get("health_post_recover_hold_s", 1.5)),
+        health_recover_same_frame_s=float(sdev_raw.get("health_recover_same_frame_s", 1.2)),
+        health_recover_after_s=float(sdev_raw.get("health_recover_after_s", 1.2)),
         floor_follow_enabled=bool(sdev_raw.get("floor_follow_enabled", True)),
+        posture_comp_enabled=bool(sdev_raw.get("posture_comp_enabled", False)),
+        posture_f_m=float(sdev_raw.get("posture_f_m", 0.08)),
+        posture_u_m=float(sdev_raw.get("posture_u_m", 0.19)),
+        floor_vio_scale=float(sdev_raw.get("floor_vio_scale", 1.0)),
+        gaze_small_turn_deg=float(sdev_raw.get("gaze_small_turn_deg", 0.0)),
+        gaze_small_hold_s=float(sdev_raw.get("gaze_small_hold_s", 1.2)),
+        heading_head_support=bool(sdev_raw.get("heading_head_support", False)),
+        heading_head_window_s=float(sdev_raw.get("heading_head_window_s", 1.0)),
+        heading_head_doubt_s=float(sdev_raw.get("heading_head_doubt_s", 0.8)),
+        heading_head_doubt_max_deg=float(sdev_raw.get("heading_head_doubt_max_deg", 180.0)),
+        heading_head_joint_dev_deg=float(sdev_raw.get("heading_head_joint_dev_deg", 18.0)),
+        lane_recenter_enabled=bool(sdev_raw.get("lane_recenter_enabled", False)),
+        lane_recenter_tau_s=float(sdev_raw.get("lane_recenter_tau_s", 0.5)),
+        lane_recenter_deadband_m=float(sdev_raw.get("lane_recenter_deadband_m", 0.07)),
+        lane_recenter_near_mps=float(sdev_raw.get("lane_recenter_near_mps", 0.2)),
+        lane_recenter_far_mps=float(sdev_raw.get("lane_recenter_far_mps", 0.6)),
+        turn_fast_enabled=bool(sdev_raw.get("turn_fast_enabled", False)),
+        turn_body_deg=float(sdev_raw.get("turn_body_deg", 100.0)),
+        turn_body_hold_s=float(sdev_raw.get("turn_body_hold_s", 0.12)),
+        turn_body_max_omega_rads=float(sdev_raw.get("turn_body_max_omega_rads", 0.9)),
+        turn_head_deg=float(sdev_raw.get("turn_head_deg", 30.0)),
+        turn_path_window_s=float(sdev_raw.get("turn_path_window_s", 0.5)),
+        turn_path_min_m=float(sdev_raw.get("turn_path_min_m", 0.15)),
+        turn_path_ratio=float(sdev_raw.get("turn_path_ratio", 0.4)),
+        turn_path_hold_s=float(sdev_raw.get("turn_path_hold_s", 0.15)),
+        turn_path_max_omega_rads=float(sdev_raw.get("turn_path_max_omega_rads", 1.2)),
+        turn_cooldown_s=float(sdev_raw.get("turn_cooldown_s", 0.5)),
+        turn_lead_s=float(sdev_raw.get("turn_lead_s", 0.0)),
+        turn_lead_max_deg=float(sdev_raw.get("turn_lead_max_deg", 45.0)),
+        turn_wait_max_s=float(sdev_raw.get("turn_wait_max_s", 0.0)),
+        turn_wait_rate_dps=float(sdev_raw.get("turn_wait_rate_dps", 25.0)),
+        turn_wait_recent_s=float(sdev_raw.get("turn_wait_recent_s", 1.5)),
+        turn_settle_s=float(sdev_raw.get("turn_settle_s", 2.5)),
+        turn_settle_min_deg=float(sdev_raw.get("turn_settle_min_deg", 8.0)),
+        turn_settle_max_deg=float(sdev_raw.get("turn_settle_max_deg", 60.0)),
+        turn_settle_omega_rads=float(sdev_raw.get("turn_settle_omega_rads", 0.35)),
+        turn_settle_hold_s=float(sdev_raw.get("turn_settle_hold_s", 0.25)),
+        turn_settle_agree_deg=float(sdev_raw.get("turn_settle_agree_deg", 25.0)),
+        gaze_body_turn_deg=float(sdev_raw.get("gaze_body_turn_deg", 0.0)),
+        gaze_pending_step_m=float(sdev_raw.get("gaze_pending_step_m", 0.15)),
+        gaze_pending_cone_deg=float(sdev_raw.get("gaze_pending_cone_deg", 35.0)),
+        gaze_rephase_enabled=bool(sdev_raw.get("gaze_rephase_enabled", False)),
+        gaze_rephase_min_hidden_s=float(sdev_raw.get("gaze_rephase_min_hidden_s", 1.5)),
+        gaze_rephase_margin_frac=float(sdev_raw.get("gaze_rephase_margin_frac", 0.05)),
+        gaze_settle_max_s=float(sdev_raw.get("gaze_settle_max_s", 0.5)),
+        gaze_settle_rate_dps=float(sdev_raw.get("gaze_settle_rate_dps", 12.0)),
+        display_height_px=int(sdev_raw.get("display_height_px", 1200)),
     )
 
     ac_raw = raw.get("audio_cueing") or {}

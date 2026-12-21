@@ -1,0 +1,27 @@
+#!/bin/bash
+# En la placa: compila la app con marco en ~/anda-estatura y genera los lanzadores. No modifica ~/ANDA-LAB.
+# Los lanzadores son copias EXACTAS de ~/ANDA-LAB/anda-lab cambiando solo la app nativa.
+set -euo pipefail
+D="$HOME/anda-estatura"
+# El programa de líneas es el instalado; solo puede cambiar la app por el marco. Si su fuente ya no es la esperada, no se sigue.
+base="$(sha256sum "$HOME/ANDA-LAB/app/native/anda_linux_ar/src/anda_ar_linux.cpp" | cut -d' ' -f1)"
+[ "$base" = "$(cat "$D/BASE.sha")" ] || { echo "ANDA-LAB ya no es la versión de la que salió el marco" >&2; exit 1; }
+if [ "${1:-}" = compilar ]; then
+  source "$HOME/ANDA-UNOQ/.anda_unoq.env"; export VITURE_SDK_DIR
+  ANDA_UNOQ_NATIVE_DIR="$D/bin" bash "$D/src/native/anda_linux_ar/build_linux_ar.sh"
+  ln -sf native.sh "$D/native-mudo.sh"
+fi
+python3 - "$HOME/ANDA-LAB/anda-lab" "$D" <<'PY'
+import pathlib, sys
+src, d = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2])
+for nombre, app in (("anda-lab-marco", "native.sh"), ("anda-lab-marco-mudo", "native-mudo.sh")):
+    t = src
+    for a, b in (('LAB="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"', 'LAB="$HOME/ANDA-LAB"'),
+                 ('--native "$LAB/bin/anda_ar_linux"', f'--native "$HOME/anda-estatura/{app}"')):
+        if t.count(a) != 1:
+            sys.exit(f"anda-lab cambió: no encuentro exactamente una vez {a!r}")
+        t = t.replace(a, b)
+    (d / nombre).write_text(t)
+    (d / nombre).chmod(0o755)
+PY
+echo "Prueba de estatura lista en $D"

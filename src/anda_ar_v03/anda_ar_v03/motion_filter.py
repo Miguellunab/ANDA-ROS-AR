@@ -170,6 +170,10 @@ class RealtimeMotionFilter:
             self._last_move_dir_xy = None
         self.heading_estimator_mode = new
 
+    def forget_path(self) -> None:
+        """Olvida el recorrido usado para el rumbo, no la cadencia ni el estado de marcha."""
+        self._cycle_est.forget_path()
+
     def reset_position_history(self) -> None:
         """Descarta solo lo derivado de la posicion (tras un salto/cambio de marco); conserva la cadencia IMU."""
         self._biquad.reset()

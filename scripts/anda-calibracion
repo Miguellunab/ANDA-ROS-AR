@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+launcher="${BASH_SOURCE[0]}"
+while [[ -L "$launcher" ]]; do
+  target="$(readlink "$launcher")"
+  if [[ "$target" = /* ]]; then
+    launcher="$target"
+  else
+    launcher="$(dirname "$launcher")/$target"
+  fi
+done
+repo="$(cd "$(dirname "$launcher")/.." && pwd -P)"
+anda="/Volumes/HumanDev/ANDA"
+python="${ANDA_CALIBRATION_PYTHON:-$anda/anda_env/ros2_ws/.pixi/envs/default/bin/python}"
+if [[ ! -x "$python" ]]; then
+  echo "No se encontró el Python de ANDA: $python" >&2
+  exit 1
+fi
+if ! "$python" -B -c 'import cv2, numpy, tkinter; assert hasattr(cv2.aruco, "CharucoDetector")'; then
+  echo "La herramienta requiere Python con Tk, NumPy y OpenCV con CharucoDetector." >&2
+  exit 1
+fi
+export TMPDIR="$anda/recorder-runtime"
+export PYTHONDONTWRITEBYTECODE=1
+cd "$repo"
+exec "$python" -B -m research.stereo_calibration_lab.app "$@"

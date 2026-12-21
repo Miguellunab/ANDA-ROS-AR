@@ -54,6 +54,8 @@ class TrackerHealthConfig:
     quiet_acc_dev: float = 0.60
     # Histeresis: se recupera cuando pasan `recover_after_s` desde la ultima violacion (o muestra perdida).
     recover_after_s: float = 1.2
+    # Tras una pérdida sin cambio de marco (la pose sigue en el mismo mundo) se puede volver antes. Igual que recover_after_s = como antes.
+    recover_same_frame_s: float = 1.2
     stale_pose_s: float = 0.45
     history_s: float = 2.5
 
@@ -256,15 +258,20 @@ class TrackerHealthMonitor:
         pos_xyz: Sequence[float],
         gen: int,
         imu_quiet: Optional[bool] = None,
+        z_upright: Optional[float] = None,
     ) -> HealthReport:
-        """Procesa una muestra de pose con status==0. ``imu_quiet``: IMU sin movimiento (gyr/acc bajos)."""
+        """Procesa una muestra de pose con status==0. ``imu_quiet``: IMU sin movimiento (gyr/acc bajos).
+
+        ``z_upright``: altura de los ojos descontada la postura; solo alimenta la referencia vertical lenta. Los saltos
+        y las velocidades se vigilan siempre con la posición sin corregir."""
         c = self.cfg
         t = float(t)
         self._frame_reset_now = False
         x, y, z = float(pos_xyz[0]), float(pos_xyz[1]), float(pos_xyz[2])
+        zu = z if z_upright is None else float(z_upright)
         if not c.enabled:
             if self._z_ref is None:
-                self.set_z_ref(z)
+                self.set_z_ref(zu)
             self._last_healthy_t = t
             return self._report(False)
 
@@ -314,9 +321,9 @@ class TrackerHealthMonitor:
 
         # referencia vertical lenta (solo se actualiza con la pose sana)
         if self._z_lp is None:
-            self._z_lp = z
+            self._z_lp = zu
         else:
-            self._z_lp += (1.0 - math.exp(-max(0.0, min(0.2, t - prev_t)) / 0.25)) * (z - self._z_lp)
+            self._z_lp += (1.0 - math.exp(-max(0.0, min(0.2, t - prev_t)) / 0.25)) * (zu - self._z_lp)
         if self._z_ref is None:
             self._z_ref = self._z_lp
 
@@ -352,7 +359,8 @@ class TrackerHealthMonitor:
         elif self._state == "DEGRADED":
             # la deriva vertical se re-ancla durante el episodio
             self._z_ref = self._z_lp
-            if self._last_violation_t is None or (t - self._last_violation_t) >= c.recover_after_s:
+            wait = c.recover_after_s if self._frame_reset else min(c.recover_after_s, c.recover_same_frame_s)
+            if self._last_violation_t is None or (t - self._last_violation_t) >= wait:
                 ep = 0.0
                 if self._episode_start is not None:
                     ep = max(0.0, t - self._episode_start)

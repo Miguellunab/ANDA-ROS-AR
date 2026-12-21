@@ -1,10 +1,26 @@
 # AGENTS.md · reglas para agentes (AGY, Codex, Claude)
 
-1. Lee [docs/BRANCHING.md](docs/BRANCHING.md). Ramas de larga vida: `main`, `develop`, `lab/guidance`, `lab/sensing-calibration`, `lab/perception`, `platform/hardware`. No crees ramas de larga vida ni ramas por versión.
-2. Trabaja siempre en **tu worktree** y en una rama temporal `agent/<agente>/<tarea>` cortada del área correspondiente. Nunca edites el worktree de otro agente ni cambies su rama.
-3. Commits `tipo(área): resumen` en español, con trailer `Co-Authored-By` de tu agente. No reescribas historial; no `push --force`; no muevas ni borres tags de release; no crees tags fuera de la nomenclatura de `docs/BRANCHING.md`.
-4. Antes de integrar: `scripts/anda-v036 test` (o el lanzador vigente en `develop`). Declara en el commit qué no pudiste verificar (hardware, nativo).
-5. `main` solo lo mueve el responsable del release. Toda release lleva tag anotado y nota en `docs/releases/`.
-6. Invariante de seguridad: sin seguimiento o sin suelo confirmado, las gafas muestran negro; nunca líneas simuladas. `spatial_dev` es solo para suelo plano y conocido.
-7. Sin permiso de escritura en el remoto (`origin`), trabaja en local y deja el push pendiente: no uses otro medio para publicar.
-8. Todo permanece dentro de `/Volumes/HumanDev/ANDA`. Grabaciones, caches y modelos no se versionan.
+Empieza por [docs/CONTINUAR.md](docs/CONTINUAR.md): estado real, qué hay en la placa y qué falta. Después, [docs/BRANCHING.md](docs/BRANCHING.md).
+
+## Ramas y commits
+
+1. Ramas de larga vida: `main`, `develop`, `lab/guidance`, `lab/sensing-calibration`, `lab/perception`, `platform/hardware`. No crees otras ni ramas por versión.
+2. Trabaja en tu rama `agent/<agente>/<tarea>`, cortada de `develop` o del área, en `worktrees/agent-<agente>-<tarea>`. No edites el worktree de otro agente.
+3. Al terminar, integra en el área, borra la rama y el worktree. No dejes trabajo sin commit.
+4. Commits `tipo(área): resumen` en español, con trailer `Co-Authored-By`. No reescribas historia publicada, no uses `push --force`, no muevas tags de release.
+5. `main` solo lo mueve el responsable del release. Cada release lleva tag anotado y nota en `docs/releases/`.
+
+## Verificar
+
+6. Antes de integrar, ejecuta las pruebas de [CONTINUAR.md](docs/CONTINUAR.md#pruebas-sin-gafas).
+7. Di en el commit y en el documento qué se probó y dónde: en el Mac, en la mesa o caminando. No presentes una prueba de mesa como prueba caminando.
+
+## Seguridad y privacidad
+
+8. Sin seguimiento o sin suelo confirmado, las gafas muestran negro. Nunca líneas simuladas. `spatial_dev` es solo para suelo plano y conocido.
+9. El repositorio es **público**. Participantes por código (P01…): nada de nombres, grabaciones, calibraciones personales, claves ni SDK de terceros.
+
+## Placa UNO Q
+
+10. Conexión: `ssh anda-unoq`. Pide el visto bueno del responsable antes de instalar o cambiar algo, y respalda lo que reemplaces.
+11. La versión base es `cb26949`. Instalar desde `develop` la cambia.

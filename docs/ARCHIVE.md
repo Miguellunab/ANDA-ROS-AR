@@ -55,6 +55,52 @@ Respaldo adicional completo (todas las ramas y tags originales): `Backups/repo-r
 | `research/stereo-calibration-lab` | `7950abdc` | `lab/sensing-calibration` | test: make stereo calibration regression discoverable by pytest |
 | `research/uno-q-portability` | `ceb1e3b7` | `platform/hardware` | perf(uno-q): optimize native C++/GLES2 bridge, direct runtime event lo |
 
+## Ramas de agentes cerradas el 21-dic-2026
+
+Al cerrar el prototipo se integraron las 35 ramas `agent/*` en su área y se borraron del remoto. Los documentos que nombran una de estas ramas hablan del commit de esta tabla.
+
+| Rama | Punta | Contenida en | Último commit |
+|---|---|---|---|
+| `agent/claude/anda-go` | `3b5dc552` | `lab/guidance` | feat(hardware): anda-musica reproduce las canciones que pide el teléfono |
+| `agent/claude/anda-lab` | `4efa90b6` | `lab/guidance` | wip(guidance): subida de sesiones de ANDA LAB y mejoras de lab_run/lab_replay |
+| `agent/claude/anda-lab-geometria` | `773a281c` | `lab/guidance` | fix(guiado): quieto y firme conmutables en marcha desde anda-lab |
+| `agent/claude/anda-lab-pruebas` | `15d02691` | `lab/guidance` | feat(guidance): sesiones de evaluación de ANDA LAB con versión fijada |
+| `agent/claude/anda-lab-rapido` | `7fa053fe` | `lab/guidance` | docs(guidance): escala medida con cinta en ANDA LAB (0,967) y vista tapada junto a la pare |
+| `agent/claude/anda-servicio` | `d556b275` | `lab/guidance` | feat(hardware): servicio ANDA con voz, BLE y arreglo CTA del audio |
+| `agent/claude/anda-vio` | `589b7e4a` | `lab/guidance` | docs(sensing): restaura la cabecera de la tabla offline |
+| `agent/claude/filtro-vibracion` | `a941408f` | `lab/guidance` | docs(guiado): prueba caminando del filtro y versión base cb26949 |
+| `agent/claude/giro-suelo` | `5411397b` | `lab/guidance` | wip(guidance): giro rápido, recuperación y centrado del suelo |
+| `agent/claude/prueba-estatura` | `2335a344` | `lab/guidance` | feat(guidance): prueba por estatura con marco del área proyectable |
+| `agent/claude/pruebas-oficina` | `9dedf19e` | `lab/guidance` | wip(guidance): pruebas de oficina, metrónomo adaptativo y herramientas de audio |
+| `agent/claude/unoq-3d-consumo` | `4bde9b5b` | `platform/hardware` | feat(hardware): medición de consumo del modo 3D y sonido del menú |
+| `agent/claude/unoq-audit` | `4e4053b1` | `lab/guidance` | docs(hardware): auditoria de rendimiento de ANDA v0.3.3 en UNO Q |
+| `agent/claude/unoq-calibrador` | `3243b6a0` | `platform/hardware` | feat(hardware): calibrador guiado, botón de menú y arranque desde Full SBS |
+| `agent/claude/unoq-carina-lab` | `b2918d16` | `lab/guidance` | docs(unoq-lab): SDK 2.4.3, convención del callback de pose y relectura del primer E0 |
+| `agent/claude/unoq-dsc` | `4a8d431f` | `platform/hardware` | feat(hardware): comandos para presentar el prototipo (2D, 3D, calibrar, voz) |
+| `agent/claude/unoq-remote-diag` | `26cd9639` | `lab/guidance` | docs(unoq): medidas en la placa del diagnóstico remoto (compila con ambos SDK, wifi, coste |
+| `agent/claude/unoq-spatial-fusion` | `3ef7c89d` | `lab/guidance` | feat(unoq): fusión espacial IMU + Carina para estabilizar las referencias al caminar |
+| `agent/claude/unoq-stable` | `d2de4518` | `lab/guidance` | docs(unoq): estado de unoq-stable, pruebas S1–S5 y siguiente sesión |
+| `agent/claude/unoq-v036` | `53c4e75e` | `platform/hardware` | docs(unoq): plan de paridad con macOS |
+| `agent/claude/vio-final` | `875c2d54` | `lab/guidance` | docs(sensing): resúmenes de los barridos de la consolidación de ANDA VIO |
+| `agent/claude/vio-hw` | `167f6ec4` | `lab/guidance` | docs(sensing): corrige el ahorro atribuido solo al posicionamiento |
+| `agent/claude/vio-lite` | `69e7752a` | `lab/guidance` | feat(sensing): ANDA VIO Lite, estimador ligero intercambiable con v3 |
+| `agent/claude/vio-unoq` | `cd9f4aeb` | `lab/guidance` | feat(sensing): ANDA VIO perfil unoq con compilación ARM64 y banco para el UNO Q |
+| `agent/claude/vio-v2` | `57c8ca6f` | `lab/guidance` | feat(sensing): ANDA VIO v2 con relocalización sobre mapa local de keyframes |
+| `agent/claude/vio-v3` | `c43c3740` | `lab/guidance` | feat(sensing): ANDA VIO v3 con odometría inmediata y mapa con consenso |
+| `agent/codex/anclas-lite` | `ae161910` | `lab/guidance` | fix(sensing): corrige escala de Lite y agrupa IMU en el UNO Q |
+| `agent/codex/anda-sbs` | `a7b0f3b7` | `platform/hardware` | wip(hardware): banco, barrido y guía DSC nativos en el host DSI |
+| `agent/codex/anda-voz` | `2ddb5e71` | `platform/hardware` | fix(hardware): sincroniza la palabra visible y la pregunta de lectura |
+| `agent/codex/audio-dp` | `64e35521` | `platform/hardware` | fix(hardware): corrige la alineación PCM de VITURE con S24_LE |
+| `agent/codex/carina-lifecycle` | `64e8c800` | `platform/hardware` | feat(hardware): supervise Carina en un proceso independiente |
+| `agent/codex/carina-sdk` | `74468247` | `platform/hardware` | feat(hardware): selecciona el SDK Carina por sesión en UNO Q |
+| `agent/codex/carina-stability` | `f5c767c1` | `lab/guidance` | fix(hardware): evita reinicios prematuros de Carina en UNO Q |
+| `agent/codex/unoq-v036-perf` | `6691bfc0` | `lab/guidance` | perf(hardware): aligera el runtime directo de UNO Q |
+| `agent/codex/vio-fase-0` | `12a84b5a` | `lab/guidance` | research(sensing): prepara el laboratorio VIO sin ROS |
+
+`agent/codex/carina-lifecycle` está en `platform/hardware`, pero su código **no** se llevó a `develop`: reestructura la misma app que usa la versión presentada ([detalle](ANDA_UNOQ_CARINA_LIFECYCLE.md)).
+
+Otros puntos útiles: `cb26949`, versión base instalada en la placa para tomar datos; `0fa7c9f`, primera imagen 3D por ojo validada en el UNO Q (17-dic).
+
 ## Versiones históricas (sin tag; solo commit)
 
 Incluye la generación Linux/Raspberry Pi (v0.1–v0.2.7, ROS 2 en Podman, lanzador `scripts/anda`), de la que solo se conservan las guías y estos commits.

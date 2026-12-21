@@ -1,0 +1,36 @@
+{
+ "engine_args": [
+  "reloc=1",
+  "reloc_v3=1",
+  "keep_map=1",
+  "mask=1",
+  "reloc_rinf=30"
+ ],
+ "coste": {
+  "cpu_pct_core": 44.7,
+  "vision_pct_core": 37.2,
+  "update_ms_p50": 35.21,
+  "update_ms_p95": 53.47,
+  "updates": 762,
+  "peak_rss_mib": 30
+ },
+ "vivo": {
+  "seconds": 72.0,
+  "cpu_pct_total": 76.3,
+  "threads": {
+   "ld-linux-aarch6:2824": 64.3,
+   "ld-linux-aarch6:2821": 12.0
+  },
+  "rss_mib_max": 30,
+  "mhz_min": 614.4,
+  "temp_c_max": 58.6,
+  "latency_ms_p50": 0.26,
+  "latency_ms_p99": 1.086,
+  "vision_hz": 10.4,
+  "frames_dropped": 2,
+  "valid_pct_after_first": 100.0,
+  "first_valid_s": 13.182,
+  "resets": 0,
+  "update_ms_p95": 92.04
+ }
+}

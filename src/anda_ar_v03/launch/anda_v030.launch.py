@@ -10,7 +10,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("calibration_file", default_value=""),
-            DeclareLaunchArgument("models_dir", default_value="/Volumes/HumanDev/anda_env/models"),
+            DeclareLaunchArgument("models_dir", default_value=""),
             DeclareLaunchArgument("model_id", default_value="auto"),
             DeclareLaunchArgument("eye_height_m", default_value="-1.0"),
             DeclareLaunchArgument("user_stature_m", default_value="-1.0"),
@@ -34,6 +34,7 @@ def generate_launch_description():
             DeclareLaunchArgument("viewer_window_name", default_value="ANDA Dev Viewer"),
             DeclareLaunchArgument("record_dir", default_value=""),
             DeclareLaunchArgument("save_debug_path", default_value=""),
+            DeclareLaunchArgument("ctrl_udp_port", default_value="50054"),
             DeclareLaunchArgument("enable_audio_engine", default_value="false"),
             DeclareLaunchArgument("audio_enabled", default_value="auto"),
             DeclareLaunchArgument("visual_enabled", default_value="auto"),
@@ -75,6 +76,7 @@ def generate_launch_description():
                         "motion_filter_rate_mode": LaunchConfiguration("motion_filter_rate_mode"),
                         "record_dir": LaunchConfiguration("record_dir"),
                         "save_debug_path": LaunchConfiguration("save_debug_path"),
+                        "ctrl_udp_port": LaunchConfiguration("ctrl_udp_port"),
                         "enable_audio_engine": LaunchConfiguration("enable_audio_engine"),
                         "audio_enabled": ParameterValue(LaunchConfiguration("audio_enabled"), value_type=str),
                         "visual_enabled": ParameterValue(LaunchConfiguration("visual_enabled"), value_type=str),

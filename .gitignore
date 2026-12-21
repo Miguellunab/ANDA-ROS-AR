@@ -1,3 +1,4 @@
+.DS_Store
 /build/
 /install/
 /log/
@@ -28,4 +29,15 @@ recordings/
 /.v024-lab/
 /.v025-lab/
 /.v026-lab/
+
+# Local Raspberry Pi capture sessions and stereo calibration.
+/pi4-sessions/
+/sdk/
+/native/viture_bridge/build/
+/native/viture_bridge/bin/
+/.viture-captures/
+*.pgm
+*.pnm
 /.v027-lab/
+.anda_unoq.env
+.runtime/

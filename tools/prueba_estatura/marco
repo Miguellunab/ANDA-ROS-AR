@@ -1,0 +1,10 @@
+#!/bin/bash
+# marco on|off: enciende o apaga el marco con ANDA en marcha y lo apunta en la sesión.
+set -euo pipefail
+case "${1:-}" in on) v=true ;; off) v=false ;; *) echo "Uso: marco on|off" >&2; exit 2 ;; esac
+python3 - "$v" "$HOME/ANDA-LAB/sesiones/$(cat "$HOME/ANDA-LAB/ultima")/marco.jsonl" <<'PY'
+import socket, sys, time
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(('{"cmd":"frame","on":%s}' % sys.argv[1]).encode(), ("127.0.0.1", 50052))
+with open(sys.argv[2], "a") as f:
+    f.write('{"mono_ns":%d,"marco":%s}\n' % (time.monotonic_ns(), sys.argv[1]))
+PY
