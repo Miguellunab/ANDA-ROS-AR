@@ -81,7 +81,7 @@ Una sesión ya subida no está en la placa: descárgala de Drive (`sha256sum -c 
 solo sirve para las que siguen en la placa (`--sin-subir` o sin internet).
 
 El destino y la zona horaria están en `~/ANDA-LAB/lab.env` (`DRIVE_DEST`, `ZONA`). No se modifica `rclone.conf`,
-el montaje `~/GoogleDrive` ni la Grabadora ANDA, que sigue guardando en `Muestras/Sebastian`. Su temporizador
+el montaje `~/GoogleDrive` ni la Grabadora ANDA, que sigue guardando en `Muestras/<persona>`. Su temporizador
 (`anda-grabadora-sync`) corre cada ~20 s y consume ~0,3 s de CPU cada vez (≈1 % de un núcleo), también durante las
 pruebas de ANDA LAB; tenlo en cuenta al comparar CPU.
 

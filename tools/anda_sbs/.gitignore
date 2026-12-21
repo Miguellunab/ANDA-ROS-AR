@@ -1,0 +1,8 @@
+/modo
+/modo-mac
+/visor
+/*.log
+/.lock
+/perfiles/
+/preview.png
+/__pycache__/
