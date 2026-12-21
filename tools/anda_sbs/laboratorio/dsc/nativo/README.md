@@ -1,6 +1,6 @@
 # Paquetes DSC del host DSI del UNO Q
 
-Estado al 17 de diciembre de 2026. Compilación cruzada ARM64 y simulación local completadas. Sin instalación ni prueba física del parche. El ensayo anterior con ruido utilizó el controlador original.
+Estado al 17 de diciembre de 2026. Compilación cruzada ARM64 y simulación local completadas. Compilación nativa completada. El parche completo sigue sin instalar. Las [pruebas físicas del módulo auxiliar](temporal/README.md) mantienen el controlador original. El ensayo anterior con ruido utilizó el controlador original.
 
 ## Hipótesis
 
@@ -29,11 +29,11 @@ python3 -B nativo/paquetes.py "$DIR"
 tar -xzf "$DIR/f56a3e0c99c6.tar.gz" -C "$TMP"
 ```
 
-El archivo msm.cross.ko.offline se enlazó en macOS con GCC 15.2 y cabeceras Arduino. Coinciden vermagic y dependencias del original. Los dos símbolos importados adicionales están exportados en Module.symvers. Esto no certifica compatibilidad binaria. No cargar el artefacto cruzado. Para compilar con Kbuild en Linux ARM64 con las cabeceras de 7.2.11-arduino1+ se preparó `bash nativo/compilar.sh "$TMP"`, pendiente de validación. Sólo trabaja sobre una copia temporal. Conservar el original del sistema y verificar su hash y la recuperación por SSH antes de plantear una carga transitoria. Evitar descarga forzada, instalación permanente y cambios de arranque.
+El archivo msm.cross.ko.offline se enlazó en macOS con GCC 15.2 y cabeceras Arduino. Coinciden vermagic y dependencias del original. Los dos símbolos importados adicionales están exportados en Module.symvers. Esto no certifica compatibilidad binaria. No cargar el artefacto cruzado. Para compilar con Kbuild en Linux ARM64 con las cabeceras de 7.2.11-arduino1+ se preparó `bash nativo/compilar.sh "$TMP"`, validado en la placa indicando KDIR con la ruta de las cabeceras extraídas. Sólo trabaja sobre una copia temporal. Conservar el original del sistema y verificar su hash y la recuperación por SSH antes de plantear una carga transitoria. Evitar descarga forzada, instalación permanente y cambios de arranque.
 
-## Próxima sesión de banco
+## Plan original para el parche completo
 
-Avisar al operador y esperar su regreso. Gafas en la mesa, sin usuario. Antes de emitir, validar por separado el módulo nativo, la ruta de recuperación y el funcionamiento 2D sin armar. Mantener nativo/ junto a banco.py. El banco exige el indicador de ensayo óptico y una selección explícita de paquetes. Para el primer ensayo elegir ratio 3, dos paquetes, RGB y dos segundos. El tiempo limita la espera solicitada, no bloqueos del controlador ni la recuperación. No hay temporizador autónomo de apagado.
+Avisar al operador y esperar su regreso. Gafas en la mesa, sin usuario. Antes de emitir, validar por separado el módulo nativo, la ruta de recuperación y el funcionamiento 2D sin armar. Mantener nativo/ junto a banco.py. El banco exige el indicador de ensayo óptico y una selección explícita de paquetes. Para el primer ensayo elegir ratio 3, dos paquetes, RGB y dos segundos. El tiempo limita la espera solicitada, no bloqueos del controlador ni la recuperación. El parche completo carece de temporizador autónomo de apagado. Para el auxiliar se usa un solo paquete por línea por los errores medidos con dos.
 
 La petición vence en cinco segundos si no se consume. Una vez aplicada permanece hasta apagar el host. El banco verifica la lectura guardada al habilitar, el modo y los bytes del framebuffer antes de quitar el silencio del puente. El estado en sysfs es una copia de la lectura inicial, no una medición continua del bus. Al salir se intenta restaurar el puente, volver a 2D y verificar que el estado sea cero. Ante ruido o fallos interrumpir y comprobar la recuperación antes de otra prueba. Una caída abrupta puede requerir reiniciar con el módulo original.
 

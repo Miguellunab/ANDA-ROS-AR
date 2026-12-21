@@ -11,7 +11,7 @@ mkdir -p "$build/drivers/gpu/drm" "$build/include/trace"
 cp -R "$src/drivers/gpu/drm/"{msm,drm_crtc_internal.h} "$build/drivers/gpu/drm/"
 msm="$build/drivers/gpu/drm/msm"
 python3 "$here/parche.py" "$msm"
-make -C "/lib/modules/$release/build" M="$msm" KCFLAGS="-g0 -I$build/include/trace" -j2 modules
+make -C "${KDIR:-/lib/modules/$release/build}" M="$msm" KCFLAGS="-g0 -I$build/include/trace" -j2 modules
 bash "$here/test_host.sh" "$msm"
 modinfo -F vermagic "$msm/msm.ko"
 sha256sum "$msm/msm.ko"

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from PIL import Image
 import kms
-from nativo import enlace, paquetes
+from nativo import enlace, paquetes, vivo
 from prueba import Probe,modes,timing,dtd
 from recuperar import recuperar, verificado
 from puente import Bridge, configure, restore, mute, RX
@@ -37,8 +37,12 @@ def trial(args):
     expected=paquetes.control(ratio,args.paquetes)
     pps,data=paquetes.frame('.',ratio)
     width=3840//ratio
-    enlace.check(0)
-    enlace.arm(0)
+    if args.temporal:
+        vivo.baseline()
+    else:
+        enlace.check(0)
+        enlace.arm(0)
+    check=vivo.check if args.temporal else enlace.check
     img=Image.frombytes('RGB',(width,1080),data,'raw',args.order)
     modes['T']=timing(width,1080,1334 if ratio==3 else 2000,1130)
     m=modes['T']
@@ -55,8 +59,11 @@ def trial(args):
             time.sleep(.3)
         else:
             raise RuntimeError('Sin EDID Full SBS')
-        with enlace.transition(ratio,args.paquetes):
+        if args.temporal:
             screen=BlankProbe('T')
+        else:
+            with enlace.transition(ratio,args.paquetes):
+                screen=BlankProbe('T')
         b=Bridge()
         b.status()
         s=b.snapshot()
@@ -67,7 +74,10 @@ def trial(args):
         try:
             configure(b,s,pps,ratio)
             screen.verify()
-            enlace.check(expected)
+            if args.temporal:
+                irq=vivo.interrupts()
+                vivo.load(10*ratio+args.paquetes)
+            check(expected)
             Probe.write(screen,img)
             back=Image.frombytes('RGB',img.size,screen.mem[:screen.pitch*1080],'raw','BGRX',screen.pitch)
             if back.tobytes('raw',args.order)!=data:
@@ -75,11 +85,13 @@ def trial(args):
             print('Framebuffer verificado',len(data),'bytes',flush=True)
             time.sleep(.06)
             screen.verify()
-            enlace.check(expected)
+            check(expected)
+            if args.temporal and vivo.interrupts()!=irq:
+                raise RuntimeError('Actividad IRQ DSI antes de habilitar vídeo')
             b.write(RX,0x28,0x20)
             for i in range(args.seconds):
                 time.sleep(1)
-                enlace.check(expected)
+                check(expected)
                 screen.verify()
                 if i in (0,2,5) or i%10==9:
                     b.status()
@@ -91,6 +103,8 @@ def trial(args):
                     mute(b)
                     screen.mem[:screen.pitch*1080]=bytes(screen.pitch*1080)
                     time.sleep(.06)
+                    if args.temporal:
+                        vivo.unload()
                     restore(b,s)
                     break
                 except Exception as err:
@@ -100,22 +114,34 @@ def trial(args):
                 raise RuntimeError('Revisar recuperación del puente')
     finally:
         try:
-            if screen:
-                screen.close()
+            try:
+                if args.temporal:
+                    vivo.unload()
+            finally:
+                if screen:
+                    screen.close()
         finally:
             recuperar()
-            enlace.check(0)
+            if args.temporal:
+                vivo.baseline()
+            else:
+                enlace.check(0)
 
 if __name__=='__main__':
     os.chdir(Path(__file__).resolve().parent)
     parser=argparse.ArgumentParser()
     parser.add_argument('--ensayo-optico-en-banco',action='store_true',
                         help='Exclusivo banco sin usuario. Puede emitir ruido de colores.')
+    parser.add_argument('--temporal',action='store_true')
     parser.add_argument('--paquetes',type=int,choices=(1,2),required=True)
     parser.add_argument('--ratio',type=int,choices=(2,3),default=3)
     parser.add_argument('--order',choices=('RGB','BGR'),default='RGB')
     parser.add_argument('--seconds',type=int,choices=range(2,6),default=3)
     args=parser.parse_args()
+    if args.temporal and args.paquetes!=1:
+        parser.error('Dos paquetes generan errores DSI. Usar sólo el barrido silenciado.')
+    if args.temporal and args.seconds!=2:
+        parser.error('El módulo temporal requiere --seconds 2')
     if not args.ensayo_optico_en_banco:
         parser.error('Salida desactivada. Usar generar.py para comprobar DSC sin emitir vídeo.')
     lock=open('.lock','w')
