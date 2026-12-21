@@ -15,11 +15,13 @@ int drmModePageFlip(int,uint32_t,uint32_t,uint32_t,void*);
 enum { AN=3840, AL=1080, OJO=1920, FR=135 };
 typedef struct { int ver; float a,b,x,y; } vista;        /* ver, escala·cos, escala·sen, desplazamiento */
 typedef struct { int16_t x0,x1; } tramo;                 /* x0<x1 si la franja tiene algo */
-typedef struct { double fotogramas,codificar_ms,latencia_ms,latencia_max_ms,periodo_ms,error,franjas; } medidas;
+typedef struct { double fotogramas,codificar_ms,latencia_ms,latencia_max_ms,periodo_ms,error,franjas,tarde; } medidas;
 static compartida*m;static uint32_t*img;static uint8_t*dsc;
 static tramo act[2][FR],ant[2][FR];static uint8_t sucia[2][FR];static int ntar;static atomic_int turno;
 static vista vis[2];static pthread_mutex_t cer=PTHREAD_MUTEX_INITIALIZER;static int nuevo_perfil;
 static struct { int fd;uint32_t crtc,fb[2];uint8_t*mem[2];int paso[2];int n,tres,hilos,min_ms; } g;
+#define REFRESCO 16743000ull                              /* ns, señal por ojo */
+static atomic_int cada=1;static uint64_t t_listo;       /* 1 = cada refresco (60 Hz), 2 = uno sí y otro no (30 Hz) */
 static medidas md;static atomic_int fin,salir,quieto;static pthread_t hp,hs[4];static pthread_barrier_t b0,b1;static dscr*cod[4];
 
 static void poli(const poligono*p,const vista*v,int o){
@@ -106,19 +108,20 @@ static int dibujar(const cuadro*c,int todo){
 static int mostrar(void){
   const int k=g.n^1;
   for(int f=0;f<FR;f++)if(sucia[k][f]){copiar(f,g.mem[k],g.paso[k]);sucia[k][f]=0;}
-  if(g.fd<0){const uint64_t T=16743000;usleep((T-ahora_ns()%T)/1000);g.n=k;return 0;}    /* ensayo sin vídeo: vsync simulado */
+  t_listo=ahora_ns();
+  if(g.fd<0){const uint64_t T=REFRESCO;usleep((T-ahora_ns()%T)/1000);g.n=k;return 0;}    /* ensayo sin vídeo: vsync simulado */
   for(int i=0;drmModePageFlip(g.fd,g.crtc,g.fb[k],1,0);i++){if(errno!=EBUSY||i>60)return errno?errno:EIO;usleep(1000);}
   struct pollfd p={g.fd,POLLIN,0};char e[512];
   if(poll(&p,1,200)<=0||read(g.fd,e,sizeof e)<=0)return ETIMEDOUT;
   g.n=k;return 0;
 }
 static void*principal(void*x){
-  (void)x;unsigned visto=atomic_load(&m->seq)-1;uint64_t ult=ahora_ns(),previo=0;int lleno=0,r=0;static cuadro c;
+  (void)x;unsigned visto=atomic_load(&m->seq)-1;uint64_t ult=ahora_ns(),previo=0,coste=0;int lleno=0,r=0;static cuadro c;
   if(dibujar(0,1))r=mostrar();
   while(!r&&!atomic_load(&fin)){
     if(atomic_load(&quieto)){usleep(5000);ult=ahora_ns();continue;}
     /* Sólo vale lo calculado después de pedirlo; lo anterior, únicamente si no llega nada más (p. ej. el último negro). */
-    const unsigned base=atomic_load(&m->seq);avisar(&m->pedido);
+    const unsigned base=atomic_load(&m->seq);const uint64_t tp=ahora_ns();avisar(&m->pedido);
     const int hay=esperar(&m->seq,base,50)||atomic_load(&m->seq)!=visto;int n;
     const uint64_t t0=ahora_ns();
     if(hay){
@@ -137,9 +140,15 @@ static void*principal(void*x){
     if(hay&&lleno){
       pthread_mutex_lock(&cer);const double l=(t2-c.t_ns)*1e-6;
       md.fotogramas++;md.codificar_ms+=(t1-t0)*1e-6;md.latencia_ms+=l;if(l>md.latencia_max_ms)md.latencia_max_ms=l;
-      if(previo)md.periodo_ms+=(t2-previo)*1e-6;
+      if(previo){md.periodo_ms+=(t2-previo)*1e-6;md.tarde+=t2-previo>atomic_load(&cada)*REFRESCO+REFRESCO/2;}
       md.franjas+=n;pthread_mutex_unlock(&cer);previo=t2;
     }else previo=0;
+    const int cd=atomic_load(&cada);
+    if(cd>1&&hay){                                       /* pedir la pose lo más tarde posible: menos CPU sin sumar retardo */
+      const uint64_t w=t_listo-tp;coste=w>coste?w:(coste*19+w)/20;
+      const uint64_t q=t2+cd*REFRESCO,r=coste+5000000ull,h=ahora_ns();
+      if(q>r+h)usleep((q-r-h)/1000);
+    }
     if(g.min_ms){const uint64_t h=ahora_ns(),q=t0+g.min_ms*1000000ull;if(h<q)usleep((q-h)/1000);}
   }
   if(!r&&dibujar(0,0))r=mostrar();                       /* se entrega en negro */
@@ -157,6 +166,7 @@ int pres_iniciar(void*comp,int fd,uint32_t crtc,uint32_t fa,uint32_t fb,void*ma,
   if(hilos>1){pthread_barrier_init(&b0,0,hilos);pthread_barrier_init(&b1,0,hilos);for(int i=1;i<hilos;i++)pthread_create(&hs[i],0,obrero,(void*)(intptr_t)i);}
   return pthread_create(&hp,0,principal,0);
 }
+void pres_cada(int n){atomic_store(&cada,n<1?1:n);}
 /* Devuelve el búfer que queda visible. */
 int pres_parar(void){
   fin=1;pthread_join(hp,0);
@@ -168,7 +178,7 @@ const void*pres_img(void){return img;}
 const void*pres_dsc(void){return dsc;}
 
 /* Marcha simulada para las pruebas: líneas cada 33 cm, caminando y moviendo la cabeza. Hace el papel de la app. */
-static atomic_int sim;static pthread_t hsim;
+static atomic_int sim;static compartida*real;static pthread_t hsim;
 static void*simular(void*x){
   compartida*k=x;unsigned visto=0;const uint64_t t0=ahora_ns();
   while(atomic_load(&sim)){
@@ -187,9 +197,11 @@ static void*simular(void*x){
       p->n=4;p->c[0]=0;p->c[1]=.9f;p->c[2]=.25f;p->c[3]=.9f;q->n++;
     }
     avisar(&k->seq);esperar(&k->pedido,visto,50);visto=atomic_load(&k->pedido);
+    if(real)avisar(&real->pedido);                        /* la app de verdad trabaja al mismo ritmo, al lado */
   }
   return 0;
 }
+void pres_junto(void*k){real=k;}
 void pres_simular(void*k,int on){if(on){sim=1;pthread_create(&hsim,0,simular,k);}else{sim=0;pthread_join(hsim,0);}}
 void pres_congelar(int on){quieto=on;}     /* sólo para comparar en las pruebas */
 int pres_visible(void){return g.n;}

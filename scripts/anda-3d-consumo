@@ -1,0 +1,40 @@
+#!/bin/bash
+# Prueba experimental: ANDA con las líneas siempre en 3D, midiendo el consumo de la placa. Guía: docs/ANDA_3D_CONSUMO.md
+#
+#   anda-3d-consumo 2d   [PERSONA] [CM]   referencia: líneas en 2D, sin voz
+#   anda-3d-consumo 3d   [PERSONA] [CM]   líneas en 3D, hasta 60 Hz
+#   anda-3d-consumo 3d30 [PERSONA] [CM]   líneas en 3D, como máximo 30 Hz
+#   anda-3d-consumo banco [SEGUNDOS] [VUELTAS] [inverso]   los tres modos sin cambiar la imagen de las gafas
+#   anda-3d-consumo comparar              tabla con todo lo medido
+#   anda-3d-consumo instalar
+set -uo pipefail
+HOST="${ANDA_LAB_HOST:-anda-unoq}"; B=anda-3d-consumo
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; DSC="$AQUI/tools/anda_sbs/laboratorio/dsc"; D="$DSC/cambio"
+RES="${ANDA_RESULTADOS:-/Volumes/HumanDev/ANDA/Results/unoq-3d-consumo-20261218}"
+placa() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$@"; }
+hay() { placa true 2>/dev/null || { echo "La placa no responde."; exit 1; }; }
+traer() {                    # a la placa no se le dejan datos: se copian, se comprueban y se borran
+  mkdir -p "$RES"; local l f s
+  l="$(placa "cd $B/resultados 2>/dev/null && sha256sum *.jsonl 2>/dev/null")" || return 0
+  while read -r s f; do
+    [[ "$f" =~ ^[A-Za-z0-9_]+\.jsonl$ ]] || continue
+    scp -q "$HOST:$B/resultados/$f" "$RES/$f" && [ "$(shasum -a 256 "$RES/$f" | cut -d' ' -f1)" = "$s" ] && placa "rm $B/resultados/$f"
+  done <<<"$l"
+}
+comparar() { ls "$RES"/*.jsonl >/dev/null 2>&1 && python3 -B "$D/consumo.py" "$RES"/*.jsonl || echo "Todavía no hay mediciones."; }
+que="${1:-ayuda}"; [ $# -eq 0 ] || shift
+case "$que" in
+  2d|3d|3d30)
+    hay; m="$que"; [ "$m" != 3d ] || m=3d60
+    # shellcheck disable=SC2029
+    ssh -t -o ConnectTimeout=8 -o ServerAliveInterval=5 "$HOST" "$B/anda_viture_hw.sh todo $(printf '%q ' "$@") --modo $m"
+    traer; comparar ;;
+  banco) hay; [[ "${1:-17}${2:-1}" =~ ^[0-9]+$ ]] || exit 2; placa "cd $B && python3 -B banco_cpu.py ${1:-17} ${2:-1} $([ "${3:-}" != inverso ] || echo inverso)"; traer ;;
+  comparar) hay && traer; comparar ;;
+  instalar)
+    hay; placa 'pgrep -f "programa[.]py|asistente[.]py|calibrador[.]py" || pgrep -x anda_ar_linux' >/dev/null && { echo "Las gafas están en uso: ciérralo antes."; exit 1; }
+    placa "mkdir -p $B/rapido && cp -a anda-menu-prueba/base anda-menu-prueba/carina_vivo anda-menu-prueba/estaturas.json $B/" &&
+      scp -q "$D"/*.{py,c,h,cpp,sh} "$D/README.md" "$HOST:$B/" && scp -q "$DSC"/rapido/*.{c,h} "$HOST:$B/rapido/" &&
+      placa "cd $B && chmod +x *.sh && ./instalar.sh" && echo "Instalado en ~/$B; lo demás queda igual." ;;
+  *) sed -n '2,10p' "$(readlink -f "$0")" ;;
+esac

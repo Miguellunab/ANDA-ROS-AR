@@ -2,6 +2,7 @@
 
   ./programa                  último perfil calibrado y su última estatura
   ./programa NOMBRE [CM]      ese perfil (estatura en centímetros)
+  ./programa --solo-menu [NOMBRE]   sólo el menú, para enseñar los perfiles
   ./programa --comprobar      prueba del dibujo sin gafas ni vídeo
 
 Usa la app de ANDA instalada sin modificarla (pantalla_falsa.c). Los perfiles se leen de ~/anda-perfiles cada vez.
@@ -10,6 +11,8 @@ import argparse,ctypes as c,fcntl,json,mmap,os,re,select,shutil,signal,socket,su
 from pathlib import Path
 from PIL import Image
 import cambio
+from sonido import Sonido
+from consumo import Consumo
 from cambio import AQUI,kms,lib,codificar,perfiles,por_ojo,crc2d,cal
 
 LAB=Path.home()/'ANDA-LAB'
@@ -23,13 +26,20 @@ AYUDA='''
   MENÚ               m                 n
   ALGORITMO          s                 l
 
-  r   volver a colocar las líneas (de pie, quieto y mirando al frente)
-  q   salir (espera a que diga «Listo»)
+  Enter   del menú a caminar, y de caminar al menú
+  h       líneas 3D a 60 o a 30 Hz
+  r       volver a colocar las líneas (de pie, quieto y mirando al frente)
+  q       salir (espera a que diga «Listo»)
+
+  PERSONA   {perfiles}
+'''
+AYUDA_MENU='''
+  m  menú 3D con el perfil     n  menú 2D normal     q  salir (espera a que diga «Listo»)
 
   PERSONA   {perfiles}
 '''
 class Medidas(c.Structure):
-    _fields_=[(n,c.c_double) for n in 'fotogramas codificar_ms latencia_ms latencia_max_ms periodo_ms error franjas'.split()]
+    _fields_=[(n,c.c_double) for n in 'fotogramas codificar_ms latencia_ms latencia_max_ms periodo_ms error franjas tarde'.split()]
 lib.pres_perfil.argtypes=[c.c_int,c.c_int]+[c.c_double]*4
 lib.pres_iniciar.argtypes=[c.c_void_p,c.c_int,c.c_uint32,c.c_uint32,c.c_uint32,c.c_void_p,c.c_void_p]+[c.c_int]*6
 lib.pres_img.restype=lib.pres_dsc.restype=c.c_void_p
@@ -112,7 +122,8 @@ class Programa(cambio.Prueba):
         self.pps=c.string_at(c.addressof(c.c_char.in_dll(lib,'dscr_pps')),128)
         casi=Image.new('RGB',(3840,1080)); casi.paste((0,8,0),(0,1072,6,1080))
         self.negro=codificar(casi); self.casi2d=casi.crop((0,0,1920,1080))
-        self.comp=Compartida(); self.marcha=Marcha(self.comp)
+        if not self.solo:
+            self.comp=Compartida(); self.marcha=Marcha(self.comp); self.son=Sonido(voz=False) if self.medir else Sonido()
         self.m50=cambio.dtd()==(3840,1080,271200)
         if not self.m50:
             self.g=cambio.Gafas()
@@ -149,14 +160,21 @@ class Programa(cambio.Prueba):
         self.irq=vivo.interrupts()
         perfil_activo(self.estado)
         (ma,pa,fa),(mb,pb,fb)=self.pan.b[w]
+        lib.pres_cada(2 if tres and self.hz==30 else 1)
         self.refs=[c.c_char.from_buffer(x) for x in (ma,mb)]
         hilos,minimo=(2,0) if tres else (1,0)
         lib.pres_iniciar(self.comp.dir,self.pan.fd,self.pan.crtc,fa,fb,*(c.addressof(x) for x in self.refs),pa,pb,self.pan.n,int(tres),hilos,minimo)
         self.pres=tres; self.t_pres=time.monotonic(); self.crc=None
+        if self.medir:
+            self.consumo=Consumo(self.modo_actual(),AQUI/'resultados',self.marcha.run,lambda:self.medidas(False),self.perfil); self.consumo.start()
+    def modo_actual(self):
+        return '2d' if self.vista=='l' else f'3d{self.hz}'
     def medidas(self,cero=True):
         d=Medidas(); lib.pres_medidas(c.byref(d),int(cero)); return d
     def parar(self):
         if self.vivo():
+            if self.consumo:
+                self.consumo.terminar(); self.consumo=None
             d=self.medidas(); self.pan.n=lib.pres_parar(); tres=self.pres; self.pres=None; self.refs=None
             self.crc=(0,0,0)
             if d.fotogramas>10:
@@ -171,14 +189,20 @@ class Programa(cambio.Prueba):
     def decir(self,s):
         print(f"► {VISTAS[self.vista]}"+(f" · perfil: {self.perfil or 'ninguno'}" if self.vista in TRES else '')+s,flush=True)
     def orden(self,o):
+        if self.solo and o not in 'mn':
+            return print('Este comando sólo enseña el menú.',flush=True)
+        if self.son and (o!='l' or self.medir):
+            self.son.callar(o in 'mn')      # con la señal todavía en 2D
         self.parar(); self.vista=o; tres=o in TRES; self.esperando=False
         if o in 'mn':
             t=self.imagen('espera',tres)
+            if self.marcha and self.marcha.lanzada:      # cada vuelta al menú termina la sesión: la siguiente persona ancla de nuevo
+                self.marcha.cerrar(); self.marcha=Marcha(self.comp)
         else:
             if not self.marcha.viva():
                 self.marcha=Marcha(self.comp)
             if not self.marcha.lanzada:
-                self.marcha.lanzar(self.perfil,self.cm)
+                self.marcha.lanzar(self.perfil,self.cm); self.son.nueva(); self.predicho=30
             if self.marcha.lista():
                 t=None; self.empezar(tres)
             else:
@@ -191,13 +215,21 @@ class Programa(cambio.Prueba):
         if n>len(nombres):
             return print('No hay perfil',n,flush=True)
         self.perfil=nombres[n-1] if n else None; self.estado=todos.get(self.perfil)
+        if self.vista in 'mn' and self.perfil in estaturas():
+            self.cm=estaturas()[self.perfil]
         if self.vivo():
             perfil_activo(self.estado)
         elif self.sbs:
             self.imagen('iniciando' if self.esperando else 'espera',True)
+        if not self.solo:
+            print(f'  Estatura: {self.cm} cm',flush=True)
         self.decir('' if self.vista in TRES else f'   (el perfil {self.perfil or "ninguno"} se verá en 3D)')
+    def ritmo(self):
+        self.hz=90-self.hz; print(f'  Líneas 3D a {self.hz} Hz como máximo.',flush=True)
+        if self.vivo() and self.vista=='s':
+            self.parar(); self.empezar(True)
     def recolocar(self):
-        if self.vista not in 'sl' or not self.marcha.lanzada:
+        if self.vista not in 'sl' or not self.marcha or not self.marcha.lanzada:
             return print('Primero entra al algoritmo con s o l.',flush=True)
         self.marcha.orden(cmd='recenter'); print('  Líneas recolocadas.',flush=True)
 
@@ -205,11 +237,13 @@ class Programa(cambio.Prueba):
         """Varias veces por segundo."""
         h=time.monotonic()
         if self.vista in 'sl' and not self.marcha.viva():
-            self.parar(); self.esperando=False
+            self.son.callar(); self.parar(); self.esperando=False
             print('El algoritmo se cerró solo. Pulsa s o l para volver a abrirlo.',flush=True)
             self.vista='m' if self.vista=='s' else 'n'; self.imagen('problema',self.vista=='m')
         elif self.esperando and self.marcha.lista():
             self.esperando=False; print('  Líneas colocadas, ya puede caminar.',flush=True); self.empezar(self.vista=='s')
+        if self.son:
+            self.son.tic(self.marcha.run,self.vista=='l' or self.medir and self.vista=='s')
         if h-self.visto<1:
             return
         self.visto=h
@@ -236,6 +270,8 @@ class Programa(cambio.Prueba):
         for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):
             signal.signal(s,signal.SIG_IGN)
         try:
+            if self.son:
+                self.son.callar()
             if self.vivo():
                 self.parar()
             if self.sbs:
@@ -248,6 +284,12 @@ class Programa(cambio.Prueba):
                     self.comp.cerrar()
             finally:
                 super().cerrar()
+
+def estaturas():
+    try:
+        return json.loads(ESTATURAS.read_text())
+    except (OSError,ValueError):
+        return {}
 
 def ultimo():
     try:
@@ -285,24 +327,25 @@ def comprobar(segundos=3):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('perfil',nargs='?'); p.add_argument('estatura',nargs='?',type=int); p.add_argument('--comprobar',action='store_true')
+    p.add_argument('perfil',nargs='?'); p.add_argument('estatura',nargs='?',type=int); p.add_argument('--comprobar',action='store_true'); p.add_argument('--solo-menu',action='store_true')
+    p.add_argument('--modo',choices=('2d','3d60','3d30'),help='mide el consumo, con metrónomo y sin voz; Enter camina en ese modo')
     a=p.parse_args(); os.chdir(AQUI)
     if a.comprobar:
         return comprobar()
     todos=perfiles()
+    if a.perfil and a.perfil.isdigit() and a.perfil not in todos and not a.estatura:
+        a.perfil,a.estatura=None,int(a.perfil)          # sólo la estatura
     if a.perfil and a.perfil not in todos:
         sys.exit(f'No existe el perfil {a.perfil}. Hay: '+(', '.join(todos) or 'ninguno'))
     nombre=a.perfil or (ultimo() if ultimo() in todos else None)
-    try:
-        est=json.loads(ESTATURAS.read_text())
-    except (OSError,ValueError):
-        est={}
-    cm=a.estatura or est.get(nombre or '')
+    est=estaturas()
+    cm=157 if a.solo_menu else a.estatura or est.get(nombre or '')
     if not cm:
         r=input(f'Estatura de {nombre or "la persona"} en cm [157]: ').strip(); cm=int(r) if r.isdigit() else 157
     if not 120<=cm<=220:
         sys.exit('La estatura debe estar entre 120 y 220 cm')
-    ESTATURAS.write_text(json.dumps({**est,nombre or '':cm}))
+    if not a.solo_menu:
+        ESTATURAS.write_text(json.dumps({**est,nombre or '':cm}))
     candados=[]
     for f in (AQUI/'.lock',Path.home()/'anda-calibrador/.lock'):
         if f.parent.exists():
@@ -334,26 +377,32 @@ def main():
         signal.signal(s,lambda *_:sys.exit(1))
     antes=termios.tcgetattr(0) if sys.stdin.isatty() else None
     t=Programa.__new__(Programa); t.perfil=nombre; t.estado=todos.get(nombre); t.cm=cm
-    t.sbs=False; t.g=t.pan=t.pres=t.marcha=t.comp=t.crc=None; t.visto=0; error=None
+    t.solo=a.solo_menu; t.medir=bool(a.modo); t.hz=30 if a.modo=='3d30' else 60; t.consumo=None; t.son=None; t.sbs=False; t.g=t.pan=t.pres=t.marcha=t.comp=t.crc=None; t.visto=0; error=None
     try:
         t.__init__()
         def ayuda():
-            print(AYUDA.format(perfiles='   '.join(['0 ninguno']+[f'{i} {n}' for i,n in enumerate(perfiles(),1)])),flush=True)
-            print(f"Perfil: {t.perfil or 'ninguno'}, {t.cm} cm",flush=True)
+            print((AYUDA_MENU if t.solo else AYUDA).format(perfiles='   '.join(['0 ninguno']+[f'{i} {n}' for i,n in enumerate(perfiles(),1)])),flush=True)
+            print(f"Perfil: {t.perfil or 'ninguno'}"+('' if t.solo else f', {t.cm} cm'),flush=True)
         ayuda(); print('Listo el menú: ya se pueden poner las gafas.',flush=True)
         if antes:
-            tty.setcbreak(0)
+            tty.setcbreak(0); termios.tcflush(0,termios.TCIFLUSH)
         while True:
             if not select.select([0],[],[],.2)[0]:
                 t.tic()
                 continue
             k=os.read(0,1).decode(errors='replace').lower()
             if k in ('','q','\x04'):
+                if k and t.son:
+                    t.son.callar(t.vista=='l')
                 break
+            if k in '\r\n':
+                k='m' if t.vista in 'sl' else 's' if a.modo in ('3d60','3d30') else 'l'
             if k in VISTAS:
                 t.orden(k)
             elif k in '0123456789':
                 t.elegir(int(k))
+            elif k=='h' and not t.solo:
+                t.ritmo()
             elif k=='r':
                 t.recolocar()
             elif k.strip():
