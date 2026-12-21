@@ -47,18 +47,16 @@ Hay dos plataformas, cada una con su propia versión:
 
 ```mermaid
 flowchart LR
-    TEL["App del<br/>teléfono"] <-->|BLE| SRV
-    subgraph Placa["Arduino UNO Q · Linux ARM64"]
-        SRV["Servicio ANDA"] --> AUD["Metrónomo,<br/>música y voz"]
-        SRV --> NAT["App nativa<br/>C++ y GLES2"]
-        NAT <-->|"IMU, cámaras / pose"| VIO["ANDA VIO Lite"]
-        NAT <-->|"pose 50051 / líneas 50052"| NUC["Núcleo de líneas<br/>Python"]
-    end
+    TEL["App del<br/>teléfono"] <-->|BLE| SRV["Servicio<br/>ANDA"]
+    SRV --> AUD["Metrónomo,<br/>música y voz"]
+    SRV --> NAT["App nativa<br/>C++ y GLES2"]
     AUD --> GAF["Gafas<br/>VITURE"]
-    NAT <--> GAF
+    NAT <-->|sensores y líneas| GAF
+    NAT <-->|sensores y pose| VIO["ANDA VIO<br/>Lite"]
+    NAT <-->|"UDP 50051 y 50052"| NUC["Núcleo de<br/>líneas, Python"]
 ```
 
-El teléfono ordena iniciar o detener y recibe duración y pasos. La app nativa lee los sensores, pide la posición a ANDA VIO Lite, se la pasa al núcleo por UDP local y dibuja las líneas que este devuelve.
+Todo, salvo el teléfono y las gafas, corre dentro de la placa. El teléfono ordena iniciar o detener y recibe duración y pasos. La app nativa lee los sensores, pide la posición a ANDA VIO Lite, se la pasa al núcleo por UDP local y dibuja las líneas que este devuelve.
 
 ### En macOS
 
