@@ -4,8 +4,10 @@
 #   anda-lab stop                  detiene, muestra el informe y sube a Drive (borra de la placa solo si verifica)
 #   anda-lab subir | subidas       reintenta lo pendiente | lista lo subido y lo pendiente
 #   anda-lab estado | marca | recentrar | grabar | pausar | sesiones | informe
+#   anda-lab separacion 33 | mejora postura off     cambia en marcha; start --original = líneas como en d2ee535
 #   anda-lab bajar [sesión]        copia al Mac una sesión aún en la placa; 'bajar --borrar' además la quita
 #   anda-lab instalar              copia este código a ~/ANDA-LAB de la placa y lo compila (no toca otras carpetas)
+#   anda-lab volver                vuelve a la versión que había antes de instalar (y otra vez para deshacerlo)
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 HOST="${ANDA_LAB_HOST:-anda-unoq}"
@@ -18,7 +20,13 @@ case "${1:-ayuda}" in
     (cd "$here" && COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ --exclude=test -cf - \
         native src/anda_ar_v02 src/anda_ar_v03 src/anda_ar_lines src/anda_ar_perception config/v036 \
         research/anda_vio/stream.h research/anda_vio/unoq/viture_stream.h tools scripts/anda-lab-unoq) \
-      | remote 'rm -rf ~/ANDA-LAB/app && mkdir ~/ANDA-LAB/app && tar -C ~/ANDA-LAB/app -xf -'
+      | remote 'set -e; cd ~/ANDA-LAB; rm -rf nueva; mkdir nueva; tar -C nueva -xf -
+                # La versión instalada se guarda entera (anda-lab volver). Reinstalar la misma no pisa esa copia.
+                if [ -f VERSION ] && [ "$(cat VERSION)" != "'"$(git -C "$here" describe --always --dirty)"'" ]; then
+                  rm -rf anterior.tmp; mkdir anterior.tmp; cp -a app bin cfg anda-lab VERSION SHA256SUMS anterior.tmp/
+                  rm -rf anterior; mv anterior.tmp anterior; echo "Guardada la versión $(cat VERSION) (anda-lab volver)"
+                fi
+                rm -rf app; mv nueva app'
     rev="$(git -C "$here" describe --always --dirty)"
     remote "REV=$rev bash -s" <<'BOARD'
 set -euo pipefail
@@ -42,6 +50,19 @@ install -m 755 "$A/scripts/anda-lab-unoq" "$L/anda-lab"
 echo "Instalado $REV en $L"
 BOARD
     ;;
+  volver)
+    remote bash -s <<'BOARD'
+set -euo pipefail
+cd "$HOME/ANDA-LAB"
+systemctl --user is-active --quiet anda-lab && { echo "Detén ANDA LAB antes (anda-lab stop)" >&2; exit 1; }
+[ -f anterior/VERSION ] || { echo "No hay versión anterior guardada" >&2; exit 1; }
+(cd anterior && sha256sum -c --quiet SHA256SUMS)
+rm -rf cambio; mkdir cambio
+for f in app bin cfg anda-lab VERSION SHA256SUMS; do mv "$f" cambio/; mv "anterior/$f" .; done
+rm -rf anterior; mv cambio anterior
+echo "En uso: $(cat VERSION). Guardada: $(cat anterior/VERSION) (otro 'volver' la recupera)"
+BOARD
+    ;;
   bajar)
     shift; borrar=0; [ "${1:-}" = "--borrar" ] && { borrar=1; shift; }
     s="${1:-$(remote 'ls -1 ~/ANDA-LAB/sesiones 2>/dev/null | tail -1')}"
@@ -54,6 +75,6 @@ BOARD
     (cd "$DEST/$s" && shasum -a 256 -c SHA256SUMS --quiet)
     echo "Copiada y verificada: $DEST/$s"
     if [ "$borrar" = 1 ]; then remote "rm -rf ~/ANDA-LAB/sesiones/$s"; echo "Borrada de la placa"; fi ;;
-  ayuda|-h|--help) sed -n '2,6p' "$0" ;;
+  ayuda|-h|--help) sed -n '2,10p' "$0" ;;
   *) remote "~/ANDA-LAB/anda-lab $(printf '%q ' "$@")" ;;
 esac

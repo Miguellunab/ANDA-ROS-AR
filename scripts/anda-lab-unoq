@@ -35,6 +35,7 @@ follow_upload() {
   sleep 1; kill "$t" 2>/dev/null; wait "$t" 2>/dev/null || true
 }
 send() { "$PYTHON_BIN" -c 'import socket,sys; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(sys.argv[1].encode(),("127.0.0.1",50054))' "$1"; }
+cm_to_m() { [[ "$1" =~ ^[0-9]{2}([.][0-9])?$ ]] || { echo "La separación va en centímetros (20 a 80)" >&2; return 2; }; awk -v c="$1" 'BEGIN {printf "%.3f", c / 100}'; }
 need_running() { running || { echo "ANDA LAB no está en marcha" >&2; exit 1; }; }
 
 case "${1:-ayuda}" in
@@ -53,6 +54,10 @@ case "${1:-ayuda}" in
         --prueba) test_name="$2"; shift 2 ;;
         --espera) extra+=(--arm-delay "$2"); shift 2 ;;
         --prediccion) extra+=(--render-predict-ms "$2"); shift 2 ;;
+        --mejoras) extra+=(--mejoras "$2"); shift 2 ;;
+        --separacion) extra+=(--spacing "$(cm_to_m "$2")"); shift 2 ;;
+        --ojos-mm) extra+=(--eye-mm "$2" "$3" "$4"); shift 4 ;;
+        --original) extra+=(--mejoras ninguna --spacing 0.42); shift ;;   # líneas como en d2ee535
         --suavizado) extra+=(--smooth-rot-ms "$2"); shift 2 ;;
         *) echo "Opción desconocida: $1" >&2; exit 2 ;;
       esac
@@ -127,6 +132,17 @@ case "${1:-ayuda}" in
     need_running
     [[ "${2:-}" =~ ^-?[0-9]+([.][0-9]+)?$ ]] || { echo "Uso: anda-lab prediccion MS (p. ej. 30; -1 = como antes)" >&2; exit 2; }
     send "{\"cmd\":\"predict\",\"ms\":$2}"; echo "Predicción del render: $2 ms" ;;
+  separacion)
+    need_running; m="$(cm_to_m "${2:-}")"
+    send "{\"cmd\":\"lab_spacing\",\"m\":$m}"; echo "Separación entre líneas: $2 cm" ;;
+  mejora)
+    need_running
+    case "${2:-} ${3:-}" in
+      "postura on"|"rejilla on"|"rumbo on"|"mirada on"|"quieto on"|"firme on"|"escala on") on=true ;;
+      "postura off"|"rejilla off"|"rumbo off"|"mirada off"|"quieto off"|"firme off"|"escala off") on=false ;;
+      *) echo "Uso: anda-lab mejora postura|rejilla|rumbo|mirada|quieto|firme|escala on|off" >&2; exit 2 ;;
+    esac
+    send "{\"cmd\":\"lab_mejora\",\"name\":\"$2\",\"on\":$on}"; echo "$2: $3" ;;
   estado)
     if running; then cat "$RUNS/$(last_name)/status.json"; else echo "Detenido"; fi
     uploading && { echo "Subiendo a Drive:"; tail -2 "$LAB/subida.log"; }
@@ -137,5 +153,5 @@ case "${1:-ayuda}" in
     name="${2:-$(last_name)}"
     if [ -d "$RUNS/$name" ]; then "$PYTHON_BIN" -m anda_ar_v03.lab_replay informe "$RUNS/$name"
     else cat "$RECEIPTS/$name/informe.txt"; fi ;;
-  *) echo "Uso: anda-lab start --participante P --prueba N [--ojos M] [--siempre] [--sin-grabar] [--sin-subir] [--espera S] [--prediccion MS] [--suavizado MS] | stop | estado | marca | recentrar | prediccion MS | grabar | pausar | sesiones | subir | subidas | informe [sesión]" ;;
+  *) echo "Uso: anda-lab start --participante P --prueba N [--ojos M] [--siempre] [--sin-grabar] [--sin-subir] [--espera S] [--prediccion MS] [--suavizado MS] [--separacion CM] [--mejoras L|ninguna] [--original] [--ojos-mm D A T] | stop | estado | marca | recentrar | prediccion MS | separacion CM | mejora NOMBRE on|off | grabar | pausar | sesiones | subir | subidas | informe [sesión]" ;;
 esac

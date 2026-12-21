@@ -2,6 +2,14 @@
 
 Formato basado en *Keep a Changelog*; versionado `<plataforma>-vX.Y.Z[-rc.N|-preview]`. Historia completa en [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md).
 
+## ANDA LAB geometría (UNO Q, 2026-12-15, candidata sin probar con gafas, `agent/claude/anda-lab-geometria`)
+
+- El suelo ya no se hunde al mirar abajo: las líneas avanzan con la persona 4 cm por metro en vez de 18 (reproducción de las sesiones llanas del 14-dic).
+- Primera fila más cerca del borde al bajar la vista (hueco mediano 22 → 12 cm) sin mover nunca líneas visibles.
+- Menos giros falsos de la pista (41 → 15) usando la cabeza como aval de la marcha; los vistazos cortos en pausa ya no la arrastran.
+- Separación entre líneas de 42 a 33 cm, pensada para pasos cortos y ajustable en marcha (`anda-lab separacion CM`).
+- Un interruptor por mejora (`anda-lab mejora NOMBRE on|off`), `start --original` y `anda-lab volver`. Detalle y límites en `docs/ANDA_LAB_GEOMETRIA.md`.
+
 ## ANDA LAB: sesiones de evaluación (2026-12-14, `agent/claude/anda-lab-pruebas`)
 
 - `scripts/anda-prueba` (solo Mac): participante por código, altura de ojos, nombre y duración; parada automática en la placa, comprobación de la versión exacta y del espacio, respaldo y restauración. No cambia nada instalado en la placa.

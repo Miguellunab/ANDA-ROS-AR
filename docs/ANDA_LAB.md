@@ -191,6 +191,10 @@ Mejoras pendientes (**propuestas, sin aplicar**):
 Para vigilar, no percibido en la toma: el registro de recuperación anotó el suelo en −1,75 m frente a −1,62 m al
 anclar, unos 13 cm de deriva vertical en 40 s de marcha.
 
+## Geometría y guiado (15-dic)
+
+Postura, rejilla, rumbo, separación de 33 cm e interruptores: [ANDA_LAB_GEOMETRIA.md](ANDA_LAB_GEOMETRIA.md).
+
 ## Versión rápida (14-dic tarde, experimental, rama `agent/claude/anda-lab-rapido`)
 
 Análisis de las sesiones `01_Estabilidad`, `02_Rotacion_cabeza`, `03_Marcha_1m`, `04_Marcha_3m` y

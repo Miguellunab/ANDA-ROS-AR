@@ -256,15 +256,20 @@ class TrackerHealthMonitor:
         pos_xyz: Sequence[float],
         gen: int,
         imu_quiet: Optional[bool] = None,
+        z_upright: Optional[float] = None,
     ) -> HealthReport:
-        """Procesa una muestra de pose con status==0. ``imu_quiet``: IMU sin movimiento (gyr/acc bajos)."""
+        """Procesa una muestra de pose con status==0. ``imu_quiet``: IMU sin movimiento (gyr/acc bajos).
+
+        ``z_upright``: altura de los ojos descontada la postura; solo alimenta la referencia vertical lenta. Los saltos
+        y las velocidades se vigilan siempre con la posición sin corregir."""
         c = self.cfg
         t = float(t)
         self._frame_reset_now = False
         x, y, z = float(pos_xyz[0]), float(pos_xyz[1]), float(pos_xyz[2])
+        zu = z if z_upright is None else float(z_upright)
         if not c.enabled:
             if self._z_ref is None:
-                self.set_z_ref(z)
+                self.set_z_ref(zu)
             self._last_healthy_t = t
             return self._report(False)
 
@@ -314,9 +319,9 @@ class TrackerHealthMonitor:
 
         # referencia vertical lenta (solo se actualiza con la pose sana)
         if self._z_lp is None:
-            self._z_lp = z
+            self._z_lp = zu
         else:
-            self._z_lp += (1.0 - math.exp(-max(0.0, min(0.2, t - prev_t)) / 0.25)) * (z - self._z_lp)
+            self._z_lp += (1.0 - math.exp(-max(0.0, min(0.2, t - prev_t)) / 0.25)) * (zu - self._z_lp)
         if self._z_ref is None:
             self._z_ref = self._z_lp
 
