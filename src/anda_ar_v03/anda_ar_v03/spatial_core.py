@@ -1199,7 +1199,12 @@ class SpatialFloorCore:
         jerk_max: float,
         n_samples: int,
         now_s: float,
+        jerk_lp: Optional[float] = None,
     ) -> None:
+        """``jerk_lp``: sacudida sin la vibración del altavoz (None si la app nativa no la manda: se usa la cruda)."""
+        if self.cfg.vibration_filter_enabled and jerk_lp is not None:
+            # En la escala de la cruda, para que el umbral y el historial valgan al conmutar en marcha.
+            jerk_max = float(jerk_lp) * self.cfg.handling_jerk_thresh / self.cfg.handling_jerk_lp_thresh
         self.motion_filter.ingest_imu_agg(acc_mean_imu_3, gyr_rms, jerk_max, n_samples, now_s)
 
     def ingest_imu_sample(self, imu_6: List[float], now_s: float) -> None:

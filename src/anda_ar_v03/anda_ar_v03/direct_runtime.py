@@ -558,7 +558,7 @@ class DirectSpatialRuntime:
 
             if imu_agg and len(imu_agg) == 6:
                 self.spatial_core.ingest_imu_agg(
-                    imu_agg[:3], float(imu_agg[3]), float(imu_agg[4]), int(imu_agg[5]), t_s
+                    imu_agg[:3], float(imu_agg[3]), float(imu_agg[4]), int(imu_agg[5]), t_s, pkt.get("jerk_lp")
                 )
             elif imu and len(imu) == 6:
                 self.spatial_core.ingest_imu_sample(imu, t_s)
