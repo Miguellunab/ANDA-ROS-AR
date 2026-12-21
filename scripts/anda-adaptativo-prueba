@@ -11,7 +11,7 @@ W="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 ANDA=/Volumes/HumanDev/ANDA
 PY="$ANDA/anda_env/ros2_ws/.pixi/envs/default/bin/python3"
 export PYTHONPATH="$ANDA/anda_env/v030_pydeps:$W/src/anda_ar_v03:$W/research/anda_lab_adaptativo"
-export ANDA_AUDIO_PY="${ANDA_AUDIO_PY:-$ANDA/worktrees/agent-codex-audio-dp/ANDA-ROS-AR/tools/audio_dp24/anda_audio.py}"
+export ANDA_AUDIO_PY="${ANDA_AUDIO_PY:-$ANDA/worktrees/develop/tools/audio_dp24/anda_audio.py}"
 D="$W/research/anda_lab_adaptativo"
 cmd="${1:-}"; shift || true
 case "$cmd" in

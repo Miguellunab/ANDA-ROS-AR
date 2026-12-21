@@ -66,7 +66,16 @@ Anclaje sin ArUco / pipeline ArUco completo.
 
 # Arduino UNO Q (`unoq-v…`)
 
-## [0.2.0-preview] · 2026-12-10 · pre-release
+## [0.3.0-preview] · 2026-12-21 · pre-release · cierre del prototipo
+Integra las ramas de agentes en `develop` y `main`. Solo tiene pruebas automáticas; el conjunto no se ha instalado en la placa.
+### Añadido
+* ANDA VIO Lite como seguimiento propio y ANDA LAB: geometría del suelo, filtro de vibración, sesiones con participantes.
+* Servicio de la app por BLE con metrónomo, música, guía por voz y resumen de marcha.
+* Imagen por ojo (3D), calibrador guiado y comandos para presentar.
+* Mejoras apagadas por defecto: `giro`, `recuperacion`, `centrado`.
+Ver [nota de release](docs/releases/unoq-v0.3.0-preview.md).
+
+## [0.2.0-preview] · 2026-12-10 · nunca publicada
 Base: macOS v0.3.6-rc.1 (`main` `cf30e4c`). Rama `platform/hardware`.
 ### Añadido
 * Núcleo v0.3.6 en el runtime directo: rumbo robusto, salud del tracker con recuperación sin recalibrar, alturas por estatura (`--estatura`, `--estimator`, `--salud`).

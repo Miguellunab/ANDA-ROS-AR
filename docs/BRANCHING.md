@@ -7,7 +7,7 @@ Vigente desde la reorganización del 2026-12-10. Objetivo: pocas ramas, historia
 | Rama | Para qué | Quién escribe | Se actualiza por |
 |---|---|---|---|
 | `main` | Releases. Cada commit de la rama es una versión etiquetada (`macos-…-rc.N` o estable) | Solo el responsable del release | `merge --no-ff` desde `develop` + tag |
-| `develop` | Producto: base común de todo el trabajo nuevo (hoy v0.3.6) | Cualquier agente, vía rama temporal | `merge --no-ff` de ramas temporales y de `lab/*` promovidos |
+| `develop` | Producto: base común de todo el trabajo nuevo (hoy `unoq-v0.3.0-preview` y macOS v0.3.6) | Cualquier agente, vía rama temporal | `merge --no-ff` de ramas temporales y de `lab/*` promovidos |
 | `lab/guidance` | Investigación de líneas, rumbo, marcha, metrónomo, salud del tracker | Cualquiera | commits directos o ramas temporales |
 | `lab/sensing-calibration` | Grabador, benchmark multisensor, calibración estéreo y ChArUco | Cualquiera | igual |
 | `lab/perception` | Percepción con IA (SegFormer, datasets, optimización, fast pose) | Cualquiera | igual |
@@ -24,6 +24,8 @@ git worktree add ../worktrees/<tarea> -b agent/<agente>/<tarea> <rama-area>     
 git switch <rama-area> && git merge --no-ff agent/<agente>/<tarea>
 git worktree remove ../worktrees/<tarea> && git branch -d agent/<agente>/<tarea>
 ```
+
+Carpeta: `worktrees/agent-<agente>-<tarea>`, con el repositorio directamente dentro, sin subcarpetas ni copias en `~/.codex`.
 
 Reglas: nunca dos agentes en el mismo worktree; nunca cambiar de rama dentro del worktree de otro; vida máxima de una rama temporal ≈ una semana.
 
@@ -61,7 +63,7 @@ Sufijos: `-rc.N` candidata a estable · `-preview` pre-release aún sin criterio
 
 Cada tag tiene: una nota en `docs/releases/<tag>.md`, una entrada en [CHANGELOG.md](../CHANGELOG.md) bajo el encabezado de su plataforma y un GitHub Release (pre-release si es `-rc`/`-preview`) con título `ANDA <Plataforma> vX.Y.Z` y esa nota. Las pruebas físicas se registran en la nota del release, no en tags.
 
-Qué commit etiquetar: el de `main` para `macos-`; el de la rama `platform/hardware` para `unoq-` hasta que se integre en `develop`.
+Qué commit etiquetar: el de `main`. (Hasta `unoq-v0.1.0-preview`, los de `unoq-` salían de `platform/hardware`; ya está integrada en `develop`.)
 
 ## 5. Releases
 

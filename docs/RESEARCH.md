@@ -49,6 +49,21 @@ Los resultados están en `main`/`develop` porque entraron en la línea principal
 | VITURE ECO / USB | `docs/ANDA_ECO_Y_DIAGNOSTICO_USB.md` | Herramienta 6DoF-only, mapeo de los dos controladores xHCI y guía de aislamiento de fallos |
 | Arduino UNO Q | `docs/ANDA_UNO_Q_GUIDE.md` | Portado v0.3.3 a Linux ARM64 con render GLES2, bucle directo, visor web y app GTK; diagnóstico de deriva VIO |
 
+## Prototipo UNO Q (14 al 18-dic-2026, integrado en `develop`)
+
+| Línea | Documento | Resultado |
+|---|---|---|
+| Geometría del suelo | `docs/ANDA_LAB_GEOMETRIA.md` | Las líneas avanzan con la persona 4 cm por metro en vez de 18 (reproducción de sesiones) |
+| Pasillo con P02 | `docs/ANDA_LAB_INFORME_PASILLO.md` | Causa de que las líneas se movieran al girar la cabeza; la diagonal sigue abierta |
+| Vibración del metrónomo | `docs/ANDA_LAB_VIBRACION.md` | Filtro de 40 Hz; caminando 69–72 %, igual con y sin metrónomo, una persona |
+| Metrónomo adaptativo | `docs/ANDA_METRONOMO_ADAPTATIVO_LAB.md` | Laboratorio |
+| Resumen de marcha | `docs/ANDA_GO.md` | Pasos, distancia, cadencia y pausas |
+| Audio por DisplayPort | `tools/audio_dp/README.md`, `docs/ANDA_SERVICIO.md` | Modo de vídeo que evita los cortes de imagen; causa y arreglo de los cortes de IMU |
+| Giro, recuperación y centrado | `docs/ANDA_GIRO_Y_SUELO.md` | Experimental, apagado |
+| 3D por ojo | `docs/ANDA_PRESENTAR.md`, `tools/anda_sbs/` | Full SBS desde el UNO Q; 34 fps en 3D frente a 60 en 2D, en la mesa |
+| Consumo en 3D | `docs/ANDA_3D_CONSUMO.md` | Medición de CPU por modo |
+| Carina en proceso aparte | `docs/ANDA_UNOQ_CARINA_LIFECYCLE.md` | Solo en `platform/hardware` |
+
 ## Cómo añadir investigación nueva
 
 1. Trabaja en `lab/<área>` (rama temporal `agent/<agente>/<tema>` si es largo).

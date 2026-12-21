@@ -1,4 +1,6 @@
-# ANDA UNO Q v0.2.0-preview · pre-release
+# ANDA UNO Q v0.2.0-preview · nunca publicada
+
+> Sin tag ni release. Su contenido está en [unoq-v0.3.0-preview](unoq-v0.3.0-preview.md).
 
 **Plataforma:** Arduino UNO Q (Linux ARM64) · **Rama:** `platform/hardware` · **Base:** macOS `macos-v0.3.6-rc.1` · **Guía:** [ANDA_UNOQ_V036_GUIDE.md](../ANDA_UNOQ_V036_GUIDE.md)
 

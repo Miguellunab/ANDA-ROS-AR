@@ -40,6 +40,11 @@ ANDA nació el 2026-11-30 como un pipeline ROS 2 en Linux y evolucionó en tres 
 * **9-dic:** v0.3.2–v0.3.3 y laboratorios de transición progresiva/proximidad; calibración estéreo y ChArUco.
 * **10-dic:** v0.3.4 (AGY) y rumbo robusto (Claude) → base común v0.3.5 → v0.3.6 con salud del tracker. Prueba física satisfactoria: referencias más estables y sin pérdida de seguimiento provocable → candidata a la presentación del 17-dic.
 
+* **11 al 13-dic:** port de v0.3.6 al UNO Q, estudio de Carina y desarrollo de ANDA VIO, el seguimiento propio.
+* **14 al 16-dic:** ANDA LAB en el UNO Q con VIO Lite, pruebas con participantes, audio por las gafas y filtro de vibración. Versión base `cb26949`.
+* **17 al 18-dic:** servicio para la app del teléfono, guía por voz, imagen 3D por ojo y comandos para presentar.
+* **21-dic:** cierre del prototipo. Ramas de agentes integradas y `unoq-v0.3.0-preview`. El trabajo sigue en enero de 2027: [CONTINUAR.md](CONTINUAR.md).
+
 Las investigaciones que no entraron en la línea principal están en [RESEARCH.md](RESEARCH.md); sus ramas originales se recuperan según [ARCHIVE.md](ARCHIVE.md).
 
 ## Equipo y autoría

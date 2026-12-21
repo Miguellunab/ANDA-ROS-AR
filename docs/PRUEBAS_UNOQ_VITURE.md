@@ -19,7 +19,7 @@ Rama: `agent/claude/vio-final`. Código: `research/anda_vio/`. Estado técnico y
 Descarga en un equipo con Git LFS:
 
 ```bash
-git clone --branch agent/claude/vio-final https://github.com/Miguellunab/ANDA-ROS-AR.git
+git clone --branch develop https://github.com/Miguellunab/ANDA-ROS-AR.git
 cd ANDA-ROS-AR && git lfs pull --include "research/anda_vio/dist/*"
 ```
 
