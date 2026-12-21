@@ -105,10 +105,11 @@ def replay(runtime: DirectSpatialRuntime, items: list, sink: socket.socket, real
             wait_s = (start + stamp - reference_ns - time.perf_counter_ns()) * 1e-9
             if wait_s > 0.0:
                 time.sleep(wait_s)
-        t = 1.0 + (stamp - reference_ns) * 1e-9
+        replay_ns = 1_000_000_000 + stamp - reference_ns
+        t = replay_ns * 1e-9
         cpu_before = time.thread_time_ns()
         if kind == 0:
-            runtime.ingest_pose_packet(packet, t)
+            runtime.ingest_pose_packet({**packet, "mono_ns": replay_ns}, t)
             pose_cpu.append(time.thread_time_ns() - cpu_before)
             continue
         if kind == 1:

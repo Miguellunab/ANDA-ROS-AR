@@ -1432,7 +1432,20 @@ class AndaV03Node(Node):
                 step_ctx = None
                 with self._lock:
                     if self.spatial_core is not None:
-                        sample = self.spatial_core.ingest_gl_pose(pose, mono_ns, gen, status, now_s, imu_6=pkt.get("imu"))
+                        sdk_epoch = int(pkt.get("sdk_epoch", 0))
+                        latest = self.spatial_core.pose_buffer.latest
+                        if sdk_epoch and (
+                            not -0.01 <= now_s - mono_ns * 1e-9 <= 0.45
+                            or (latest is not None and mono_ns <= latest.mono_ns)
+                        ):
+                            continue
+                        if not self.spatial_core.accept_sdk_epoch(sdk_epoch, now_s):
+                            continue
+                        imu_agg = pkt.get("imu_agg")
+                        has_imu = not sdk_epoch or (imu_agg and imu_agg[-1] > 0)
+                        sample = self.spatial_core.ingest_gl_pose(
+                            pose, mono_ns, gen, status, now_s, imu_6=pkt.get("imu") if has_imu else None
+                        )
                         if status == 0 and self._last_pose_gen != 0 and gen != self._last_pose_gen:
                             self._gait_tracker.reset(clear_total_steps=False)
                         if status == 0:

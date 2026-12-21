@@ -698,6 +698,8 @@ class SpatialFloorCore:
         self.eye_height_m: float = float(calib.gait.eye_height_m)
         self.z_floor_m: Optional[float] = None
         self.floor_calib_state: str = "UNSET"
+        self._sdk_epoch = 0
+        self._require_floor_after_sdk_reset = False
         self.calib_origin_xy: Optional[np.ndarray] = None
         self.recenter_gen: int = 0
 
@@ -848,7 +850,8 @@ class SpatialFloorCore:
         if eye_height_m is not None:
             self.eye_height_m = float(np.clip(eye_height_m, 0.40, 2.60))
         latest = self.pose_buffer.latest
-        if latest is None or latest.status != 0:
+        if (latest is None or latest.status != 0
+                or (self._sdk_epoch and not 0 <= now_s - latest.mono_ns * 1e-9 <= 0.15)):
             self._log_event(now_s, "CALIB_FAILED", "6DoF no estable")
             return False
 
@@ -859,6 +862,7 @@ class SpatialFloorCore:
         self._h_target_m = float(self.eye_height_m)
         self.health.set_z_ref(float(pos_ref[2]))
         self.floor_calib_state = "CALIBRATED_STANDING"
+        self._require_floor_after_sdk_reset = False
         self.calib_origin_xy = pos_ref[:2].copy()
         self.recenter_gen = int(latest.recenter_gen)
         self._reset_track(pos_ref[:2], head_xy)
@@ -876,7 +880,8 @@ class SpatialFloorCore:
     def calibrate_floor_touch(self, now_s: float, touch_offset_m: Optional[float] = None) -> bool:
         """Calibra Z del suelo apoyando las gafas directamente sobre el pavimento."""
         latest = self.pose_buffer.latest
-        if latest is None or latest.status != 0:
+        if (latest is None or latest.status != 0
+                or (self._sdk_epoch and not 0 <= now_s - latest.mono_ns * 1e-9 <= 0.15)):
             self._log_event(now_s, "CALIB_FAILED", "6DoF no estable en toque de suelo")
             return False
         offset = float(self.cfg.touch_offset_m if touch_offset_m is None else touch_offset_m)
@@ -886,6 +891,7 @@ class SpatialFloorCore:
         self.z_floor_m = float(pos_ref[2]) - offset
         self._h_target_m = None  # se fija en el primer paso sano de pie (ver _follow_floor)
         self.floor_calib_state = "CALIBRATED_TOUCH"
+        self._require_floor_after_sdk_reset = False
         self.calib_origin_xy = pos_ref[:2].copy()
         self.recenter_gen = int(latest.recenter_gen)
         self._reset_track(pos_ref[:2], head_xy)
@@ -1094,6 +1100,42 @@ class SpatialFloorCore:
         self._last_dist_xy = None
         self._last_trail_xy = None
 
+    def accept_sdk_epoch(self, epoch: int, now_s: float) -> bool:
+        """Invalidate spatial state when the SDK opens a new world."""
+        if epoch == self._sdk_epoch:
+            return True
+        if epoch < self._sdk_epoch:
+            return False
+        previous = self._sdk_epoch
+        self._sdk_epoch = epoch
+        if not previous and self.z_floor_m is None:
+            return True
+
+        self.reset_motion_after_pose_gap()
+        self.track = None
+        self._retiring_lines.clear()
+        self.trail_xy.clear()
+        self.calib_origin_xy = None
+        self._require_floor_after_sdk_reset = self._require_floor_after_sdk_reset or self.z_floor_m is not None
+        self.z_floor_m = None
+        self._h_target_m = None
+        self.floor_calib_state = "UNSET"
+        self.recenter_gen = 0
+        self._gaze_down_active = not bool(self.cfg.down_gaze_enabled)
+        self._gaze_opacity = 0.0 if self.cfg.down_gaze_enabled else 1.0
+        self.yaw_bridge.reset()
+        self.health.reset()
+        self._health_rep = self._pending_recovery = None
+        self._episode_lost = self._episode_logged = False
+        self._good_hist.clear()
+        self._good_last_push_t = -1e9
+        self._post_recover_until_s = -1.0
+        self.latest_rgb_bgr = None
+        self.latest_rgb_mono_ns = 0
+        detail = "Confirma el suelo en el nuevo marco" if self._require_floor_after_sdk_reset else "Nuevo marco del SDK"
+        self._log_event(now_s, "SDK_WORLD_RESET", detail)
+        return True
+
     def ingest_gl_pose(
         self,
         pose_gl_7: List[float],
@@ -1175,7 +1217,8 @@ class SpatialFloorCore:
                 if self.floor_calib_state == "UNSET":
                     self.floor_calib_state = "PROVISIONAL"
                 self._log_event(now_s, "RECENTER_RESET", f"gen={recenter_gen}")
-            elif self.z_floor_m is None and self.auto_calibrate_on_lock:
+            elif (self.z_floor_m is None and self.auto_calibrate_on_lock
+                  and not self._require_floor_after_sdk_reset):
                 self.recenter_gen = int(recenter_gen)
                 head_xy = head_forward_xy_from_quat(quat_ros)
                 self.z_floor_m = float(pos_ros[2]) - self.eye_height_m
